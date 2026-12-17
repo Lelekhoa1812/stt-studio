@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from backend import app as app_module
 from backend import nim
+from backend.transcript_digest import transcript_digest
 from backend.app import ModelManager, create_app
 from test_api import PausingModel, _wait_for, mock_audio_tools
 
@@ -374,3 +375,22 @@ def test_speaker_log_suggests_names_for_labels_without_saving(monkeypatch):
     assert client.get(f"/api/jobs/{job_id}").json()["speaker_names"] == {}
     assert client.post("/api/jobs/missing/speaker-log", json={"events": []}).status_code == 404
     assert client.post(f"/api/jobs/{job_id}/speaker-log", json={"events": [{"t": -1, "name": "x"}]}).status_code == 422
+
+
+def test_result_records_the_digest_of_the_transcript_it_was_written_from(monkeypatch, keys):
+    FakeNim(monkeypatch, {KEY_ONE: "Overview."})
+    client, job_id = _completed_job(monkeypatch)
+    sent = [{"speaker": "Ana", "text": "We agreed on Friday.", "start": 0.5}]
+    response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary", "segments": sent})
+    assert response.status_code == 200
+    expected = transcript_digest([{"speaker": "Ana", "text": "We agreed on Friday."}])
+    assert response.json()["source_digest"] == expected
+    assert client.get(f"/api/jobs/{job_id}").json()["ai_results"][0]["source_digest"] == expected
+
+
+def test_a_run_on_the_stored_transcript_records_that_transcripts_digest(monkeypatch, keys):
+    FakeNim(monkeypatch, {KEY_ONE: "Overview."})
+    client, job_id = _completed_job(monkeypatch)
+    stored = client.get(f"/api/jobs/{job_id}").json()["segments"]
+    response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary"})
+    assert response.json()["source_digest"] == transcript_digest(stored)
