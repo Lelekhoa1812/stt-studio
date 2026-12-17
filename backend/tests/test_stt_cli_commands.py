@@ -445,3 +445,25 @@ def test_ai_speaker_names_maps_to_the_server_mode(api, capsys):
     assert cli.main(["ai", "speaker-names", "job-1"]) == 0
     assert sent[-1]["json"] == {"mode": "speaker_names"}
     assert "Nothing could be confirmed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("start", [float("nan"), float("inf"), -75, True, "7", None, 1e12])
+def test_ai_cited_output_survives_odd_items(api, capsys, start):
+    routes, _ = api
+    routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "completed"}
+    routes[("POST", "/api/jobs/job-1/ai")] = {
+        "mode": "speaker_names", "text": "t", "items": [
+            None, "str", {}, {"label": "Speaker 1"}, {"statement": "S", "quote": None, "start": start, "owner": {"x": 1}, "due": 5},
+            {"label": "Speaker 2", "name": "Sam", "quote": "I'm Sam", "start": start}]}
+    assert cli.main(["ai", "speaker-names", "job-1"]) == 0
+    out = capsys.readouterr().out
+    assert "None" not in out and "[-" not in out and "nan" not in out.lower()
+    assert "Speaker 2 is Sam" in out and '"I\'m Sam"' in out and "(untitled)" in out
+
+
+def test_ai_items_that_are_not_a_list_fall_back_to_the_text(api, capsys):
+    routes, _ = api
+    routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "completed"}
+    routes[("POST", "/api/jobs/job-1/ai")] = {"mode": "summary_cited", "text": "fallback text", "items": "abc"}
+    assert cli.main(["ai", "summary-cited", "job-1"]) == 0
+    assert capsys.readouterr().out == "fallback text\n"

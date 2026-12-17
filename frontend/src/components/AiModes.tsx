@@ -1,3 +1,4 @@
+import { Component, type ReactNode } from 'react'
 import { Copy, LoaderCircle, RefreshCw, X } from 'lucide-react'
 
 export type AiMode = 'off' | 'summary' | 'action_items' | 'summary_cited' | 'action_items_cited' | 'speaker_names'
@@ -27,7 +28,12 @@ type Props = {
   namedLabels?: Record<string, string>
 }
 
-export function AiModes({ support, ready, mode, result, pending, error, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
+const validStart = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 86400 * 7
+const shortName = (name: string) => name.length > 40 ? `${name.slice(0, 40)}…` : name
+// A reply from the server is data: keep only items that are objects, and show a bad shape as plain text.
+const safeItems = (items: unknown): AiItem[] | undefined => Array.isArray(items) ? items.filter((item): item is AiItem => Boolean(item) && typeof item === 'object' && !Array.isArray(item)) : undefined
+
+function AiModesPanel({ support, ready, mode, result, pending, error, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
   const cancel = () => { onCancel?.(); onSelect('off') }
   const enabled = ready && support.available
   const hint = !support.checked ? 'Checking AI mode support…' : !support.available ? support.reason : !ready ? 'AI modes are available once the transcript is complete.' : null
@@ -46,21 +52,22 @@ export function AiModes({ support, ready, mode, result, pending, error, onSelect
         : result
           ? <section className="ai-result" aria-label={`${TITLES[mode]} result`}>
               <div className="ai-result-head"><h3>{TITLES[mode]}</h3><div className="ai-result-actions"><button type="button" className="button-secondary" onClick={onRun} disabled={!enabled}><RefreshCw size={14}/> Regenerate</button><button type="button" className="button-secondary" onClick={() => onCopy(result.text)}><Copy size={14}/> Copy AI result</button></div></div>
-              {result.items
+              {safeItems(result.items)
                 ? <>
-                    <ol className="ai-items">{result.items.map((item, index) => {
-                      const title = item.statement ?? item.task ?? (item.label && item.name ? `${item.label} is ${item.name}` : '')
+                    <ol className="ai-items">{safeItems(result.items)!.map((item, index) => {
+                      const text = (value: unknown) => typeof value === 'string' ? value : ''
+                      const title = text(item.statement) || text(item.task) || (text(item.label) && text(item.name) ? `${text(item.label)} is ${shortName(text(item.name))}` : '')
                       const taken = Boolean(item.label && namedLabels?.[item.label]?.trim())
                       return <li key={index}>
-                        <div>{title}{(item.owner || item.due) && <span className="ai-item-meta"> · {item.owner ?? 'Owner not named'}{item.due ? ` · due ${item.due}` : ''}</span>}</div>
-                        <blockquote>“{item.quote}”</blockquote>
+                        <div>{title}{(text(item.owner) || text(item.due)) && <span className="ai-item-meta"> · {text(item.owner) || 'Owner not named'}{text(item.due) ? ` · due ${text(item.due)}` : ''}</span>}</div>
+                        {text(item.quote) && <blockquote>“{text(item.quote)}”</blockquote>}
                         <div className="ai-result-actions">
-                          {typeof item.start === 'number' && onSeek && <button type="button" className="button-secondary" onClick={() => onSeek(item.start as number)}>Play from {Math.floor(item.start / 60)}:{String(Math.floor(item.start % 60)).padStart(2, '0')}</button>}
-                          {item.label && item.name && onUseName && <button type="button" className="button-secondary" disabled={taken} onClick={() => onUseName(item.label as string, item.name as string)}>{taken ? 'Already named' : `Use “${item.name}”`}</button>}
+                          {validStart(item.start) && onSeek && <button type="button" className="button-secondary" onClick={() => onSeek(item.start as number)}>Play from {Math.floor(item.start / 60)}:{String(Math.floor(item.start % 60)).padStart(2, '0')}</button>}
+                          {text(item.label) && text(item.name) && onUseName && <button type="button" className="button-secondary" disabled={taken} onClick={() => onUseName(text(item.label), text(item.name))}>{taken ? 'Already named' : `Use “${shortName(text(item.name))}”`}</button>}
                         </div>
                       </li>
                     })}</ol>
-                    {!result.items.length && <div className="ai-text">Nothing could be confirmed from the transcript.</div>}
+                    {!safeItems(result.items)!.length && <div className="ai-text">Nothing could be confirmed from the transcript.</div>}
                     {Boolean(result.dropped) && <small>{result.dropped} item(s) were left out because their quote was not found in the transcript.</small>}
                   </>
                 : <div className="ai-text">{result.text}</div>}
@@ -68,4 +75,19 @@ export function AiModes({ support, ready, mode, result, pending, error, onSelect
             </section>
           : null)}
   </div>
+}
+
+// A bad reply must not take the transcript down with it: a failure inside the AI panel shows a message instead.
+class AiBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    return this.state.failed
+      ? <div className="ai-error" role="alert"><div><strong>The AI result could not be shown.</strong><span>The reply was not in the expected shape. Your transcript is unaffected.</span></div><button type="button" className="button-secondary" onClick={() => this.setState({ failed: false })}>Dismiss</button></div>
+      : this.props.children
+  }
+}
+
+export function AiModes(props: Props) {
+  return <AiBoundary><AiModesPanel {...props} /></AiBoundary>
 }
