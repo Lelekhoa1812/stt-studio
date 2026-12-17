@@ -292,6 +292,12 @@ Request body (JSON):
 
 - `mode` is `summary` (one overview sentence and 5 to 8 bullets) or `action_items` (owner if the
   transcript names one, the task, and the due date only if it is stated). Any other value is `422`.
+  The quote-checked modes `summary_cited`, `action_items_cited` and `speaker_names` return JSON `items`
+  (`statement` or `task`/`owner`/`due`, or `label`/`name`; plus `quote`, `segment_id`, `start`, `speaker`) and a
+  `dropped` count. An item is kept only when its quote is found word for word in the cited segment(s). Send `start`
+  on each segment to get timestamps. Transcripts over about 290k characters get `422` for these modes; a repeat
+  call while one runs is `409`.
+- `PUT /api/jobs/{id}/speaker-names` with `{"names": {"Speaker 1": "Priya"}}` stores names; the job JSON carries `speaker_names`.
 - `segments` is optional. Send it to use the transcript as the user sees it, with edits and speaker
   names. Omit it to use the job's stored segments. Each item needs `text`; `speaker` is optional.
 

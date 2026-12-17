@@ -1645,7 +1645,8 @@ API_ENDPOINTS = (
     {"method": "GET", "path": "/api/jobs/{job_id}", "purpose": "Job state, progress and segments; ?wait=SECONDS long-polls until finished"},
     {"method": "DELETE", "path": "/api/jobs/{job_id}", "purpose": "Delete a finished job and its transcript (409 while queued or running)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/cancel", "purpose": "Cancel a queued or running job (partial text is kept)"},
-    {"method": "POST", "path": "/api/jobs/{job_id}/ai", "purpose": "Summary or action items for a finished job via NVIDIA NIM; sends transcript text only (503 without a key)"},
+    {"method": "POST", "path": "/api/jobs/{job_id}/ai", "purpose": "Summary or action items for a finished job via NVIDIA NIM; sends transcript text only (503 without a key). Modes summary, action_items, and the quote-checked summary_cited, action_items_cited and speaker_names (items carry a quote, start time and segment_id; unverifiable items are dropped and counted)"},
+    {"method": "PUT", "path": "/api/jobs/{job_id}/speaker-names", "purpose": "Save the names given to speaker labels, e.g. {\"names\": {\"Speaker 1\": \"Priya\"}}; History and the job JSON then carry speaker_names"},
     {"method": "GET", "path": "/api/jobs/{job_id}/export", "purpose": "Download a finished job as txt, srt, vtt or json (?format=)"},
     {"method": "POST", "path": "/api/batches", "purpose": "Queue up to N files that run one after another"},
     {"method": "GET", "path": "/api/batches", "purpose": "Stored batches, newest first, paginated like GET /api/jobs (limit, offset)"},
@@ -2053,7 +2054,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 "Jobs, batches and transcripts persist in the local data directory until they are deleted, and ids "
                 "stay valid across restarts. Audio is never stored. A job still queued or running at a restart is "
                 "marked failed with 'Interrupted by a server restart'.",
-                "POST /api/jobs/{id}/ai (summary or action_items) sends transcript text to NVIDIA NIM, never audio, "
+                "POST /api/jobs/{id}/ai (summary, action_items, summary_cited, action_items_cited or speaker_names) sends transcript text to NVIDIA NIM, never audio, "
                 "and only when called. It needs NVIDIA_NIM_API_KEY_1 to _9 in .env or the environment; see capabilities.ai.",
             ],
             "endpoints": list(API_ENDPOINTS),
@@ -2268,7 +2269,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 raise HTTPException(409, f"Job has already {job.status}")
             return job.as_dict()
 
-    @api.put("/api/jobs/{job_id}/speaker-names")
+    @api.put("/api/jobs/{job_id}/speaker-names", responses={404: {"description": "Job not found"}})
     def set_speaker_names(job_id: str, request: SpeakerNamesRequest):
         """Store the names given to speaker labels, so History shows them. Empty names are dropped."""
         with api.state.jobs_lock:
@@ -2280,7 +2281,12 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             api.state.store.save_job(job)
             return {"speaker_names": dict(job.speaker_names)}
 
-    @api.post("/api/jobs/{job_id}/ai")
+    @api.post("/api/jobs/{job_id}/ai", responses={
+        404: {"description": "Job not found"},
+        409: {"description": "The job has not finished, or this mode is already running for it"},
+        422: {"description": "Empty or too long a transcript for the mode"},
+        502: {"description": "NVIDIA NIM refused, timed out or returned an unusable reply"},
+        503: {"description": "No NVIDIA NIM key is configured"}})
     def run_ai_mode(job_id: str, request: AiRequest):
         """Summary or action items for a finished transcript. Only transcript text goes to NVIDIA NIM."""
         with api.state.jobs_lock:

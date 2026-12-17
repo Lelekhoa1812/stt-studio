@@ -422,3 +422,26 @@ def test_batch_status_without_wait_still_uses_a_single_get(api, capsys):
     assert cli.main(["batch", "status", BATCH["id"]]) == 0
     assert len(sent) == 1
     assert json.loads(capsys.readouterr().out) == BATCH
+
+
+def test_ai_cited_modes_print_timestamped_items_and_the_dropped_note(api, capsys):
+    routes, sent = api
+    routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "completed"}
+    routes[("POST", "/api/jobs/job-1/ai")] = {
+        "mode": "action_items_cited", "text": "x", "dropped": 2,
+        "items": [{"task": "Send budget", "owner": "Speaker 2", "due": "Friday", "quote": "send the budget by Friday",
+                   "start": 65.4, "segment_id": 3}]}
+    assert cli.main(["ai", "action-items-cited", "job-1"]) == 0
+    assert sent[-1]["json"] == {"mode": "action_items_cited"}
+    captured = capsys.readouterr()
+    assert "- [1:05] Send budget (owner Speaker 2 | due Friday)" in captured.out
+    assert '"send the budget by Friday"' in captured.out and "2 item(s) left out" in captured.err
+
+
+def test_ai_speaker_names_maps_to_the_server_mode(api, capsys):
+    routes, sent = api
+    routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "completed"}
+    routes[("POST", "/api/jobs/job-1/ai")] = {"mode": "speaker_names", "text": "", "items": []}
+    assert cli.main(["ai", "speaker-names", "job-1"]) == 0
+    assert sent[-1]["json"] == {"mode": "speaker_names"}
+    assert "Nothing could be confirmed" in capsys.readouterr().out
