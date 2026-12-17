@@ -73,6 +73,29 @@ class NimRequestError(Exception):
         self.retry_after = retry_after
 
 
+# A key that was throttled or refused sits out for a while, so later calls start with a key that can answer instead of
+# paying for the same refusal again. Keyed by variable name, never by the key. All keys cooling: they are still tried.
+_COOLDOWN: dict[str, float] = {}
+THROTTLE_COOLDOWN_SECONDS = 30.0
+REFUSED_COOLDOWN_SECONDS = 600.0
+
+
+def _ordered(keys: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    now = time.monotonic()
+    ready = [pair for pair in keys if _COOLDOWN.get(pair[0], 0.0) <= now]
+    return ready + [pair for pair in keys if pair not in ready]
+
+
+def _cool(name: str, exc: "NimRequestError") -> None:
+    if exc.status in (401, 403):
+        seconds = REFUSED_COOLDOWN_SECONDS
+    elif exc.status == 402:
+        seconds = 120.0
+    else:
+        seconds = max(THROTTLE_COOLDOWN_SECONDS, exc.retry_after or 0.0)
+    _COOLDOWN[name] = time.monotonic() + seconds
+
+
 def configured_keys() -> list[tuple[str, str]]:
     """(variable name, key) pairs in order. A value in the environment takes precedence over .env."""
     keys = []
@@ -233,6 +256,7 @@ def generate(mode: str, transcript: str, keys: list[tuple[str, str]],
     pause = sleep or time.sleep
     messages = build_messages(mode, transcript)
     refusal: NimRequestError | None = None
+    keys = _ordered(keys)
     for position, (name, key) in enumerate(keys):
         try:
             text = send_chat(key, messages)
@@ -241,6 +265,7 @@ def generate(mode: str, transcript: str, keys: list[tuple[str, str]],
                 raise
             logger.warning("AI mode %s: %s was refused (HTTP %s); trying the next key", mode, name, exc.status)
             refusal = exc
+            _cool(name, exc)
             if position + 1 < len(keys) and _backs_off(exc.status):
                 pause(_backoff_delay(exc))
             continue
@@ -398,7 +423,7 @@ def _ask(mode: str, window: str, keys: list[tuple[str, str]], sleep: Callable[[f
                 {"role": "user", "content": f"Transcript:\n\"\"\"\n{_fence_safe(window)}\n\"\"\""}]
     last: NimRequestError | None = None
     for model in (MODEL_ID, *FALLBACK_MODEL_IDS):
-        for position, (name, key) in enumerate(keys):
+        for position, (name, key) in enumerate(_ordered(keys)):
             if time.monotonic() > deadline:
                 raise NimRequestError(None, "Generating this took too long and was stopped. Try again, or use a shorter transcript.")
             try:
@@ -411,6 +436,7 @@ def _ask(mode: str, window: str, keys: list[tuple[str, str]], sleep: Callable[[f
                     break  # this model cannot answer; try the next model
                 if not _rotates(exc.status):
                     raise
+                _cool(name, exc)
                 if position + 1 < len(keys) and _backs_off(exc.status):
                     pause(_backoff_delay(exc))
     raise last or NimRequestError(None, "NVIDIA NIM did not return a usable reply")

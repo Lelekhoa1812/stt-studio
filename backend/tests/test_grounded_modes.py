@@ -152,3 +152,36 @@ def test_quote_may_span_adjacent_segments_or_skip_with_ellipsis_but_not_invent()
     assert nim.verify_item(not_adjacent, rows) is None
     short_fragment = {"statement": "s", "segment_ids": [0, 1], "quote": "reviewed the budget ... on"}
     assert nim.verify_item(short_fragment, rows) is None
+
+
+def test_a_throttled_key_sits_out_and_later_calls_start_with_a_ready_key(monkeypatch):
+    used = []
+
+    def fake(key, messages, model=None, **kw):
+        used.append(key)
+        if key == "a":
+            raise nim.NimRequestError(429, "slow down")
+        return "ok"
+
+    monkeypatch.setattr(nim, "send_chat", fake)
+    keys = [("K1", "a"), ("K2", "b")]
+    assert nim.generate("summary", "text", keys, sleep=lambda _: None) == "ok"
+    assert used == ["a", "b"]
+    used.clear()
+    assert nim.generate("summary", "text", keys, sleep=lambda _: None) == "ok"
+    assert used == ["b"]  # K1 is cooling, so it is not tried first
+
+
+def test_when_every_key_is_cooling_they_are_all_still_tried(monkeypatch):
+    monkeypatch.setattr(nim, "send_chat", lambda key, m, model=None, **kw: (_ for _ in ()).throw(nim.NimRequestError(429, "x")))
+    keys = [("K1", "a"), ("K2", "b")]
+    with pytest.raises(nim.NimRequestError):
+        nim.generate("summary", "t", keys, sleep=lambda _: None)
+    calls = []
+    monkeypatch.setattr(nim, "send_chat", lambda key, m, model=None, **kw: calls.append(key) or "ok")
+    assert nim.generate("summary", "t", keys, sleep=lambda _: None) == "ok" and calls == ["a"]
+
+
+def test_cooldown_is_keyed_by_variable_name_never_the_key():
+    nim._cool("NVIDIA_NIM_API_KEY_1", nim.NimRequestError(401, "no"))
+    assert list(nim._COOLDOWN) == ["NVIDIA_NIM_API_KEY_1"]
