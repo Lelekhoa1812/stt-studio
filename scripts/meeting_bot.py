@@ -2,7 +2,7 @@
 """Join a Google Meet, Microsoft Teams or Zoom link, record it locally, and name the speakers.
 
   python3 scripts/meeting_bot.py join https://meet.google.com/abc-defg-hij --i-have-consent --out meeting-1
-  python3 scripts/stt_cli.py transcribe meeting-1/meeting.webm --diarize --format json --output meeting-1/t.json
+  python3 scripts/stt_cli.py transcribe meeting-1/meeting.wav --diarize --format json --output meeting-1/t.json
   python3 scripts/meeting_bot.py name meeting-1/t.json meeting-1/speakers.json --output meeting-1/named.json
 
 Needs `pip install playwright` and a Chromium (`playwright install chromium`, or STT_STUDIO_BOT_CHROMIUM=path).

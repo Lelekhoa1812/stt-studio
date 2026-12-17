@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import shutil
+import subprocess
 import ipaddress
 import json
 import math
@@ -312,6 +314,18 @@ async def _post_notice(page, notice: str) -> bool:
         return False
 
 
+def _finalize_wav(webm: Path) -> Path | None:
+    """16 kHz mono WAV next to the recording. Chrome's MediaRecorder writes WebM without a duration, which the
+    transcription pipeline's length checks need, and 16 kHz mono is what the speech models read anyway."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    wav = webm.with_suffix(".wav")
+    done = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(webm), "-ac", "1", "-ar", "16000",
+                           "-c:a", "pcm_s16le", str(wav)], capture_output=True, timeout=1800)
+    return wav if done.returncode == 0 and wav.exists() and wav.stat().st_size > 44 else None
+
+
 async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: str = DEFAULT_BOT_NAME,
                          max_seconds: float = 3600, platform: str | None = None, stop: Callable[[], bool] | None = None,
                          headless: bool = True, executable_path: str | None = None,
@@ -401,5 +415,12 @@ async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: st
     finally:
         log_path.write_text(json.dumps({"platform": platform, "started_at": started_wall, "events": events}),
                             encoding="utf-8")
-    return {"audio": str(audio_path), "speakers": str(log_path), "events": len(events), "notice_posted": noticed,
-            "bytes": audio_path.stat().st_size}
+    size = audio_path.stat().st_size
+    wav_path = _finalize_wav(audio_path) if size else None
+    report = {"audio": str(audio_path), "wav": str(wav_path) if wav_path else None, "speakers": str(log_path),
+              "events": len(events), "notice_posted": noticed, "bytes": size}
+    if not size:
+        report["warning"] = "No audio was captured: nobody spoke, or the page did not expose remote audio."
+    elif wav_path is None:
+        report["warning"] = "ffmpeg is missing or failed, so only meeting.webm was written (it has no duration; convert it first)."
+    return report

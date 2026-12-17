@@ -1,0 +1,19 @@
+<!doctype html><title>loopback meeting</title>
+<div data-participant><span data-name>Priya</span></div>
+<script>
+// Two real RTCPeerConnections in one page: "Priya" sends a 440 Hz tone, the other end receives it as remote audio,
+// exactly as a meeting page does. Nothing here calls the bot's helpers: only the patched RTCPeerConnection can see it.
+setTimeout(async () => {
+  const ctx = new AudioContext(), osc = ctx.createOscillator(), dest = ctx.createMediaStreamDestination();
+  osc.frequency.value = 440; osc.connect(dest); osc.start();
+  const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  a.onicecandidate = e => e.candidate && b.addIceCandidate(e.candidate);
+  b.onicecandidate = e => e.candidate && a.addIceCandidate(e.candidate);
+  b.ontrack = e => { const el = new Audio(); el.srcObject = e.streams[0]; el.play().catch(() => {}); document.title = 'remote-track'; };
+  dest.stream.getTracks().forEach(t => a.addTrack(t, dest.stream));
+  await a.setLocalDescription(await a.createOffer());
+  await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer());
+  await a.setRemoteDescription(b.localDescription);
+}, 3000);
+</script>
