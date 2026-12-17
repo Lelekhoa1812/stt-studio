@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AudioLines, Check, HardDrive, History, LoaderCircle, Trash2, X } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
+import { fetchQuick } from '../requestTimeout'
 
 type HistoryItem = { id: string; status: string; created_at: number; model: string; language: string | null; filename: string | null; batch_id: string | null; info: Record<string, unknown> | null }
 type StorageSummary = { jobs: number; batches: number; bytes: number }
@@ -12,7 +13,7 @@ const STATUS_LABEL: Record<string, string> = { queued: 'Queued', running: 'Runni
 const OFFLINE_MESSAGE = 'The local engine is offline, so saved transcripts cannot be read. Start the local service, then reconnect from the sidebar.'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  const response = await fetchQuick(path, init)
   if (!response.ok) {
     const data = await response.json().catch(() => null)
     const detail = typeof data?.detail === 'string' ? data.detail : ''
