@@ -859,6 +859,25 @@ def cmd_batches_delete(args) -> int:
     return 0
 
 
+def _text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _format_ai_item(item: dict) -> str:
+    """One cited item as text. The reply is data: every field is checked, and a missing one is left out."""
+    start = item.get("start")
+    ok = isinstance(start, (int, float)) and not isinstance(start, bool) and math.isfinite(start) and 0 <= start < 86400 * 7
+    stamp = f"[{int(start) // 60}:{int(start) % 60:02d}] " if ok else ""
+    title = _text(item.get("statement")) or _text(item.get("task"))
+    if not title and _text(item.get("label")) and _text(item.get("name")):
+        title = f"{_text(item['label'])} is {_text(item['name'])}"
+    extra = " | ".join(x for x in (_text(item.get("owner")) and f"owner {_text(item['owner'])}",
+                                    _text(item.get("due")) and f"due {_text(item['due'])}") if x)
+    line = f"- {stamp}{title or '(untitled)'}" + (f" ({extra})" if extra else "")
+    quote = _text(item.get("quote"))
+    return line + (f'\n    "{quote}"' if quote else "")
+
+
 def cmd_ai(args) -> int:
     # Only transcript text is sent to the AI provider, never audio. The server answers 503 with the reason if no key is set.
     # The API also accepts a cancelled job. The CLI does not: a partial transcript is not summarised.
@@ -871,17 +890,13 @@ def cmd_ai(args) -> int:
         emit(result)
     else:
         items = result.get("items")
-        if items is None:
+        if not isinstance(items, list):
             print((result.get("text") or "").rstrip())
         else:
             for item in items:
-                start = item.get("start")
-                stamp = f"[{int(start) // 60}:{int(start) % 60:02d}] " if isinstance(start, (int, float)) else ""
-                title = item.get("statement") or item.get("task") or f"{item.get('label')} is {item.get('name')}"
-                extra = " | ".join(x for x in (item.get("owner") and f"owner {item['owner']}",
-                                                item.get("due") and f"due {item['due']}") if x)
-                print(f"- {stamp}{title}" + (f" ({extra})" if extra else ""))
-                print(f"    \"{item.get('quote')}\"")
+                if not isinstance(item, dict):
+                    continue
+                print(_format_ai_item(item))
             if not items:
                 print("Nothing could be confirmed from the transcript.")
             if result.get("dropped"):

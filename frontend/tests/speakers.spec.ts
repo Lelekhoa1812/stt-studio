@@ -252,3 +252,20 @@ test('merges one voice into another with one choice, and the name is saved on th
   await expect(page.getByLabel('Name for Speaker 2')).toHaveValue('Alice')
   await expect.poll(() => saved.at(-1)).toEqual({ names: { 'Speaker 1': 'Alice', 'Speaker 2': 'Alice' } })
 })
+
+test('a rename made just before opening History is still saved, and a failed save says so', async ({ page }) => {
+  const saved: unknown[] = []
+  await page.route('**/api/jobs/job-speakers-1/speaker-names', async route => {
+    saved.push(route.request().postDataJSON())
+    await route.fulfill({ status: 500, json: { detail: 'nope' } })
+  })
+  await transcribeLabelled(page)
+  await page.route('**/api/jobs?*', route => route.fulfill({ json: { jobs: [], total: 0 } }))
+  await page.route('**/api/batches?*', route => route.fulfill({ json: { batches: [], total: 0 } }))
+  await page.route('**/api/storage', route => route.fulfill({ json: { jobs: 0, batches: 0, bytes: 0, data_dir: 'data' } }))
+  await page.getByLabel('Name for Speaker 1').fill('Alice')
+  await page.getByRole('button', { name: 'History', exact: true }).click()  // within the 700 ms debounce
+  await expect.poll(() => saved.length).toBeGreaterThan(0)
+  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await expect(page.getByText('Names are not saved to History yet')).toBeVisible()
+})
