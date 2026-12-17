@@ -870,7 +870,22 @@ def cmd_ai(args) -> int:
     if args.json:
         emit(result)
     else:
-        print((result.get("text") or "").rstrip())
+        items = result.get("items")
+        if items is None:
+            print((result.get("text") or "").rstrip())
+        else:
+            for item in items:
+                start = item.get("start")
+                stamp = f"[{int(start) // 60}:{int(start) % 60:02d}] " if isinstance(start, (int, float)) else ""
+                title = item.get("statement") or item.get("task") or f"{item.get('label')} is {item.get('name')}"
+                extra = " | ".join(x for x in (item.get("owner") and f"owner {item['owner']}",
+                                                item.get("due") and f"due {item['due']}") if x)
+                print(f"- {stamp}{title}" + (f" ({extra})" if extra else ""))
+                print(f"    \"{item.get('quote')}\"")
+            if not items:
+                print("Nothing could be confirmed from the transcript.")
+            if result.get("dropped"):
+                print(f"({result['dropped']} item(s) left out: quote not found in the transcript)", file=sys.stderr)
     return 0
 
 
@@ -1062,6 +1077,13 @@ def build_parser() -> argparse.ArgumentParser:
     ai_items.add_argument("job_id")
     ai_items.add_argument("--json", action="store_true", help="Print the JSON response instead of the text")
     ai_items.set_defaults(func=cmd_ai, mode="action_items")
+    for name, mode, text in (("summary-cited", "summary_cited", "Summary items that each quote the transcript"),
+                             ("action-items-cited", "action_items_cited", "Action items that each quote the transcript"),
+                             ("speaker-names", "speaker_names", "Names proposed for speaker labels, with the quote that says them")):
+        cited = ai_sub.add_parser(name, help=text + " (items whose quote is not found are left out)")
+        cited.add_argument("job_id")
+        cited.add_argument("--json", action="store_true", help="Print the JSON response instead of the text")
+        cited.set_defaults(func=cmd_ai, mode=mode)
 
     storage = sub.add_parser("storage", help="Count stored jobs and batches and show disk use")
     storage.add_argument("--json", action="store_true", help="Print the JSON response instead of totals")
