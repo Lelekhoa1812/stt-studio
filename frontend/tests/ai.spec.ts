@@ -168,3 +168,30 @@ test('flags an AI result as stale after the transcript changes, and clears it on
   await expect(page.getByText('The transcript has changed since this was written.')).toHaveCount(0)
   expect(requests[1].segments).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'We agreed to ship the beta on Monday.' })]))
 })
+
+// A job reopened with a result saved in an earlier session. The saved digest is the transcript's digest when the result was written.
+async function mockSavedResult(page: Page, sourceDigest: string) {
+  const saved = { ...summary, source_digest: sourceDigest }
+  await page.route('**/api/jobs', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await route.fulfill({ status: 202, json: { id: 'job-ai-1', status: 'completed', segments: transcript, ai_results: [saved], info: { language: 'en', duration: 3 } } })
+  })
+}
+
+test('flags a result reopened from History when the saved digest no longer matches the transcript', async ({ page }) => {
+  await mockCapabilities(page, available)
+  await mockSavedResult(page, '00000000-0')
+  await transcribe(page)
+  await page.getByRole('radio', { name: 'Summary' }).click()
+  await expect(page.getByText('Overview: the team agreed on a Friday beta.')).toBeVisible()
+  await expect(page.getByText('The transcript has changed since this was written.')).toBeVisible()
+})
+
+test('does not flag a reopened result whose saved digest matches the transcript', async ({ page }) => {
+  await mockCapabilities(page, available)
+  await mockSavedResult(page, '135c2b70-75')
+  await transcribe(page)
+  await page.getByRole('radio', { name: 'Summary' }).click()
+  await expect(page.getByText('Overview: the team agreed on a Friday beta.')).toBeVisible()
+  await expect(page.getByText('The transcript has changed since this was written.')).toHaveCount(0)
+})

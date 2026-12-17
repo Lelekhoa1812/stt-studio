@@ -13,6 +13,7 @@ import { Waveform } from '@/components/Waveform'
 import { speakerDisplayName, toJson, toSrt, toTxt, toVtt } from '@/lib/transcriptExport'
 import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/mediaAccept'
 import { ignoredControlsMessage } from '@/lib/ignoredControls'
+import { transcriptDigest } from '@/lib/transcriptDigest'
 import { Activity, AudioLines, Captions, Check, ChevronDown, CircleHelp, CloudOff, Download, FileAudio2, FileJson2, FileText, FolderOpen, HardDrive, History, LoaderCircle, Mic2, Pause, Play, Search, Settings2, ShieldCheck, Sparkles, Trash2, Upload, Volume2, X, Save } from 'lucide-react'
 import { fetchQuick } from './requestTimeout'
 
@@ -354,7 +355,10 @@ export default function App() {
   const aiStale = (mode: AiMode) => {
     if (mode === 'off' || !job?.id) return false
     const sent = aiSourceRef.current.get(aiKey(job.id, mode))
-    return sent !== undefined && sent !== JSON.stringify(aiTranscript(mode))
+    if (sent !== undefined) return sent !== JSON.stringify(aiTranscript(mode))
+    // A result loaded from History was not sent in this session, so compare with the digest saved with it.
+    const saved = aiResultFor(mode)?.source_digest
+    return saved !== undefined && saved !== transcriptDigest(aiTranscript(mode))
   }
   const runAi = async (mode: Exclude<AiMode, 'off'>) => {
     const jobId = job?.id

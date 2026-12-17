@@ -4,7 +4,7 @@ import { Copy, LoaderCircle, RefreshCw, X } from 'lucide-react'
 export type AiMode = 'off' | 'summary' | 'action_items' | 'summary_cited' | 'action_items_cited' | 'speaker_names'
 // A cited item: its quote was checked word for word against the segment it points to.
 export type AiItem = { statement?: string; task?: string; owner?: string | null; due?: string | null; label?: string; name?: string; quote: string; start?: number | null; speaker?: string | null }
-export type AiResult = { mode: string; text: string; model?: string; created_at?: number; items?: AiItem[]; dropped?: number }
+export type AiResult = { mode: string; text: string; model?: string; created_at?: number; items?: AiItem[]; dropped?: number; source_digest?: string }
 export type AiSupport = { checked: boolean; available: boolean; reason: string | null }
 
 const OPTIONS: Array<[AiMode, string]> = [['off', 'Off'], ['summary', 'Summary'], ['action_items', 'Action items'], ['summary_cited', 'Recap + quotes'], ['action_items_cited', 'Tasks + quotes'], ['speaker_names', 'Suggest names']]

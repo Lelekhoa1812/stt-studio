@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
 from backend import nim
+from backend.transcript_digest import transcript_digest
 
 
 class AiSegment(BaseModel):
@@ -125,6 +126,8 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
             with api.state.jobs_lock:
                 api.state.ai_in_flight.discard(flight)
         result = {"mode": request.mode, "text": text, "model": nim.MODEL_ID, "created_at": time.time()}
+        # Lets History flag this result when the transcript it was written from no longer matches.
+        result["source_digest"] = transcript_digest(rows)
         if grounded:
             result.update(items=found["items"], dropped=found["dropped"], windows_failed=found["windows_failed"])
         with api.state.jobs_lock:
