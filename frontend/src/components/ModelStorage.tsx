@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Check, HardDrive, LoaderCircle, PackageMinus, Trash2, X } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
+import { fetchQuick } from '../requestTimeout'
 
 // One row of GET /api/models/cache. sizeBytes is null when the model has no folder on disk.
 export type CacheEntry = { id: string; cached: boolean; sizeBytes: number | null }
@@ -22,7 +23,7 @@ export function fmtModelSize(bytes: number): string {
 const modelPath = (id: string) => id.split('/').map(encodeURIComponent).join('/')
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  const response = await fetchQuick(path, init)
   if (!response.ok) {
     const data = await response.json().catch(() => null)
     const detail = typeof data?.detail === 'string' ? data.detail : ''

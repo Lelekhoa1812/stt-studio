@@ -14,6 +14,7 @@ import { speakerDisplayName, toJson, toSrt, toTxt, toVtt } from '@/lib/transcrip
 import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/mediaAccept'
 import { ignoredControlsMessage } from '@/lib/ignoredControls'
 import { Activity, AudioLines, Captions, Check, ChevronDown, CircleHelp, CloudOff, Download, FileAudio2, FileJson2, FileText, FolderOpen, HardDrive, History, LoaderCircle, Mic2, Pause, Play, Search, Settings2, ShieldCheck, Sparkles, Trash2, Upload, Volume2, X, Save } from 'lucide-react'
+import { fetchQuick } from './requestTimeout'
 
 type Model = { id: string; name: string; description?: string; loaded?: boolean; cached?: boolean; size?: string; family?: string; publisher?: string; family_publisher?: string; publisher_slug?: string; publisher_url?: string; source_url?: string; license?: string; runtime?: string; capabilities?: { computeTypes?: boolean; beamSize?: boolean; vad?: boolean; initialPrompt?: boolean; languageHint?: string; timedSegments?: boolean } }
 type Segment = { start: number; end: number; text: string; id: string; speaker?: string }
@@ -82,7 +83,7 @@ function readDraft(): Draft | null {
 function writeDraft(draft: Draft | null) { try { if (draft) window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); else window.localStorage.removeItem(DRAFT_KEY) } catch {} }
 const hasUnsavedEdits = (draft: Draft) => draft.segments.length !== draft.baseline.length || draft.segments.some((s, i) => s.text !== draft.baseline[i]?.text)
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(path, options)
+  const response = await fetchQuick(path, options)
   if (!response.ok) { let detail = ''; try { const data = await response.json(); detail = data.detail || data.error || data.message || '' } catch { detail = await response.text() }; throw Object.assign(new Error(detail || `Request failed (${response.status})`), { status: response.status }) }
   return response.json()
 }

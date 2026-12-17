@@ -4,6 +4,7 @@ import { SpeakerLabelOption, SpeakerSupport } from '@/components/SpeakerLabelOpt
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
 import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/mediaAccept'
+import { fetchQuick } from '../requestTimeout'
 
 // Whisper-only fields are optional: they are sent only when the selected runtime supports them.
 export type BatchSettings = { model: string; runtime: string; compute: string; language: string; beam?: number; vad?: boolean; prompt?: string }
@@ -19,7 +20,7 @@ const HISTORY_PAGE = 20
 function timecode(sec: number) { const s = Math.max(0, Math.floor(sec || 0)); return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` }
 
 async function batchRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  const response = await fetchQuick(path, init)
   if (!response.ok) {
     let detail = ''
     try { const data = await response.json(); detail = data.detail || data.error || data.message || '' } catch { detail = await response.text() }
