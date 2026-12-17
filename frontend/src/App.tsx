@@ -145,7 +145,7 @@ export default function App() {
   const viewedStatus = String(viewed?.status ?? '')
   // History only swaps what the transcript panel shows; the workspace state stays untouched behind it.
   const panelSegments = historyOpen ? viewedSegments : segments
-  const panelNames = historyOpen ? {} : speakerNames
+  const panelNames: Record<string, string> = historyOpen ? ((viewed?.speaker_names as Record<string, string> | undefined) ?? {}) : speakerNames
   const panelFilename = historyOpen ? viewedName : file?.name
   const panelRunning = !historyOpen && running
   const partialRows = normalizeSegments(job?.segments)
@@ -321,6 +321,18 @@ export default function App() {
     if (total) { setSegments(next); setProjectDirty(true) }
   }
   const renameSpeaker = (label: string, name: string) => { setSpeakerNames(prev => ({ ...prev, [label]: name })); setProjectDirty(true) }
+  // Names are also stored on the job so History shows them. Saved shortly after the last keystroke.
+  const namedJobId = job?.id, storedNames = job?.speaker_names as Record<string, string> | undefined
+  useEffect(() => {
+    if (!namedJobId || historyOpen) return
+    const names = cleanSpeakerNames(speakerNames)
+    if (!Object.keys(names).length && !Object.keys(storedNames ?? {}).length) return
+    const timer = window.setTimeout(() => { api(`/api/jobs/${encodeURIComponent(namedJobId)}/speaker-names`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ names }) }).then(() => setJob(prev => prev && prev.id === namedJobId ? { ...prev, speaker_names: names } : prev)).catch(() => {}) }, 700)
+    return () => window.clearTimeout(timer)
+    // storedNames is read only to skip a no-op save; it must not retrigger the save.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [speakerNames, namedJobId, historyOpen])
+  const useSuggestedName = (label: string, name: string) => { if (speakerLabels.includes(label) && !(speakerNames[label] ?? '').trim()) renameSpeaker(label, name.slice(0, MAX_SPEAKER_NAME)) }
   const exportFile = (type: 'txt'|'srt'|'vtt'|'json') => {
     const content = type === 'srt' ? toSrt(panelSegments, panelNames) : type === 'vtt' ? toVtt(panelSegments, panelNames) : type === 'json' ? toJson(panelSegments, panelNames) : toTxt(panelSegments, panelNames)
     const mime = type === 'srt' ? 'application/x-subrip' : type === 'vtt' ? 'text/vtt' : type === 'json' ? 'application/json' : 'text/plain'
@@ -338,7 +350,7 @@ export default function App() {
     const controller = new AbortController()
     aiControllers.current.set(key, controller)
     setAiBusy(list => [...list, key]); setAiError(null)
-    const transcript = segments.map(s => ({ ...(s.speaker ? { speaker: speakerDisplayName(s.speaker, speakerNames) } : {}), text: s.text }))
+    const transcript = segments.map(s => ({ ...(s.speaker ? { speaker: speakerDisplayName(s.speaker, speakerNames) } : {}), text: s.text, ...(mode === 'summary' || mode === 'action_items' ? {} : { start: s.start }) }))
     try {
       const result = await api<AiResult>(`/api/jobs/${encodeURIComponent(jobId)}/ai`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode, segments: transcript }), signal: controller.signal })
       // A cancelled request must not save its result, even if the response arrived before the abort took effect.
@@ -512,7 +524,7 @@ export default function App() {
           {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed ? String(viewed.id) : undefined} languageName={languageName} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) setViewed(null) }}/>}
           <section className="panel transcript-panel"><div className="transcript-head"><div><div className="eyebrow small-eyebrow"><span className="eyebrow-line"/> OUTPUT</div><div className="transcript-title"><h2>{historyOpen ? 'Saved transcript' : 'Transcript'}</h2>{panelSegments.length>0&&<span className="segment-count">{panelSegments.length} segments</span>}</div></div><div className="output-actions"><button className="icon-button" disabled={!panelSegments.length} onClick={copy} title="Copy transcript" aria-label="Copy transcript"><FileText size={16}/></button><div className="export-wrap"><button className="export-button" disabled={!panelSegments.length} aria-haspopup="menu" aria-expanded={exportOpen} onClick={()=>setExportOpen(value=>!value)}><Download size={15}/> Export <ChevronDown size={13}/></button>{exportOpen&&<div ref={exportMenuRef} className="export-menu open" role="menu"><button role="menuitem" onClick={()=>exportFile('txt')}><FileText size={14}/> Plain text (.txt)</button><button role="menuitem" onClick={()=>exportFile('srt')}><SubtitlesIcon/> SubRip captions (.srt)</button><button role="menuitem" onClick={()=>exportFile('vtt')}><Captions size={14}/> WebVTT captions (.vtt)</button><button role="menuitem" onClick={()=>exportFile('json')}><FileJson2 size={14}/> Segment data (.json)</button></div>}</div></div></div>
               {historyOpen&&<div className="history-banner"><HardDrive size={14}/><span>{viewed ? 'Read only. Audio is not stored, so there is no playback for saved transcripts.' : 'Choose a saved transcript from the list to read it here.'}</span></div>}
-              {!historyOpen&&<AiModes support={effectiveAiSupport} ready={aiReady} mode={aiMode} result={aiMode==='off'?undefined:aiResultFor(aiMode)} pending={Boolean(aiCurrentKey)&&aiBusy.includes(aiCurrentKey)} error={aiCurrentKey&&aiError?.key===aiCurrentKey?aiError.message:''} onSelect={selectAiMode} onRun={()=>{if(aiMode!=='off')void runAi(aiMode)}} onCancel={()=>cancelAi(aiMode)} onCopy={text=>void copyAi(text)}/>}
+              {!historyOpen&&<AiModes support={effectiveAiSupport} ready={aiReady} mode={aiMode} result={aiMode==='off'?undefined:aiResultFor(aiMode)} pending={Boolean(aiCurrentKey)&&aiBusy.includes(aiCurrentKey)} error={aiCurrentKey&&aiError?.key===aiCurrentKey?aiError.message:''} onSelect={selectAiMode} onRun={()=>{if(aiMode!=='off')void runAi(aiMode)}} onCancel={()=>cancelAi(aiMode)} onCopy={text=>void copyAi(text)} onSeek={playAt} onUseName={useSuggestedName} namedLabels={speakerNames}/>}
               {!panelRunning&&diarizationReport?.status==='failed'&&<div className="speaker-failure"><strong>Speaker labels could not be produced.</strong><span>{diarizationReport.reason || 'No reason was given.'}</span><span>The transcript is still usable.</span></div>}
               {done&&runLanguage==='auto'&&detectedCode&&<p className="field-hint detected-language">Detected: {languageName(detectedCode)}</p>}
               {languageMismatch&&<div className="language-note"><span>{`Auto-detect chose ${languageName(detectedCode)}, but your default is ${languageName(defaultLanguage)}. Check the transcript, or re-run in ${languageName(defaultLanguage)}.`}</span><button className="button-secondary" onClick={()=>transcribe(defaultLanguage)} disabled={isProcessing}>Re-run in {languageName(defaultLanguage)}</button></div>}

@@ -27,11 +27,11 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal, Protocol
+from typing import Annotated, Any, Callable, Literal, Protocol
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from backend import diarization, exporters, nim
 
@@ -493,24 +493,27 @@ class Job:
     batch_id: str | None = None
     diarize: bool = False
     ai_results: list[dict[str, Any]] = field(default_factory=list)
+    # Display names the user gave to speaker labels, e.g. {"Speaker 1": "Priya"}. Merging two voices maps both to one name.
+    speaker_names: dict[str, str] = field(default_factory=dict)
     control: JobControl = field(default_factory=JobControl, repr=False)
 
     def as_dict(self) -> dict[str, Any]:
         keys = ("id", "status", "created_at", "model", "runtime", "compute_type", "language", "beam_size",
                 "vad_filter", "segments", "info", "error", "progress", "cancel_requested", "filename", "batch_id",
-                "diarize", "ai_results", "ignored_controls")
+                "diarize", "ai_results", "ignored_controls", "speaker_names")
         data = {k: getattr(self, k) for k in keys}
         # Copy partial segments so the response never shares a list the worker is still appending to.
         data["segments"] = list(data["segments"] or [])
         data["ai_results"] = list(data["ai_results"] or [])
         data["ignored_controls"] = list(data["ignored_controls"] or [])
+        data["speaker_names"] = dict(data["speaker_names"] or {})
         return data
 
 
 STORAGE_UNAVAILABLE = "Local job storage is unavailable; check disk space and file permissions"
 INTERRUPTED_MESSAGE = "Interrupted by a server restart"
 DATABASE_NAME = "stt-studio.sqlite"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 SCHEMA_STATEMENTS = (
     "CREATE TABLE batches (id TEXT PRIMARY KEY, created_at REAL NOT NULL, job_ids TEXT NOT NULL)",
     "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at REAL NOT NULL, model TEXT NOT NULL, "
@@ -538,13 +541,14 @@ SCHEMA_MIGRATIONS = {
         "ALTER TABLE jobs_v3 RENAME TO jobs",
         "CREATE INDEX jobs_created_at ON jobs (created_at)",
     ),
+    4: ("ALTER TABLE jobs ADD COLUMN speaker_names TEXT NOT NULL DEFAULT '{}'",),
 }
 JOB_UPSERT = ("INSERT OR REPLACE INTO jobs (id, status, created_at, model, runtime, compute_type, language, "
               "beam_size, vad_filter, segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
-              "ai_results, ignored_controls) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              "ai_results, ignored_controls, speaker_names) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 SUMMARY_SELECT = ("SELECT id, status, created_at, model, runtime, compute_type, language, beam_size, vad_filter, "
                   "'[]' AS segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
-                  "'[]' AS ai_results, ignored_controls FROM jobs")
+                  "'[]' AS ai_results, ignored_controls, speaker_names FROM jobs")
 
 
 class StorageError(Exception):
@@ -574,7 +578,8 @@ def _job_row(job: Job) -> tuple:
             job.beam_size, None if job.vad_filter is None else int(job.vad_filter),
             json.dumps(list(job.segments or [])), json.dumps(job.info),
             job.error, job.progress, int(job.cancel_requested), job.filename, job.batch_id, int(job.diarize),
-            json.dumps(list(job.ai_results or [])), json.dumps(list(job.ignored_controls or [])))
+            json.dumps(list(job.ai_results or [])), json.dumps(list(job.ignored_controls or [])),
+            json.dumps(dict(job.speaker_names or {})))
 
 
 def _batch_from_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -589,7 +594,8 @@ def _job_from_row(row: sqlite3.Row) -> Job:
                segments=json.loads(row["segments"]), info=json.loads(row["info"]), error=row["error"],
                progress=row["progress"], cancel_requested=bool(row["cancel_requested"]),
                filename=row["filename"], batch_id=row["batch_id"], diarize=bool(row["diarize"]),
-               ai_results=json.loads(row["ai_results"]), ignored_controls=json.loads(row["ignored_controls"]))
+               ai_results=json.loads(row["ai_results"]), ignored_controls=json.loads(row["ignored_controls"]),
+               speaker_names=json.loads(row["speaker_names"]))
 
 
 class JobStore:
@@ -1743,10 +1749,16 @@ class LocalAndBoundedUploadMiddleware:
 class AiSegment(BaseModel):
     speaker: str | None = Field(default=None, max_length=200)
     text: str
+    start: float | None = None  # seconds; lets grounded modes show a timestamp
+
+
+class SpeakerNamesRequest(BaseModel):
+    names: dict[Annotated[str, StringConstraints(min_length=1, max_length=200)],
+                Annotated[str, StringConstraints(max_length=200)]] = Field(max_length=200)
 
 
 class AiRequest(BaseModel):
-    mode: Literal["summary", "action_items"]
+    mode: Literal["summary", "action_items", "summary_cited", "action_items_cited", "speaker_names"]
     # The transcript as the user sees it (edits and speaker names included). Omitted: the stored segments.
     segments: list[AiSegment] | None = Field(default=None, max_length=50_000)
 
@@ -1933,6 +1945,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     api.state.jobs = {}
     api.state.store = JobStore(_data_dir())
     api.state.jobs_lock = threading.Lock()
+    api.state.ai_in_flight = set()  # (job id, mode) pairs with a NIM call running
     api.state.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whisper-job")
     data_label = _data_dir_label(api.state.store.data_dir)
 
@@ -2255,6 +2268,18 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 raise HTTPException(409, f"Job has already {job.status}")
             return job.as_dict()
 
+    @api.put("/api/jobs/{job_id}/speaker-names")
+    def set_speaker_names(job_id: str, request: SpeakerNamesRequest):
+        """Store the names given to speaker labels, so History shows them. Empty names are dropped."""
+        with api.state.jobs_lock:
+            job = find_job(job_id)
+            if job is None:
+                raise HTTPException(404, "Job not found")
+            job.speaker_names = {label.strip(): name.strip() for label, name in request.names.items()
+                                 if label.strip() and name.strip()}
+            api.state.store.save_job(job)
+            return {"speaker_names": dict(job.speaker_names)}
+
     @api.post("/api/jobs/{job_id}/ai")
     def run_ai_mode(job_id: str, request: AiRequest):
         """Summary or action items for a finished transcript. Only transcript text goes to NVIDIA NIM."""
@@ -2274,17 +2299,37 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         transcript = nim.transcript_text(rows)
         if not transcript:
             raise HTTPException(422, "The transcript is empty, so there is nothing to summarise")
-        if len(transcript) > nim.MAX_TRANSCRIPT_CHARS:
+        grounded = request.mode in nim.GROUNDED_MODES
+        if not grounded and len(transcript) > nim.MAX_TRANSCRIPT_CHARS:
             raise HTTPException(422, f"The transcript is {len(transcript):,} characters; AI modes accept at most "
                                      f"{nim.MAX_TRANSCRIPT_CHARS:,} characters")
+        if grounded and nim.window_count(rows) > nim.MAX_WINDOWS:
+            raise HTTPException(422, "The transcript is too long for this mode; use Summary or Action items instead")
         keys = nim.configured_keys()
         if not keys:
             raise HTTPException(503, nim.NO_KEY_REASON)
+        flight = (job_id, request.mode)
+        with api.state.jobs_lock:
+            if flight in api.state.ai_in_flight:
+                raise HTTPException(409, "This AI mode is already running for this job")
+            api.state.ai_in_flight.add(flight)
         try:
-            text = nim.generate(request.mode, transcript, keys)
+            if grounded:
+                found = nim.generate_grounded(request.mode, rows, keys)
+                text = "\n".join(
+                    "- " + (f"{item['label']} is {item['name']}" if request.mode == "speaker_names"
+                            else item.get("statement") or item.get("task") or "")
+                    for item in found["items"]) or "Nothing could be confirmed from the transcript."
+            else:
+                text = nim.generate(request.mode, transcript, keys)
         except nim.NimRequestError as exc:
             raise HTTPException(502, str(exc)) from None
+        finally:
+            with api.state.jobs_lock:
+                api.state.ai_in_flight.discard(flight)
         result = {"mode": request.mode, "text": text, "model": nim.MODEL_ID, "created_at": time.time()}
+        if grounded:
+            result.update(items=found["items"], dropped=found["dropped"], windows_failed=found["windows_failed"])
         with api.state.jobs_lock:
             job = find_job(job_id)
             if job is None:

@@ -404,23 +404,42 @@ def diarize_file(source: Path, *, seconds: float | None = None,
     return turns
 
 
+OVERLAP_RATIO = 0.3  # a runner-up holding this share of the winner's overlap marks the segment as crosstalk
+NEAREST_TURN_SECONDS = 1.5  # a segment with no overlapping turn takes the speaker of a turn this close
+
+
 def attach_speakers(segments: list[dict[str, Any]], turns: list[tuple[float, float, str]]) -> int:
     """Label each segment with the speaker who talks longest inside it. Returns the number of speakers applied.
 
-    Labels are numbered "Speaker 1", "Speaker 2", ... in order of each speaker's first labelled segment. Only
-    speakers who win at least one segment are numbered, so a turn that falls in silence does not take a number.
+    Labels are numbered "Speaker 1", "Speaker 2", ... in order of each speaker's first labelled segment. A segment
+    where a second speaker holds at least 30% of the winner's overlap gets `overlap: True`. A segment that no turn
+    overlaps takes the speaker of the nearest turn within 1.5 seconds, so short gaps do not leave unlabelled holes.
     """
     if not turns:
         return 0
     winners: list[tuple[dict[str, Any], str]] = []
     for segment in segments:
+        seg_start, seg_end = float(segment["start"]), float(segment["end"])
         talk: dict[str, float] = {}
         for start, end, raw in turns:
-            overlap = min(end, float(segment["end"])) - max(start, float(segment["start"]))
+            overlap = min(end, seg_end) - max(start, seg_start)
             if overlap > 0:
                 talk[raw] = talk.get(raw, 0.0) + overlap
         if talk:
+            ranked = sorted(talk.values(), reverse=True)
+            if len(ranked) > 1 and ranked[1] >= OVERLAP_RATIO * ranked[0]:
+                segment["overlap"] = True
+            else:
+                segment.pop("overlap", None)
             winners.append((segment, max(talk, key=talk.get)))
+            continue
+        gap, nearest = NEAREST_TURN_SECONDS, None
+        for start, end, raw in turns:
+            distance = max(start - seg_end, seg_start - end, 0.0)
+            if distance <= gap:
+                gap, nearest = distance, raw
+        if nearest is not None:
+            winners.append((segment, nearest))
     first_labelled: dict[str, float] = {}
     for segment, raw in winners:
         start = float(segment["start"])

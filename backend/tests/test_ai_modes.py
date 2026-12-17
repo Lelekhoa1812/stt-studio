@@ -312,7 +312,7 @@ def test_a_version_one_database_gains_the_ai_results_column_on_open(data_dir):
     assert job["segments"][0]["text"] == "hello" and job["ai_results"] == []
     db = sqlite3.connect(data_dir / "stt-studio.sqlite")
     try:
-        assert db.execute("SELECT version FROM schema_version").fetchall() == [(3,)]
+        assert db.execute("SELECT version FROM schema_version").fetchall() == [(4,)]
     finally:
         db.close()
 
@@ -331,3 +331,27 @@ def test_real_nim_call_returns_a_summary_for_a_synthetic_meeting():
     assert text.strip()
     leaked = any(key in text for _, key in available)
     assert not leaked
+
+
+def test_cited_mode_returns_verified_items_and_stores_them(monkeypatch, keys):
+    reply = json.dumps({"items": [
+        {"task": "Write release notes", "owner": "Priya", "due": None, "segment_ids": [1],
+         "quote": "Priya will write the release notes"},
+        {"task": "Invented", "segment_ids": [0], "quote": "launch rockets"}]})
+    monkeypatch.setattr(nim, "send_chat", lambda key, messages, model=None: reply)
+    client, job_id = _completed_job(monkeypatch)
+    response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "action_items_cited"})
+    assert response.status_code == 200
+    body = response.json()
+    assert [item["task"] for item in body["items"]] == ["Write release notes"]
+    assert body["items"][0]["segment_id"] == 1 and body["items"][0]["start"] == 61.25 and body["dropped"] == 1
+    assert client.get(f"/api/jobs/{job_id}").json()["ai_results"][0]["items"] == body["items"]
+
+
+def test_speaker_names_are_stored_trimmed_and_survive_reload(monkeypatch, keys):
+    client, job_id = _completed_job(monkeypatch)
+    response = client.put(f"/api/jobs/{job_id}/speaker-names", json={"names": {"Speaker 1": " Priya ", "Speaker 2": "  "}})
+    assert response.status_code == 200 and response.json() == {"speaker_names": {"Speaker 1": "Priya"}}
+    assert client.get(f"/api/jobs/{job_id}").json()["speaker_names"] == {"Speaker 1": "Priya"}
+    assert client.put("/api/jobs/missing/speaker-names", json={"names": {}}).status_code == 404
+    assert client.put(f"/api/jobs/{job_id}/speaker-names", json={"names": {"": "x"}}).status_code == 422

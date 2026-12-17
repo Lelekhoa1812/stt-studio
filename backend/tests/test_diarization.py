@@ -417,3 +417,14 @@ def test_cancel_during_labelling_reports_cancelled_not_failed(monkeypatch, tmp_p
     job = app_module.Job(id="j", cancel_requested=True)
     report = app_module._run_diarization(job, tmp_path / "x.wav", 1.0)
     assert report["status"] == "cancelled" and "reason" not in report
+
+
+def test_attach_speakers_flags_overlap_and_fills_short_gaps():
+    from backend.diarization import attach_speakers
+    segs = [{"start": 0.0, "end": 4.0, "text": "a"}, {"start": 4.5, "end": 5.5, "text": "b"},
+            {"start": 20.0, "end": 21.0, "text": "c"}]
+    turns = [(0.0, 3.0, "x"), (2.0, 4.0, "y"), (0.0, 4.0, "x2"), (6.0, 7.0, "x2")]
+    attach_speakers(segs, turns)
+    assert segs[0].get("overlap") is True
+    assert segs[1]["speaker"] and "overlap" not in segs[1]  # filled from the nearest turn
+    assert "speaker" not in segs[2]  # too far from any turn
