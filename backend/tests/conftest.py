@@ -13,3 +13,11 @@ def data_dir(tmp_path, monkeypatch):
     path = tmp_path / "persist-store"
     monkeypatch.setenv("WHISPER_DATA_DIR", str(path))
     return path
+
+
+@pytest.fixture(autouse=True)
+def fresh_nim_cooldowns():
+    from backend import nim
+    nim._COOLDOWN.clear()
+    yield
+    nim._COOLDOWN.clear()
