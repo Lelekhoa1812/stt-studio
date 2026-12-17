@@ -338,7 +338,7 @@ def test_cited_mode_returns_verified_items_and_stores_them(monkeypatch, keys):
         {"task": "Write release notes", "owner": "Priya", "due": None, "segment_ids": [1],
          "quote": "Priya will write the release notes"},
         {"task": "Invented", "segment_ids": [0], "quote": "launch rockets"}]})
-    monkeypatch.setattr(nim, "send_chat", lambda key, messages, model=None: reply)
+    monkeypatch.setattr(nim, "send_chat", lambda key, messages, model=None, **kw: reply)
     client, job_id = _completed_job(monkeypatch)
     response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "action_items_cited"})
     assert response.status_code == 200

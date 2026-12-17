@@ -238,3 +238,17 @@ test('disables speaker labels for an untimed MLX model, whose single segment can
   await expect(single.getByRole('checkbox', { name: 'Label speakers' })).toBeDisabled()
   await expect(single.getByText('Speaker labels need timed segments. The MLX runtime returns one untimed segment, so choose a faster-whisper model.')).toBeVisible()
 })
+
+test('merges one voice into another with one choice, and the name is saved on the job', async ({ page }) => {
+  const saved: unknown[] = []
+  await page.route('**/api/jobs/job-speakers-1/speaker-names', async route => {
+    saved.push(route.request().postDataJSON())
+    await route.fulfill({ json: { speaker_names: {} } })
+  })
+  await transcribeLabelled(page)
+  await page.getByLabel('Name for Speaker 1').fill('Alice')
+  await page.getByLabel('Same person as, for Speaker 2').selectOption('Speaker 1')
+  await expect(page.locator('.segment-row').nth(1).locator('.speaker-tag')).toHaveText('Alice')
+  await expect(page.getByLabel('Name for Speaker 2')).toHaveValue('Alice')
+  await expect.poll(() => saved.at(-1)).toEqual({ names: { 'Speaker 1': 'Alice', 'Speaker 2': 'Alice' } })
+})

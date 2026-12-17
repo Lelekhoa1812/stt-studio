@@ -50,7 +50,7 @@ def test_parse_items_tolerates_fences_and_rejects_prose():
 def test_generate_grounded_drops_unverified_and_falls_back_on_bad_reply(monkeypatch):
     calls = []
 
-    def fake(key, messages, model=None):
+    def fake(key, messages, model=None, **kw):
         calls.append(model)
         if model == nim.MODEL_ID:
             return "not json"
@@ -67,7 +67,7 @@ def test_long_transcripts_are_windowed_with_original_ids(monkeypatch):
     long = [{"start": float(i), "end": float(i) + 1, "text": f"line number {i} " + "word " * 200} for i in range(200)]
     seen = []
 
-    def fake(key, messages, model=None):
+    def fake(key, messages, model=None, **kw):
         body = messages[1]["content"]
         seen.append(body)
         return reply([])
@@ -88,7 +88,7 @@ def test_speaker_name_must_be_in_quote_and_label_must_exist(monkeypatch):
     ok = {"label": "Speaker 1", "name": "Priya", "segment_ids": [0], "quote": "I'm Priya from finance"}
     assert nim.verify_item(ok, rows, "speaker_names")["name"] == "Priya"
     assert nim.verify_item({**ok, "name": "Mallory"}, rows, "speaker_names") is None
-    monkeypatch.setattr(nim, "send_chat", lambda key, m, model=None: reply([{**ok, "label": "Speaker 9"}]))
+    monkeypatch.setattr(nim, "send_chat", lambda key, m, model=None, **kw: reply([{**ok, "label": "Speaker 9"}]))
     assert nim.generate_grounded("speaker_names", SEGMENTS, [("K", "x")])["items"] == []
 
 
@@ -106,7 +106,7 @@ def test_values_are_bounded_strings_and_overlong_transcripts_refused(monkeypatch
 def test_timeout_does_not_retry_on_every_model(monkeypatch):
     calls = []
 
-    def fake(key, messages, model=None):
+    def fake(key, messages, model=None, **kw):
         calls.append(model)
         raise nim.NimRequestError(None, "Could not reach NVIDIA NIM")
 
@@ -136,3 +136,19 @@ def test_window_count_matches_windows_sent():
     segs = [{"start": 0, "end": 1, "text": "x" * 230} for _ in range(12000)]
     rows, _ = nim.cited_transcript(segs)
     assert nim.window_count(segs) == len(nim._windows(nim._numbered_lines(rows)))
+
+
+def test_quote_may_span_adjacent_segments_or_skip_with_ellipsis_but_not_invent():
+    segs = [{"start": 0, "end": 1, "text": "We reviewed the budget"}, {"start": 1, "end": 2, "text": "and agreed to ship on Friday."},
+            {"start": 9, "end": 10, "text": "Unrelated closing remarks here."}]
+    rows, _ = nim.cited_transcript(segs)
+    spanning = {"statement": "s", "segment_ids": [0, 1], "quote": "reviewed the budget and agreed to ship on Friday"}
+    assert nim.verify_item(spanning, rows)["segment_id"] == 0
+    skipping = {"statement": "s", "segment_ids": [0, 1], "quote": "reviewed the budget ... ship on Friday"}
+    assert nim.verify_item(skipping, rows) is not None
+    wrong_order = {"statement": "s", "segment_ids": [0, 1], "quote": "ship on Friday ... reviewed the budget"}
+    assert nim.verify_item(wrong_order, rows) is None
+    not_adjacent = {"statement": "s", "segment_ids": [0, 2], "quote": "reviewed the budget unrelated closing remarks here"}
+    assert nim.verify_item(not_adjacent, rows) is None
+    short_fragment = {"statement": "s", "segment_ids": [0, 1], "quote": "reviewed the budget ... on"}
+    assert nim.verify_item(short_fragment, rows) is None
