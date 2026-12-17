@@ -16,6 +16,8 @@ type Props = {
   ready: boolean
   mode: AiMode
   result?: AiResult
+  // The transcript changed after this result was written: say so, and offer a fresh run.
+  stale?: boolean
   pending: boolean
   error: string
   onSelect: (mode: AiMode) => void
@@ -33,7 +35,7 @@ const shortName = (name: string) => name.length > 40 ? `${name.slice(0, 40)}…`
 // A reply from the server is data: keep only items that are objects, and show a bad shape as plain text.
 const safeItems = (items: unknown): AiItem[] | undefined => Array.isArray(items) ? items.filter((item): item is AiItem => Boolean(item) && typeof item === 'object' && !Array.isArray(item)) : undefined
 
-function AiModesPanel({ support, ready, mode, result, pending, error, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
+function AiModesPanel({ support, ready, mode, result, stale, pending, error, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
   const cancel = () => { onCancel?.(); onSelect('off') }
   const enabled = ready && support.available
   const hint = !support.checked ? 'Checking AI mode support…' : !support.available ? support.reason : !ready ? 'AI modes are available once the transcript is complete.' : null
@@ -51,6 +53,7 @@ function AiModesPanel({ support, ready, mode, result, pending, error, onSelect, 
         ? <div className="ai-error" role="alert"><div><strong>{TITLES[mode]} could not be generated.</strong><span>{error}</span></div><button type="button" className="button-secondary" onClick={onRun} disabled={!enabled}><RefreshCw size={14}/> Retry</button></div>
         : result
           ? <section className="ai-result" aria-label={`${TITLES[mode]} result`}>
+              {stale && <div className="alert" role="status"><div><strong>The transcript has changed since this was written.</strong><span>Regenerate to match the current text. Quotes and timestamps may not line up until you do.</span></div></div>}
               <div className="ai-result-head"><h3>{TITLES[mode]}</h3><div className="ai-result-actions"><button type="button" className="button-secondary" onClick={onRun} disabled={!enabled}><RefreshCw size={14}/> Regenerate</button><button type="button" className="button-secondary" onClick={() => onCopy(result.text)}><Copy size={14}/> Copy AI result</button></div></div>
               {safeItems(result.items)
                 ? <>
