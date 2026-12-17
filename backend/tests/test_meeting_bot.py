@@ -1,4 +1,5 @@
 import asyncio
+import importlib.util
 import os
 import shutil
 import json
@@ -31,6 +32,8 @@ def test_rejects_unsafe_or_unsupported_links(url):
     with pytest.raises(bot.MeetingLinkError):
         bot.detect_platform(url)
 
+needs_playwright = pytest.mark.skipif(importlib.util.find_spec("playwright") is None, reason="playwright is not installed (backend/requirements-bot.txt)")
+
 
 def test_name_voices_needs_clear_majority():
     intervals = bot.events_to_intervals([
@@ -54,6 +57,7 @@ def test_open_speaker_closes_at_end_and_apply_names():
     assert segs[0]["speaker"] == "Sam" and segs[1]["speaker"] == "Speaker 2"
 
 
+@needs_playwright
 def test_record_mock_meeting(tmp_path):
     async def run():
         return await bot.record_meeting(MOCK.as_uri(), tmp_path, platform="mock", max_seconds=5, consent=True)
@@ -122,6 +126,7 @@ def test_private_hosts_are_blocked():
 LOOPBACK = Path(__file__).parent / "fixtures" / "loopback_meeting.html"
 
 
+@needs_playwright
 def test_records_real_webrtc_remote_audio_through_the_patched_peer_connection(tmp_path):
     """No helper is called by the page: only the bot's RTCPeerConnection hook can have captured the tone."""
     async def run():
@@ -139,6 +144,7 @@ def test_records_real_webrtc_remote_audio_through_the_patched_peer_connection(tm
     assert mean and mean[0] > -50, f"recording is silent: {mean}"
 
 
+@needs_playwright
 def test_recording_is_finalised_to_a_wav_with_a_duration_and_a_silent_meeting_warns(tmp_path):
     async def run(page, folder):
         return await bot.record_meeting(page.as_uri(), folder, platform="mock", max_seconds=6, consent=True)
@@ -159,6 +165,7 @@ def test_recording_is_finalised_to_a_wav_with_a_duration_and_a_silent_meeting_wa
 
 @pytest.mark.skipif(os.environ.get("STT_STUDIO_REAL_WHISPER") != "1" or shutil.which("say") is None
                     or shutil.which("ffmpeg") is None, reason="opt-in: STT_STUDIO_REAL_WHISPER=1, macOS say, ffmpeg and the cached small model")
+@needs_playwright
 def test_eval_speech_over_webrtc_is_recorded_and_transcribed(tmp_path):
     """Speech played through two real peer connections -> the bot's wav -> faster-whisper small: every word must come back."""
     import base64

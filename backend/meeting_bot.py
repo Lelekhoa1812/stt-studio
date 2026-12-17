@@ -340,14 +340,14 @@ async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: st
     """
     from urllib.parse import urlparse as _parse
 
-    from playwright.async_api import async_playwright
-
     if consent is not True:
         raise PermissionError("Recording needs the consent of every participant (consent=True)")
     if "record" not in bot_name.lower():
         raise MeetingLinkError("The bot name must say that it is recording")
     if platform is None:
         platform, url = detect_platform(url)
+    from playwright.async_api import async_playwright  # optional dependency: after the checks that need none
+
     out_dir.mkdir(parents=True, exist_ok=True)
     audio_path, log_path = out_dir / "meeting.webm", out_dir / "speakers.json"
     events: list[dict[str, Any]] = []
