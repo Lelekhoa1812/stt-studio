@@ -140,7 +140,17 @@ def name_voices(turns: list[tuple[float, float, str]], intervals: list[tuple[flo
 
 def apply_names(segments: list[dict[str, Any]], intervals: list[tuple[float, float, str]],
                 min_share: float = 0.6, min_seconds: float = 3.0) -> int:
-    """Rename "Speaker N" labels using the speaking log. Returns the number of labels renamed.
+    """Rename "Speaker N" labels using the speaking log. Returns the number of labels renamed."""
+    mapping = suggest_names(segments, intervals, min_share, min_seconds)
+    for segment in segments:
+        if segment.get("speaker") in mapping:
+            segment["speaker"] = mapping[segment["speaker"]]
+    return len(mapping)
+
+
+def suggest_names(segments: list[dict[str, Any]], intervals: list[tuple[float, float, str]],
+                  min_share: float = 0.6, min_seconds: float = 3.0) -> dict[str, str]:
+    """The names the speaking log supports for each label, without changing the segments.
 
     A label is renamed only when one participant holds at least `min_share` of the time the log overlaps its
     segments, and at least `min_seconds` of it. Ties, weak evidence, two labels that resolve to the same person,
@@ -169,11 +179,7 @@ def apply_names(segments: list[dict[str, Any]], intervals: list[tuple[float, flo
         if best >= min_seconds and best >= min_share * sum(by_name.values()) and name not in labels:
             proposed[label] = name
     taken = [name for name in proposed.values()]
-    mapping = {label: name for label, name in proposed.items() if taken.count(name) == 1}
-    for segment in segments:
-        if segment.get("speaker") in mapping:
-            segment["speaker"] = mapping[segment["speaker"]]
-    return len(mapping)
+    return {label: name for label, name in proposed.items() if taken.count(name) == 1}
 
 
 # ---- In-page scripts ----------------------------------------------------------------------------------------------

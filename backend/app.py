@@ -1646,6 +1646,7 @@ API_ENDPOINTS = (
     {"method": "DELETE", "path": "/api/jobs/{job_id}", "purpose": "Delete a finished job and its transcript (409 while queued or running)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/cancel", "purpose": "Cancel a queued or running job (partial text is kept)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/ai", "purpose": "Summary or action items for a finished job via NVIDIA NIM; sends transcript text only (503 without a key). Modes summary, action_items, and the quote-checked summary_cited, action_items_cited and speaker_names (items carry a quote, start time and segment_id; unverifiable items are dropped and counted)"},
+    {"method": "POST", "path": "/api/jobs/{job_id}/speaker-log", "purpose": "Suggest speaker names from a meeting bot speaking log, e.g. {\"events\": [{\"t\": 1.5, \"name\": \"Priya\", \"active\": true}]}; returns {\"suggestions\": {\"Speaker 1\": \"Priya\"}} and saves nothing"},
     {"method": "PUT", "path": "/api/jobs/{job_id}/speaker-names", "purpose": "Save the names given to speaker labels, e.g. {\"names\": {\"Speaker 1\": \"Priya\"}}; History and the job JSON then carry speaker_names"},
     {"method": "GET", "path": "/api/jobs/{job_id}/export", "purpose": "Download a finished job as txt, srt, vtt or json (?format=)"},
     {"method": "POST", "path": "/api/batches", "purpose": "Queue up to N files that run one after another"},
@@ -1756,6 +1757,16 @@ class AiSegment(BaseModel):
 class SpeakerNamesRequest(BaseModel):
     names: dict[Annotated[str, StringConstraints(min_length=1, max_length=200)],
                 Annotated[str, StringConstraints(max_length=200)]] = Field(max_length=200)
+
+
+class SpeakerEvent(BaseModel):
+    t: float = Field(ge=0, le=86400)
+    name: str = Field(min_length=1, max_length=100)
+    active: bool = False
+
+
+class SpeakerLogRequest(BaseModel):
+    events: list[SpeakerEvent] = Field(max_length=100_000)
 
 
 class AiRequest(BaseModel):
@@ -2280,6 +2291,23 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                                  if label.strip() and name.strip()}
             api.state.store.save_job(job)
             return {"speaker_names": dict(job.speaker_names)}
+
+    @api.post("/api/jobs/{job_id}/speaker-log", responses={404: {"description": "Job not found"}})
+    def suggest_speaker_names(job_id: str, request: SpeakerLogRequest):
+        """Names for the job's speaker labels from a meeting bot's speaking log (events: t seconds, name, active).
+
+        Suggestions only: nothing is saved. A label gets a name only when one participant clearly dominates it.
+        """
+        from backend import meeting_bot
+        with api.state.jobs_lock:
+            job = find_job(job_id)
+            if job is None:
+                raise HTTPException(404, "Job not found")
+            rows = [dict(row) for row in (job.segments or [])]
+        events = [event.model_dump() for event in request.events]
+        end = max((float(row.get("end") or 0) for row in rows), default=0.0)
+        intervals = meeting_bot.events_to_intervals(events, end=end)
+        return {"suggestions": meeting_bot.suggest_names(rows, intervals)}
 
     @api.post("/api/jobs/{job_id}/ai", responses={
         404: {"description": "Job not found"},

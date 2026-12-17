@@ -355,3 +355,22 @@ def test_speaker_names_are_stored_trimmed_and_survive_reload(monkeypatch, keys):
     assert client.get(f"/api/jobs/{job_id}").json()["speaker_names"] == {"Speaker 1": "Priya"}
     assert client.put("/api/jobs/missing/speaker-names", json={"names": {}}).status_code == 404
     assert client.put(f"/api/jobs/{job_id}/speaker-names", json={"names": {"": "x"}}).status_code == 422
+
+
+def test_speaker_log_suggests_names_for_labels_without_saving(monkeypatch):
+    client, job_id = _completed_job(monkeypatch)
+    state = client.app.state
+    with state.jobs_lock:
+        job = state.jobs.get(job_id) or state.store.load_job(job_id)
+        job.segments = [{"start": 12.5, "end": 25.0, "text": "a", "speaker": "Speaker 1"},
+                        {"start": 61.25, "end": 70.0, "text": "b", "speaker": "Speaker 2"}]
+        state.store.save_job(job)
+        state.jobs[job_id] = job
+    events = {"events": [{"t": 12, "name": "Priya", "active": True}, {"t": 26, "name": "Priya", "active": False},
+                         {"t": 61, "name": "Sam", "active": True}, {"t": 71, "name": "Sam", "active": False}]}
+    response = client.post(f"/api/jobs/{job_id}/speaker-log", json=events)
+    assert response.status_code == 200
+    assert response.json() == {"suggestions": {"Speaker 1": "Priya", "Speaker 2": "Sam"}}
+    assert client.get(f"/api/jobs/{job_id}").json()["speaker_names"] == {}
+    assert client.post("/api/jobs/missing/speaker-log", json={"events": []}).status_code == 404
+    assert client.post(f"/api/jobs/{job_id}/speaker-log", json={"events": [{"t": -1, "name": "x"}]}).status_code == 422

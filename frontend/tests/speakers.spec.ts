@@ -269,3 +269,11 @@ test('a rename made just before opening History is still saved, and a failed sav
   await page.getByRole('button', { name: 'History', exact: true }).click()
   await expect(page.getByText('Names are not saved to History yet')).toBeVisible()
 })
+
+test('offers the longest passages of each voice to play before naming it', async ({ page }) => {
+  await transcribeLabelled(page)
+  const group = page.getByRole('group', { name: 'Hear Speaker 2' })
+  await expect(group.getByRole('button')).toHaveCount(1)
+  await expect(group.getByRole('button', { name: /sample 1, from 00:00:01/ })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Hear Speaker 1' }).getByRole('button', { name: /from 00:00:00/ })).toBeVisible()
+})
