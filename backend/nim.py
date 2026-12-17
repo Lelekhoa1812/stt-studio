@@ -367,7 +367,6 @@ def verify_item(item: dict[str, Any], rows: list[tuple[int, dict[str, Any]]], mo
     found = _locate(quote_raw or "", valid, by_id)
     if found is None:
         return None
-    segment_text = _norm(str(by_id[found].get("text") or ""))
     out = {key: value for key, value in clean.items() if value is not None}
     out["segment_id"] = found
     out["start"] = by_id[found].get("start")
