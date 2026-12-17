@@ -21,20 +21,19 @@ import sys
 import tempfile
 import threading
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
 from backend import diarization, exporters, nim
+from backend.transcription_routes import TranscriptionDeps, register_transcription_routes
 from backend.model_routes import ModelDeps, register_model_routes
 from backend.batch_routes import BatchDeps, register_batch_routes
-from backend.downloads import download_response
 from backend.job_routes import register_job_routes
 
 logger = logging.getLogger(__name__)
@@ -2122,58 +2121,14 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         if active >= MAX_ACTIVE_JOBS:
             raise HTTPException(429, f"At most {MAX_ACTIVE_JOBS} transcription job(s) may be active")
 
-    @api.post("/api/jobs", status_code=202)
-    async def create_job(file: UploadFile = File(...),
-                         model: str = Form(DEFAULT_MODEL), compute_type: str = Form("int8"),
-                         runtime: str | None = Form(None),
-                         language: str | None = Form(None), beam_size: int = Form(5),
-                         vad_filter: bool = Form(True), initial_prompt: str | None = Form(None),
-                         diarize: bool = Form(False)):
-        runtimes = set(getattr(api.state.models, "adapters", {"faster-whisper": None}))
-        runtime, compute_type = _validate_model_settings(model, compute_type, beam_size, runtime,
-                                                         available_runtimes=runtimes)
-        language = _normalize_language(language)
-        _require_model_language(model, runtime, language)
-        _check_initial_prompt(initial_prompt)
-        _require_diarization(diarize, runtime)
-        ensure_job_slot()  # refuse before the upload is written to disk
-        path = await _store_upload(file)
-        await asyncio.to_thread(_require_audio, [path])
-        accepted = _accept_controls(model, runtime, beam_size, vad_filter, initial_prompt)
-        job = Job(id=str(uuid.uuid4()), model=model, runtime=runtime, compute_type=compute_type, language=language,
-                  beam_size=accepted.beam_size, vad_filter=accepted.vad_filter, initial_prompt=accepted.initial_prompt,
-                  ignored_controls=accepted.ignored,
-                  filename=Path(file.filename or "audio").name[:255], diarize=diarize)
-        try:
-            with api.state.jobs_lock:
-                active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
-                if active >= MAX_ACTIVE_JOBS:
-                    raise HTTPException(429, f"At most {MAX_ACTIVE_JOBS} transcription job(s) may be active")
-                api.state.store.save_job(job)
-                api.state.jobs[job.id] = job
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        _track_upload(path)
-        api.state.executor.submit(run_job, job, path)
-        return {"id": job.id, "status": "queued", "ignored_controls": list(job.ignored_controls)}
-
-    @api.post("/api/jobs/{job_id}/cancel")
-    def cancel_job(job_id: str):
-        with api.state.jobs_lock:
-            job = find_job(job_id)
-            if job is None:
-                raise HTTPException(404, "Job not found")
-            if job.status == "queued":
-                cancel_queued(job)
-            elif job.status == "running":
-                if not job.cancel_requested:
-                    job.cancel_requested = True
-                    job.control.cancel()
-            else:
-                raise HTTPException(409, f"Job has already {job.status}")
-            return job.as_dict()
-
+    register_transcription_routes(api, TranscriptionDeps(
+        job_type=Job, find_job=find_job, run_job=run_job, cancel_queued=cancel_queued,
+        ensure_job_slot=ensure_job_slot, store_upload=_store_upload, track_upload=_track_upload,
+        require_audio=_require_audio, validate_model_settings=_validate_model_settings,
+        normalize_language=_normalize_language, require_model_language=_require_model_language,
+        check_initial_prompt=_check_initial_prompt, require_diarization=_require_diarization,
+        accept_controls=_accept_controls, default_model=DEFAULT_MODEL, max_active_jobs=MAX_ACTIVE_JOBS,
+        terminal_statuses=TERMINAL_STATUSES))
     register_job_routes(api, find_job)
 
     register_batch_routes(api, BatchDeps(
@@ -2184,69 +2139,10 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         require_diarization=_require_diarization, accept_controls=_accept_controls,
         default_model=DEFAULT_MODEL, max_batch_files=MAX_BATCH_FILES, terminal_statuses=TERMINAL_STATUSES))
 
-    @api.get("/api/jobs")
-    def list_jobs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
-        """Stored jobs, newest first, without segments. Read GET /api/jobs/{id} for a transcript."""
-        with api.state.jobs_lock:
-            stored, total = api.state.store.list_jobs(limit, offset)
-            items = [api.state.jobs.get(job.id, job) for job in stored]
-            summaries = []
-            for job in items:
-                summary = job.as_dict()
-                del summary["segments"], summary["ai_results"]
-                summaries.append(summary)
-        return {"jobs": summaries, "total": total, "limit": limit, "offset": offset}
-
-    @api.get("/api/jobs/{job_id}")
-    def get_job(job_id: str, wait: float = Query(0, ge=0, le=60)):
-        """Return the job. With ?wait=N, hold the request until the job finishes or N seconds pass."""
-        deadline = time.monotonic() + wait
-        while True:
-            with api.state.jobs_lock:
-                job = find_job(job_id)
-                if job is None:
-                    raise HTTPException(404, "Job not found")
-                snapshot = job.as_dict()
-            remaining = deadline - time.monotonic()
-            if snapshot["status"] in TERMINAL_STATUSES or remaining <= 0:
-                return snapshot
-            time.sleep(min(0.25, remaining))
-
-    @api.delete("/api/jobs/{job_id}")
-    def delete_job(job_id: str):
-        """Remove a finished job and its transcript. A batch keeps its record without this file."""
-        with api.state.jobs_lock:
-            job = find_job(job_id)
-            if job is None:
-                raise HTTPException(404, "Job not found")
-            if job.status not in TERMINAL_STATUSES:
-                raise HTTPException(409, f"The job is {job.status}; cancel it and wait for it to finish before deleting it")
-            api.state.store.delete_job(job_id)
-            api.state.jobs.pop(job_id, None)
-        api.state.store.reclaim()
-        return {"id": job_id, "deleted": True}
-
     @api.get("/api/storage")
     def storage():
         """Where results are kept and how much space they use. The path is reported as a name, never absolute."""
         return {"data_dir": data_label, **api.state.store.stats()}
-
-    @api.get("/api/jobs/{job_id}/export")
-    def export_job(job_id: str, format: str = Query("txt")):
-        fmt = format.lower()
-        if fmt not in exporters.EXPORT_FORMATS:
-            raise HTTPException(422, f"format must be one of: {', '.join(exporters.EXPORT_FORMATS)}")
-        with api.state.jobs_lock:
-            job = find_job(job_id)
-            if job is None:
-                raise HTTPException(404, "Job not found")
-            status, segments, filename = job.status, list(job.segments or []), job.filename
-        if status == "failed":
-            raise HTTPException(409, "The job failed, so there is no transcript to export")
-        if status not in ("completed", "cancelled"):
-            raise HTTPException(409, f"The job is {status}; export is available once it completes or is cancelled")
-        return download_response(exporters.render(segments, fmt), exporters.MEDIA_TYPES[fmt],
-                         Path(filename or "transcript").stem, fmt)
 
     return api
 
