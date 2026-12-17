@@ -55,6 +55,10 @@ The runtime adapter boundary covers load, warmup, and normalized inference resul
 - TXT, SRT, and JSON exports preserve their documented content. Export is unavailable until a transcript exists.
 - The interface clearly states whether a transcript is session-only (an autosaved draft, which can be recovered after a reload) or persisted in backend history or a saved project.
 
+## Meeting bot and grounded AI (experimental, backend and CLI only)
+
+`scripts/meeting_bot.py join <link> --i-have-consent` joins a Google Meet, Teams or Zoom (web client) link as a named guest in a local Chromium, records the meeting audio from inside the page, and logs who the page shows as speaking. `meeting_bot.py name` then renames diarized "Speaker N" labels from that log. Join and speaker selectors are best effort and verified only against a mock page; real-platform joins are untested. The API also accepts `summary_cited`, `action_items_cited` and `speaker_names`, which return items whose quotes were checked verbatim against a cited segment, with unverifiable items dropped and counted. The web interface does not offer these yet. Diarized segments now carry an `overlap` flag when a second voice talks a lot in the same segment, and short gaps take the nearest speaker.
+
 ## Not implemented
 
 Still future work: live microphone capture, live text for batches, and translation. Speaker labels have been measured on few recordings, and they are not offered for the untimed MLX runtime. Alternate runtime adapters are also future work: catalog presence alone must never imply that Parakeet, Canary, Granite Speech, Moonshine, Qwen3-ASR (Transformers), VibeVoice-ASR, FunASR, or Parakeet MLX can run in this release.

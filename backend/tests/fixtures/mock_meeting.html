@@ -1,0 +1,12 @@
+<!doctype html><title>mock meeting</title>
+<div data-participant><span data-name>Priya</span></div>
+<div data-participant><span data-name>Sam</span></div>
+<script>
+  const ctx = new AudioContext(), osc = ctx.createOscillator(), dest = ctx.createMediaStreamDestination();
+  osc.connect(dest); osc.start();
+  window.__sttTap(dest.stream.getAudioTracks()[0]);
+  const tiles = document.querySelectorAll('[data-participant]');
+  const set = (i, on) => tiles[i].dataset.speaking = String(on);
+  setTimeout(() => set(0, true), 600); setTimeout(() => set(0, false), 1800);
+  setTimeout(() => set(1, true), 2000); setTimeout(() => set(1, false), 3000);
+</script>
