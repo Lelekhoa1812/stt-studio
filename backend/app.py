@@ -30,9 +30,9 @@ from typing import Any, Callable, Protocol
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
 
 from backend import diarization, exporters, nim
+from backend.model_routes import ModelDeps, register_model_routes
 from backend.batch_routes import BatchDeps, register_batch_routes
 from backend.downloads import download_response
 from backend.job_routes import register_job_routes
@@ -1750,12 +1750,6 @@ class LocalAndBoundedUploadMiddleware:
         await self.app(scope, bounded_receive, send)
 
 
-class LoadRequest(BaseModel):
-    model: str = Field(min_length=1, max_length=200)
-    compute_type: str = "int8"
-    runtime: str | None = None
-
-
 def _validate_model_settings(model: str, compute_type: str, beam_size: int, runtime: str | None = None,
                              available_runtimes: set[str] | None = None) -> tuple[str, str]:
     """Return the (runtime, compute_type) pair the runtime will actually use."""
@@ -2052,74 +2046,12 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
         return {"status": "ok", "active_jobs": active, "loaded_models": len(api.state.models.snapshot())}
 
-    @api.get("/api/models")
-    def models():
-        cached = sorted({p.name for p in MODEL_CACHE.glob("models--*") if p.is_dir()}) if MODEL_CACHE.exists() else []
-        loaded = api.state.models.snapshot()
-        available_runtimes = set(getattr(api.state.models, "adapters", {"faster-whisper": None}))
-        available_models = [model for model in MODEL_CATALOG
-                            if model["supported"] and model["runtime"] in available_runtimes]
-        return {"default_model": DEFAULT_MODEL, "compute_types": sorted(COMPUTE_TYPES),
-                "models": [{**model, "cached": _model_is_cached(model["repository"])} for model in available_models],
-                "cached_models": cached, "loaded_models": loaded,
-                "runtimes": sorted(getattr(api.state.models, "adapters", {"faster-whisper": None})),
-                "runtime_capabilities": {name: model_capabilities(name) for name in sorted(available_runtimes)},
-                "custom_model_runtime": "CTranslate2 / faster-whisper",
-                "custom_model_help": "Custom Hugging Face repositories must contain a compatible CTranslate2 Whisper model."}
-
-    @api.post("/api/models/unload")
-    def unload_models():
-        with api.state.jobs_lock:
-            if any(j.status == "running" for j in api.state.jobs.values()):
-                raise HTTPException(409, "A transcription is running; wait for it or cancel it before unloading")
-        diarization.stop_diarizer()
-        return api.state.models.unload()
-
-    @api.get("/api/models/cache")
-    def model_cache():
-        """Every catalog entry with whether its files are cached and how many bytes they take on disk."""
-        models = []
-        for model in MODEL_CATALOG:
-            try:
-                folder = _cache_folder(model["repository"])
-            except ValueError:
-                models.append({"id": model["id"], "cached": False, "sizeBytes": None})
-                continue
-            present = folder.is_dir()
-            models.append({"id": model["id"], "cached": _model_is_cached(model["repository"]),
-                           "sizeBytes": _folder_bytes(folder) if present else None})
-        return {"models": models}
-
-    @api.delete("/api/models/cache/{model_id:path}")
-    def delete_cached_model(model_id: str):
-        """Delete one catalog model's cached files. Other models and their files are never touched."""
-        model = MODEL_CATALOG_BY_ID.get(model_id)
-        if model is None:
-            raise HTTPException(404, "Model not found in the catalog")
-        try:
-            folder = _cache_folder(model["repository"])
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        with api.state.jobs_lock:
-            jobs = list(api.state.jobs.values())
-            running = any(j.status == "running" for j in jobs)
-            # A queued job for this model would download into the folder as it is removed.
-            wanted = any(j.model == model_id and j.status in ("queued", "running") for j in jobs)
-            loaded = any(entry["model"] == model_id for entry in api.state.models.snapshot())
-            if wanted or (running and loaded):
-                raise HTTPException(409, "This model is loaded and a transcription is running, or a job is queued "
-                                         "for it; wait for the jobs to finish before deleting its files")
-        if running:
-            # Another model's transcription holds the manager, so it cannot be waited on; this model is not in use.
-            freed, deleted = _remove_model_folder(folder)
-        else:
-            try:
-                with api.state.models.exclusive():
-                    api.state.models.evict(model_id)
-                    freed, deleted = _remove_model_folder(folder)
-            except ModelBusy:
-                raise HTTPException(409, "A model is being loaded; try again when it finishes") from None
-        return {"id": model_id, "deleted": deleted, "freedBytes": freed}
+    register_model_routes(api, ModelDeps(
+        catalog=MODEL_CATALOG, catalog_by_id=MODEL_CATALOG_BY_ID, compute_types=COMPUTE_TYPES,
+        default_model=DEFAULT_MODEL, cache_root=lambda: MODEL_CACHE, model_is_cached=_model_is_cached,
+        cache_folder=_cache_folder, folder_bytes=_folder_bytes, remove_model_folder=_remove_model_folder,
+        validate_model_settings=_validate_model_settings, model_capabilities=model_capabilities,
+        public_error=_public_error, model_busy=ModelBusy))
 
     @api.post("/api/probe")
     async def probe(file: UploadFile = File(...)):
@@ -2141,19 +2073,6 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             info["reason"] = ("This file is longer than max_audio_seconds. "
                               "The server will process it in parts.")
         return info
-
-    @api.post("/api/models/load")
-    def load_model(request: LoadRequest):
-        runtimes = set(getattr(api.state.models, "adapters", {"faster-whisper": None}))
-        runtime, compute_type = _validate_model_settings(request.model, request.compute_type, 1, request.runtime,
-                                                         available_runtimes=runtimes)
-        with api.state.jobs_lock:
-            if any(j.status == "running" for j in api.state.jobs.values()):
-                raise HTTPException(409, "A transcription is running; wait for it or cancel it before loading a model")
-        try:
-            return api.state.models.load(request.model, compute_type, runtime)
-        except Exception as exc:
-            raise HTTPException(503, f"Could not load or warm up model: {_public_error(exc)}") from exc
 
     def record_segment(job: Job, row: dict[str, Any], duration: float) -> None:
         # Append in place; as_dict copies the list for readers.
