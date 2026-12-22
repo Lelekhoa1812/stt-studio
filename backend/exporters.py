@@ -63,7 +63,7 @@ def _finite_time(value: Any) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if not math.isfinite(number):
+    if not math.isfinite(number * 1000):  # cues are written in milliseconds
         return None
     return number
 

@@ -367,6 +367,22 @@ def test_stop_signals_cancel_the_running_batch_and_exit_130(serve, tmp_path, sig
     assert not (out_dir / ".watch-state.json").exists()
 
 
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_a_stopped_transcribe_command_cancels_its_batch(serve, tmp_path, sig):
+    live = serve(SlowModel())
+    clip = _make_media(tmp_path / "talk.mp4", seconds=2)
+    proc = subprocess.Popen([sys.executable, str(REPO / "scripts" / "stt_cli.py"), "transcribe", str(clip)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ.copy())
+    try:
+        assert _wait_for(lambda: any(job.segments for job in live.api.state.jobs.values()), 30)
+        proc.send_signal(sig)
+        assert proc.wait(timeout=30) == 130
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert _wait_for(lambda: _jobs(live) and all(job["status"] == "cancelled" for job in _jobs(live)))
+
+
 def test_transcribe_options_are_passed_through_as_the_cli_would_read_them():
     args = watch.build_parser().parse_args(["W", "--output-dir", "O", "--model", "tiny", "--language", "en",
                                             "--format", "vtt", "--diarize"])

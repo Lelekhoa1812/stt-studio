@@ -1097,8 +1097,29 @@ def _release_accelerator_cache() -> None:
         logger.debug("Could not release MLX cached buffers", exc_info=True)
 
 
+def _download_error(exc: BaseException) -> str | None:
+    """Say what to do when Hugging Face could not supply a model. Its own messages talk about snapshots and settings."""
+    names, seen = set(), set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        names.update(kind.__name__ for kind in type(cause).__mro__)
+        cause = cause.__cause__ or cause.__context__
+    # Checked first: the loader answers a missing repository by looking for a local copy, which then fails too.
+    if "GatedRepoError" in names:
+        return "This model needs its licence accepted on Hugging Face before it can be downloaded. Choose another model."
+    if "RepositoryNotFoundError" in names:
+        return "Hugging Face has no public model with this name. Check the spelling, or choose another model."
+    if "LocalEntryNotFoundError" in names:
+        return ("This model is not downloaded yet and could not be downloaded now. Check the internet connection and try "
+                "again, or choose a model that is already downloaded.")
+    return None
+
+
 def _public_error(exc: Exception) -> str:
     """Keep useful diagnostics without returning local server paths."""
+    if explained := _download_error(exc):
+        return explained
     message = str(exc).replace(str(MODEL_CACHE), "<model cache>")
     # The temporary directory is whatever TMPDIR says (on macOS, a per-user folder), so redact it too.
     temp_roots = {tempfile.gettempdir(), str(Path(tempfile.gettempdir()).resolve()), "/tmp", "/private/tmp"}

@@ -384,6 +384,14 @@ def test_json_runs_still_announce_the_batch_id_on_stderr(server, tmp_path, capsy
     assert "[stt] batch " in captured.err
 
 
+def test_two_destinations_are_a_usage_error_not_a_silent_choice(tmp_path, capsys):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"x")
+    out = tmp_path / "out"
+    assert cli.main(["transcribe", str(clip), "-o", str(tmp_path / "a.txt"), "--output-dir", str(out)]) == 2
+    assert "not both" in capsys.readouterr().err and not out.exists()
+
+
 def test_ctrl_c_cancels_the_batch_so_the_server_is_not_left_busy(server, tmp_path, capsys, monkeypatch):
     clip = _make_media(tmp_path / "clip.mp4", seconds=1)
 

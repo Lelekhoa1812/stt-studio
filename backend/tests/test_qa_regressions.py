@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from backend import app as app_module
-from backend import audio_timeline, diarization
+from backend import audio_timeline, diarization, exporters
 from backend.tests.test_api import mock_audio_tools
 from backend.tests.test_transcript_features import Model, make, seed, upload, wait_done
 from scripts import stt_cli as cli
@@ -171,7 +171,8 @@ def test_a_link_out_of_the_cache_is_never_counted_or_deleted(monkeypatch, tmp_pa
 
 
 @pytest.mark.parametrize("body", ['{"segments": [{"start": NaN, "end": 1, "text": "x"}]}',
-                                  '{"segments": [{"start": 0, "end": 1, "text": "\\ud800"}]}'])
+                                  '{"segments": [{"start": 0, "end": 1, "text": "\\ud800"}]}',
+                                  '{"segments": [{"start": 0, "end": 1e308, "text": "x"}]}'])
 def test_values_json_cannot_hold_are_refused_not_a_crash(data_dir, body):
     client, _ = make()
     seed(client)
@@ -180,6 +181,39 @@ def test_values_json_cannot_hold_are_refused_not_a_crash(data_dir, body):
                                headers={"Content-Type": "application/json"})
         assert reply.status_code == 422, reply.text
         assert json.loads(reply.text)["detail"]
+
+
+def test_exports_survive_a_stored_time_no_clock_can_show():
+    rows = [{"start": 0, "end": 1e308, "text": "lost"}, {"start": 0, "end": 1, "text": "hello"}]
+    for fmt in exporters.EXPORT_FORMATS:
+        assert exporters.render_bytes(rows, fmt, title="t")
+    assert exporters.to_txt(rows) == "hello\n"
+
+
+def _raised(error, cause=None):
+    try:
+        try:
+            if cause:
+                raise cause
+        except Exception:
+            raise error  # its implicit context is what the loader leaves
+        raise error
+    except Exception as exc:
+        return exc
+
+
+def test_a_model_that_cannot_be_downloaded_is_explained_in_plain_words():
+    errors = pytest.importorskip("huggingface_hub.errors")
+
+    def hub(kind):  # built without a real HTTP response, whose type differs between hub versions
+        return kind.__new__(kind)
+
+    offline = app_module._public_error(_raised(errors.LocalEntryNotFoundError("set 'HF_HUB_OFFLINE=0'")))
+    assert "Check the internet connection" in offline and "HF_HUB" not in offline
+    missing = app_module._public_error(_raised(errors.LocalEntryNotFoundError("no snapshot"), hub(errors.RepositoryNotFoundError)))
+    assert "no public model with this name" in missing
+    assert "licence" in app_module._public_error(_raised(hub(errors.GatedRepoError)))
+    assert app_module._public_error(FileNotFoundError("audio is missing")) == "audio is missing"
 
 
 def test_an_offset_too_large_for_the_database_is_refused(data_dir):

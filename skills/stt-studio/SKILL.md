@@ -116,7 +116,7 @@ and `batch submit`. `models cache delete` removes one catalog model's files. It 
 ## Exit codes and JSON
 
 Exit codes: `0` success, `1` a request or transcription failed (message on stderr), `2` invalid
-usage, `130` interrupted by Ctrl-C (the CLI cancels the batches it started first). `job status`
+usage, `130` interrupted by Ctrl-C or a stop signal (the CLI cancels the batches it started first). `job status`
 exits `1` when the job has `failed`; the failed record is still printed, so read its `error` field.
 
 Under `--json`, a run that succeeds prints the `files` wrapper described below. A run that fails
@@ -227,7 +227,7 @@ What it does:
   replaces the partial one this watcher wrote, provided nobody has edited it and the recording begins with the same bytes.
 - Records every source in `<output folder>/.watch-state.json`, keyed by name, size and modification
   time, with its status (`completed`, `retrying` or `failed`), output path or error, attempt count and
-  time. A completed source is never transcribed again.
+  time. A completed source is never transcribed again; a renamed file counts as a new one.
 - Retries a file that fails (transcription error, timeout or a server `5xx`) up to 3 attempts in total.
   The file is then marked `failed` and skipped until `--retry-failed`. A `429` (server busy) or an
   unreachable server pauses the watcher without charging the file an attempt.

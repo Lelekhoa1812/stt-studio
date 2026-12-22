@@ -15,13 +15,14 @@ from backend import exporters
 from backend.downloads import download_response
 
 MAX_SEGMENTS = 50_000
+MAX_SECONDS = 10_000_000  # about 115 days, past any recording; far larger times cannot be written as a clock
 EDITABLE_STATUSES = ("completed", "cancelled")
 
 
 class Segment(BaseModel):
     """One transcript row. The scores come from the engine and are kept when a client sends them back."""
-    start: float = Field(ge=0, allow_inf_nan=False)
-    end: float = Field(ge=0, allow_inf_nan=False)
+    start: float = Field(ge=0, le=MAX_SECONDS, allow_inf_nan=False)
+    end: float = Field(ge=0, le=MAX_SECONDS, allow_inf_nan=False)
     text: str  # no limit of its own: an untimed model returns a whole recording as one segment, and the body size is capped
     speaker: str | None = Field(default=None, max_length=200)
     overlap: bool | None = None

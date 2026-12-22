@@ -19,6 +19,7 @@ Exit codes: 0 success, 1 a request or transcription failed, 2 invalid usage,
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -570,6 +571,8 @@ def cmd_transcribe(args) -> int:
         raise CliError("Several files need --output-dir (or --json). Use one of them.", usage=True)
     if args.output and len(sources) > 1:
         raise CliError("--output applies to one file; use --output-dir for several.", usage=True)
+    if args.output and args.output_dir:
+        raise CliError("Use --output or --output-dir, not both.", usage=True)
     _need_tools()  # a missing ffmpeg is a setup problem, not a per-file failure
     # Check destinations now, so a bad path fails before any upload rather than after a long transcription.
     if args.output:
@@ -1193,25 +1196,46 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@contextlib.contextmanager
+def stop_signals_interrupt():
+    """Treat a stop signal, or a closed terminal, like Ctrl-C, so the server does not go on with work nobody collects.
+    A signal the caller chose to ignore (nohup) stays ignored."""
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)
+            if number is not None and signal.getsignal(number) == signal.SIG_DFL:
+                previous[number] = signal.signal(number, interrupt)
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     wants_json = bool(getattr(args, "json", False))
     ACTIVE_BATCHES.clear()
-    try:
-        return args.func(args)
-    except (CliError, OSError) as exc:
-        # OSError covers unwritable outputs and full disks: one clean line, never a traceback.
-        status = exc.status if isinstance(exc, CliError) else None
-        if wants_json:
-            emit({"error": str(exc), "status": status})
-        print(f"error: {exc}", file=sys.stderr)
-        return 2 if getattr(exc, "usage", False) else 1
-    except KeyboardInterrupt:
-        # Ctrl-C must not leave the server working on files nobody will collect (it would block new work with 429).
-        cancel_active_batches()
-        print("interrupted", file=sys.stderr)
-        return 130
+    with stop_signals_interrupt():
+        try:
+            return args.func(args)
+        except (CliError, OSError) as exc:
+            # OSError covers unwritable outputs and full disks: one clean line, never a traceback.
+            status = exc.status if isinstance(exc, CliError) else None
+            if wants_json:
+                emit({"error": str(exc), "status": status})
+            print(f"error: {exc}", file=sys.stderr)
+            return 2 if getattr(exc, "usage", False) else 1
+        except KeyboardInterrupt:
+            # Ctrl-C must not leave the server working on files nobody will collect (it would block new work with 429).
+            cancel_active_batches()
+            print("interrupted", file=sys.stderr)
+            return 130
 
 
 if __name__ == "__main__":
