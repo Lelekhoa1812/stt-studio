@@ -213,7 +213,7 @@ def _sequenced_send(monkeypatch, outcomes):
     calls = []
     queue = list(outcomes)
 
-    def send(api_key, messages):
+    def send(api_key, messages, **_options):
         calls.append(api_key)
         outcome = queue.pop(0)
         if isinstance(outcome, Exception):
@@ -227,7 +227,7 @@ def _sequenced_send(monkeypatch, outcomes):
 def test_a_429_then_200_sleeps_once_and_returns_the_second_key_reply(monkeypatch):
     calls = _sequenced_send(monkeypatch, [nim.NimRequestError(429, "busy"), "Overview."])
     slept = []
-    assert nim.generate("summary", "Priya: hi", TWO_KEYS, sleep=slept.append) == "Overview."
+    assert nim.generate("summary", "Priya: hi", TWO_KEYS, sleep=slept.append).text == "Overview."
     assert calls == [KEY_ONE, KEY_TWO]
     assert slept == [1.0]
 
@@ -235,21 +235,21 @@ def test_a_429_then_200_sleeps_once_and_returns_the_second_key_reply(monkeypatch
 def test_a_5xx_backs_off_one_second_before_the_next_key(monkeypatch):
     _sequenced_send(monkeypatch, [nim.NimRequestError(503, "down"), "Overview."])
     slept = []
-    assert nim.generate("summary", "Priya: hi", TWO_KEYS, sleep=slept.append) == "Overview."
+    assert nim.generate("summary", "Priya: hi", TWO_KEYS, sleep=slept.append).text == "Overview."
     assert slept == [1.0]
 
 
 def test_a_401_or_403_rotates_without_sleeping(monkeypatch):
     _sequenced_send(monkeypatch, [nim.NimRequestError(401, "bad"), nim.NimRequestError(403, "no"), "Overview."])
     slept = []
-    assert nim.generate("summary", "Priya: hi", NINE_KEYS[:3], sleep=slept.append) == "Overview."
+    assert nim.generate("summary", "Priya: hi", NINE_KEYS[:3], sleep=slept.append).text == "Overview."
     assert slept == []
 
 
 def test_the_first_key_success_never_sleeps(monkeypatch):
     _sequenced_send(monkeypatch, ["Overview."])
     slept = []
-    assert nim.generate("summary", "Priya: hi", TWO_KEYS, sleep=slept.append) == "Overview."
+    assert nim.generate("summary", "Priya: hi", TWO_KEYS, sleep=slept.append).text == "Overview."
     assert slept == []
 
 
@@ -280,7 +280,7 @@ def test_default_sleep_is_time_sleep_and_is_mocked_here(monkeypatch):
     _sequenced_send(monkeypatch, [nim.NimRequestError(429, "busy"), "Overview."])
     waits = []
     monkeypatch.setattr(nim.time, "sleep", waits.append)
-    assert nim.generate("summary", "Priya: hi", TWO_KEYS) == "Overview."
+    assert nim.generate("summary", "Priya: hi", TWO_KEYS).text == "Overview."
     assert waits == [1.0]
 
 

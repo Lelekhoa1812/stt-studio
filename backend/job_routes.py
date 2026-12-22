@@ -10,7 +10,7 @@ from typing import Annotated, Any, Callable, Literal
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
-from backend import nim
+from backend import exporters, nim
 from backend.transcript_digest import transcript_digest
 
 
@@ -87,6 +87,7 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
                 raise HTTPException(404, "Job not found")
             status = job.status
             stored_rows = list(job.segments or [])
+            names = dict(job.speaker_names)
         if status not in ("completed", "cancelled"):
             raise HTTPException(409, f"The job is {status}; AI modes are available once it completes or is cancelled")
         if request.segments is not None and any(len(segment.text) > nim.MAX_TRANSCRIPT_CHARS for segment in request.segments):
@@ -94,6 +95,8 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
             raise HTTPException(422, f"A transcript segment is longer than {nim.MAX_TRANSCRIPT_CHARS:,} characters; "
                                      f"AI modes accept at most {nim.MAX_TRANSCRIPT_CHARS:,} characters per segment")
         rows = [segment.model_dump() for segment in request.segments] if request.segments is not None else stored_rows
+        if request.segments is None and request.mode != "speaker_names":  # that mode names the labels themselves
+            rows = exporters.with_speaker_names(rows, names)
         transcript = nim.transcript_text(rows)
         if not transcript:
             raise HTTPException(422, "The transcript is empty, so there is nothing to summarise")
@@ -114,18 +117,19 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
         try:
             if grounded:
                 found = nim.generate_grounded(request.mode, rows, keys)
+                model = found["model"]
                 text = "\n".join(
                     "- " + (f"{item['label']} is {item['name']}" if request.mode == "speaker_names"
                             else item.get("statement") or item.get("task") or "")
                     for item in found["items"]) or "Nothing could be confirmed from the transcript."
             else:
-                text = nim.generate(request.mode, transcript, keys)
+                text, model = nim.generate(request.mode, transcript, keys)
         except nim.NimRequestError as exc:
             raise HTTPException(502, str(exc)) from None
         finally:
             with api.state.jobs_lock:
                 api.state.ai_in_flight.discard(flight)
-        result = {"mode": request.mode, "text": text, "model": nim.MODEL_ID, "created_at": time.time()}
+        result = {"mode": request.mode, "text": text, "model": model, "created_at": time.time()}
         # Lets History flag this result when the transcript it was written from no longer matches.
         result["source_digest"] = transcript_digest(rows)
         if grounded:

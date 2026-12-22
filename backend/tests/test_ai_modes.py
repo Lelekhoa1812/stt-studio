@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import app as app_module
+from backend import job_store
 from backend import nim
 from backend.transcript_digest import transcript_digest
 from backend.app import ModelManager, create_app
@@ -43,7 +43,7 @@ class FakeNim:
         self.calls = []
         monkeypatch.setattr(nim, "send_chat", self.send)
 
-    def send(self, api_key, messages):
+    def send(self, api_key, messages, **_options):
         self.calls.append((api_key, messages))
         outcome = self.outcomes[api_key]
         if isinstance(outcome, Exception):
@@ -199,7 +199,7 @@ def test_capabilities_report_ai_available_when_a_key_is_set(monkeypatch, keys):
     assert KEY_ONE not in json.dumps(body) and KEY_TWO not in json.dumps(body)
 
 
-@pytest.mark.parametrize("refusal", [401, 403, 429, 500, 503])
+@pytest.mark.parametrize("refusal", [401, 402, 403, 429, 500])
 def test_a_refused_key_rotates_to_the_next_and_no_key_reaches_a_response_or_log(monkeypatch, keys, caplog, refusal):
     fake = FakeNim(monkeypatch, {KEY_ONE: refusal, KEY_TWO: "Action items: none were stated."})
     client, job_id = _completed_job(monkeypatch)
@@ -212,13 +212,13 @@ def test_a_refused_key_rotates_to_the_next_and_no_key_reaches_a_response_or_log(
     _assert_no_secrets(response.text, caplog)
 
 
-def test_a_refusal_another_key_cannot_fix_is_not_retried(monkeypatch, keys, caplog):
+def test_a_refusal_another_key_cannot_fix_moves_to_the_fallback_models(monkeypatch, keys, caplog):
     fake = FakeNim(monkeypatch, {KEY_ONE: 400, KEY_TWO: "unused"})
     client, job_id = _completed_job(monkeypatch)
     response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary"})
     assert response.status_code == 502
     assert "HTTP 400" in response.json()["detail"]
-    assert len(fake.calls) == 1
+    assert [key for key, _ in fake.calls] == [KEY_ONE] * 3  # each model once, never a second key
     _assert_no_secrets(response.text, caplog)
 
 
@@ -297,7 +297,7 @@ def test_a_version_one_database_gains_the_ai_results_column_on_open(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(data_dir / "stt-studio.sqlite")
     db.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
-    for statement in app_module.SCHEMA_STATEMENTS:
+    for statement in job_store.SCHEMA_STATEMENTS:
         db.execute(statement)
     db.execute("INSERT INTO schema_version (version) VALUES (1)")
     segments = json.dumps([{"start": 0.0, "end": 1.0, "text": "hello", "avg_logprob": None, "no_speech_prob": None}])
@@ -313,7 +313,7 @@ def test_a_version_one_database_gains_the_ai_results_column_on_open(data_dir):
     assert job["segments"][0]["text"] == "hello" and job["ai_results"] == []
     db = sqlite3.connect(data_dir / "stt-studio.sqlite")
     try:
-        assert db.execute("SELECT version FROM schema_version").fetchall() == [(4,)]
+        assert db.execute("SELECT version FROM schema_version").fetchall() == [(5,)]
     finally:
         db.close()
 
@@ -328,7 +328,7 @@ def test_real_nim_call_returns_a_summary_for_a_synthetic_meeting():
         "Tom: I can send the vendor quotes by Tuesday.",
         "Maya: Good. Let's keep the scope to the north pier for now.",
     ])
-    text = nim.generate("summary", transcript, available)
+    text = nim.generate("summary", transcript, available).text
     assert text.strip()
     leaked = any(key in text for _, key in available)
     assert not leaked

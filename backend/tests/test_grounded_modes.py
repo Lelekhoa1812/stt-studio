@@ -165,10 +165,10 @@ def test_a_throttled_key_sits_out_and_later_calls_start_with_a_ready_key(monkeyp
 
     monkeypatch.setattr(nim, "send_chat", fake)
     keys = [("K1", "a"), ("K2", "b")]
-    assert nim.generate("summary", "text", keys, sleep=lambda _: None) == "ok"
+    assert nim.generate("summary", "text", keys, sleep=lambda _: None).text == "ok"
     assert used == ["a", "b"]
     used.clear()
-    assert nim.generate("summary", "text", keys, sleep=lambda _: None) == "ok"
+    assert nim.generate("summary", "text", keys, sleep=lambda _: None).text == "ok"
     assert used == ["b"]  # K1 is cooling, so it is not tried first
 
 
@@ -179,7 +179,7 @@ def test_when_every_key_is_cooling_they_are_all_still_tried(monkeypatch):
         nim.generate("summary", "t", keys, sleep=lambda _: None)
     calls = []
     monkeypatch.setattr(nim, "send_chat", lambda key, m, model=None, **kw: calls.append(key) or "ok")
-    assert nim.generate("summary", "t", keys, sleep=lambda _: None) == "ok" and calls == ["a"]
+    assert nim.generate("summary", "t", keys, sleep=lambda _: None).text == "ok" and calls == ["a"]
 
 
 def test_cooldown_is_keyed_by_variable_name_never_the_key():

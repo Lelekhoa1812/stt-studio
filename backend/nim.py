@@ -14,7 +14,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from backend.diarization import _read_env_file
 
@@ -33,6 +33,7 @@ CHUNK_CHARS = 24_000
 THINKING_MODES = ("summary_cited",)
 MAX_WINDOWS = 12  # about 290k characters; longer transcripts are refused instead of costing hundreds of calls
 GROUNDED_DEADLINE_SECONDS = 600
+PLAIN_DEADLINE_SECONDS = 240  # one slow model, then one fallback
 MAX_GROUNDED_ITEMS = 60
 MAX_FIELD_CHARS = 300
 _ITEM_FIELDS = {
@@ -188,7 +189,8 @@ def _urlopen(request: urllib.request.Request, timeout: float):
     return opener.open(request, timeout=timeout)
 
 
-def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = None, thinking: bool = True) -> str:
+def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = None, thinking: bool = True,
+              timeout: float = TIMEOUT_SECONDS) -> str:
     """One chat completion request. The only function that touches the network, so tests replace it."""
     payload: dict[str, Any] = {"model": model or MODEL_ID, "messages": messages, "temperature": 0.2,
                                "max_tokens": 4096, "stream": False}
@@ -198,7 +200,7 @@ def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = 
     request = urllib.request.Request(ENDPOINT, data=body, method="POST", headers={
         "Authorization": f"Bearer {api_key}", "Accept": "application/json", "Content-Type": "application/json"})
     try:
-        with _urlopen(request, TIMEOUT_SECONDS) as response:
+        with _urlopen(request, timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as exc:
         try:
@@ -206,7 +208,9 @@ def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = 
                                   retry_after=_retry_after(exc.headers)) from None
         finally:
             exc.close()
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError) as exc:
+        if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+            raise NimRequestError(None, "NVIDIA NIM took too long to answer. Try again later.", model_fault=True) from None
         raise NimRequestError(None, "Could not reach NVIDIA NIM. Check the connection and try again.") from None
     if len(raw) > MAX_RESPONSE_BYTES:
         raise NimRequestError(None, "NVIDIA NIM returned an unexpectedly large response")
@@ -232,7 +236,7 @@ def _retry_after(headers: Any) -> float | None:
 
 
 def _rotates(status: int | None) -> bool:
-    return status is not None and (status in (401, 403, 429) or 500 <= status <= 599)
+    return status is not None and (status in (401, 402, 403, 429) or 500 <= status <= 599)
 
 
 def _backs_off(status: int | None) -> bool:
@@ -244,36 +248,67 @@ def _backoff_delay(exc: NimRequestError) -> float:
     return min(max(delay, 0.0), MAX_RETRY_DELAY_SECONDS)
 
 
-def generate(mode: str, transcript: str, keys: list[tuple[str, str]],
-             sleep: Callable[[float], None] | None = None) -> str:
-    """Try the keys in order. Only throttling, refusal and server errors move on to the next key.
+TOO_LONG = "Generating this took too long and was stopped. Try again, or use a shorter transcript."
+# This model cannot answer (gone, or refuses this input) or has no capacity, so another key would fail the same way.
+_MODEL_STATUSES = frozenset({400, 404, 410, 413, 503})
 
-    A 429 or 5xx waits before the next key (Retry-After, capped, or 1 second), so the keys are not burned in
-    milliseconds. The sleep function is injectable so tests do not wait.
+
+class Reply(NamedTuple):
+    text: str
+    model: str  # the model that answered, which is a fallback when the first choice could not
+
+
+def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, str]], *, deadline: float,
+              thinking: bool = True, check: Callable[[str], Any] | None = None,
+              sleep: Callable[[float], None] | None = None) -> Reply:
+    """One answer, trying each model in turn and each key within a model.
+
+    A bad answer, a slow model or a retired model moves to the next model. Throttling, a refused key and other server
+    errors move to the next key; a 429 or 5xx waits first (Retry-After, capped, or 1 second). When every key was
+    refused or throttled, another model would be refused too, so the call stops. An unreachable service stops at once.
+    `check` raises NimRequestError(model_fault=True) for an answer that cannot be used.
     """
     if not keys:
         raise NimRequestError(None, NO_KEY_REASON)
     pause = sleep or time.sleep
-    messages = build_messages(mode, transcript)
-    refusal: NimRequestError | None = None
-    keys = _ordered(keys)
-    for position, (name, key) in enumerate(keys):
-        try:
-            text = send_chat(key, messages)
-        except NimRequestError as exc:
-            if not _rotates(exc.status):
-                raise
-            logger.warning("AI mode %s: %s was refused (HTTP %s); trying the next key", mode, name, exc.status)
-            refusal = exc
-            _cool(name, exc)
-            if position + 1 < len(keys) and _backs_off(exc.status):
-                pause(_backoff_delay(exc))
-            continue
-        logger.info("AI mode %s completed using %s", mode, name)
-        return text
-    status = refusal.status if refusal else None
-    raise NimRequestError(status, f"NVIDIA NIM did not accept any configured key (last HTTP {status}). "
-                                  "Try again later, or check the keys in .env.")
+    last: NimRequestError | None = None
+    for model in (MODEL_ID, *FALLBACK_MODEL_IDS):
+        ordered = _ordered(keys)
+        for position, (name, key) in enumerate(ordered):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise NimRequestError(None, TOO_LONG)
+            try:
+                text = send_chat(key, messages, model=model, thinking=thinking, timeout=min(TIMEOUT_SECONDS, remaining))
+                if check is not None:
+                    check(text)
+                logger.info("AI mode %s completed with %s using %s", mode, model, name)
+                return Reply(text, model)
+            except NimRequestError as exc:
+                last = exc
+                model_failed = exc.model_fault or exc.status in _MODEL_STATUSES
+                if not model_failed and not _rotates(exc.status):
+                    raise
+                logger.warning("AI mode %s: %s with %s failed (HTTP %s)", mode, model, name, exc.status)
+                if not model_failed:
+                    _cool(name, exc)
+                more_to_try = position + 1 < len(ordered) or (model_failed and model != FALLBACK_MODEL_IDS[-1])
+                if more_to_try and _backs_off(exc.status):
+                    pause(_backoff_delay(exc))
+                if model_failed:
+                    break
+        else:
+            if last is not None and last.status in (401, 402, 403, 429):
+                raise NimRequestError(last.status, f"NVIDIA NIM did not accept any configured key (last HTTP {last.status}). "
+                                                   "Try again later, or check the keys in .env.")
+    raise last or NimRequestError(None, "NVIDIA NIM did not return a usable reply")
+
+
+def generate(mode: str, transcript: str, keys: list[tuple[str, str]],
+             sleep: Callable[[float], None] | None = None) -> Reply:
+    """Plain text for a mode, and the model that wrote it. Stops after PLAIN_DEADLINE_SECONDS."""
+    return _complete(mode, build_messages(mode, transcript), keys, sleep=sleep,
+                     deadline=time.monotonic() + PLAIN_DEADLINE_SECONDS)
 
 
 # ---- Grounded modes -------------------------------------------------------------------------------------------
@@ -398,6 +433,12 @@ def verify_item(item: dict[str, Any], rows: list[tuple[int, dict[str, Any]]], mo
     out["speaker"] = by_id[found].get("speaker")
     if out.get("due") and not _contains(quote, _norm(out["due"])):
         out.pop("due")  # a due date the quoted words do not contain is not kept
+    if out.get("owner"):
+        # An owner must be named in a cited segment, or be the person speaking where the quote is.
+        said = _norm(" ".join(str(by_id[i].get("text") or "") for i in valid))
+        owner = _norm(out["owner"])
+        if not owner or not (_contains(said, owner) or owner == _norm(str(out["speaker"] or ""))):
+            out.pop("owner")
     return out
 
 
@@ -415,31 +456,12 @@ def _windows(lines: list[str]) -> list[str]:
 
 
 def _ask(mode: str, window: str, keys: list[tuple[str, str]], sleep: Callable[[float], None] | None,
-         deadline: float) -> str:
-    """One window, trying each model in turn. Only a bad answer or an unusable model moves to the next model;
-    a timeout or an unreachable service stops at once instead of being retried on every model."""
-    pause = sleep or time.sleep
+         deadline: float) -> Reply:
+    """One window of a grounded mode. A reply that is not structured counts as the model's fault."""
     messages = [{"role": "system", "content": GROUNDED_PROMPTS[mode]},
                 {"role": "user", "content": f"Transcript:\n\"\"\"\n{_fence_safe(window)}\n\"\"\""}]
-    last: NimRequestError | None = None
-    for model in (MODEL_ID, *FALLBACK_MODEL_IDS):
-        for position, (name, key) in enumerate(_ordered(keys)):
-            if time.monotonic() > deadline:
-                raise NimRequestError(None, "Generating this took too long and was stopped. Try again, or use a shorter transcript.")
-            try:
-                reply = send_chat(key, messages, model=model, thinking=mode in THINKING_MODES)
-                parse_items(reply)
-                return reply
-            except NimRequestError as exc:
-                last = exc
-                if exc.model_fault or exc.status in (400, 404, 410, 413, 503):
-                    break  # this model cannot answer; try the next model
-                if not _rotates(exc.status):
-                    raise
-                _cool(name, exc)
-                if position + 1 < len(keys) and _backs_off(exc.status):
-                    pause(_backoff_delay(exc))
-    raise last or NimRequestError(None, "NVIDIA NIM did not return a usable reply")
+    return _complete(mode, messages, keys, deadline=deadline, thinking=mode in THINKING_MODES, check=parse_items,
+                     sleep=sleep)
 
 
 def _numbered_lines(rows: list[tuple[int, dict[str, Any]]]) -> list[str]:
@@ -456,7 +478,7 @@ def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tupl
                       sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
     """Structured items with verified citations. Long transcripts are split into windows of about 24k characters.
 
-    Returns {"items", "dropped" (unverifiable items), "windows", "windows_failed"}. A window that fails after another
+    Returns {"items", "dropped" (unverifiable items), "windows", "windows_failed", "model" (every model that answered)}. A window that fails after another
     succeeded is counted, not fatal. The whole call stops after GROUNDED_DEADLINE_SECONDS.
     """
     if mode not in GROUNDED_PROMPTS:
@@ -470,13 +492,17 @@ def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tupl
     labels = {_flatten(str(segment.get("speaker"))) for _, segment in rows if segment.get("speaker")}
     deadline = time.monotonic() + GROUNDED_DEADLINE_SECONDS
     kept, seen, dropped, failed, last_error = [], set(), 0, 0, None
+    models: list[str] = []
     for window in windows:
         try:
-            items = parse_items(_ask(mode, window, keys, sleep, deadline))
+            reply = _ask(mode, window, keys, sleep, deadline)
+            items = parse_items(reply.text)
         except NimRequestError as exc:
             failed += 1
             last_error = exc
             continue
+        if reply.model not in models:
+            models.append(reply.model)
         for item in items:
             verified = verify_item(item, rows, mode)
             if verified is not None and mode == "speaker_names" and verified["label"] not in labels:
@@ -492,4 +518,5 @@ def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tupl
     if failed and failed == len(windows) and last_error is not None:
         raise last_error
     kept.sort(key=lambda item: (float(item["start"]) if isinstance(item.get("start"), (int, float)) else 0.0, item["segment_id"]))
-    return {"items": kept[:MAX_GROUNDED_ITEMS], "dropped": dropped, "windows": len(windows), "windows_failed": failed}
+    return {"items": kept[:MAX_GROUNDED_ITEMS], "dropped": dropped, "windows": len(windows), "windows_failed": failed,
+            "model": ", ".join(models) or MODEL_ID}
