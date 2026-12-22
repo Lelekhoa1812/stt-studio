@@ -338,7 +338,8 @@ def _terminate_ffmpeg_group(process: subprocess.Popen) -> None:
 def _to_wav(source: Path, target: Path, should_stop: Callable[[], bool] | None = None) -> None:
     # The same timeline as the transcript, or labels after a gap would go to the wrong speaker.
     # file,crypto only: the data protocol can smuggle another input. -t stops a huge decode.
-    command = ["ffmpeg", "-nostdin", "-v", "error", *audio_timeline.INPUT_ARGS, "-protocol_whitelist", "file,crypto",
+    command = ["ffmpeg", "-nostdin", "-v", "error", *audio_timeline.INPUT_ARGS, *audio_timeline.probe_args(source),
+               "-protocol_whitelist", "file,crypto",
                "-i", str(source), *audio_timeline.video_clock_args(source), "-vn", *audio_timeline.FILTER_ARGS, "-ac", "1", "-ar", str(SAMPLE_RATE),
                "-c:a", "pcm_s16le", "-t", str(_wav_duration_cap()), "-y", str(target)]
     timeout = max(600, int(_wav_duration_cap() * 3))

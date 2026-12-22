@@ -525,7 +525,7 @@ def _decode(command: list[str], path: Path, pcm_path: Path, timeout: float, cont
         pcm_path.unlink(missing_ok=True)
         try:
             log = _run_ffmpeg([part for part in command if part != "-xerror"], path, timeout, control)
-            damaged = not audio_timeline.harmless(log, start=start)
+            damaged = not audio_timeline.harmless(log, path, start=start)
         except DecodeFailed:
             damaged = True  # whatever it could read is in the file
         if not pcm_path.is_file() or not pcm_path.stat().st_size:
@@ -536,6 +536,8 @@ def _decode(command: list[str], path: Path, pcm_path: Path, timeout: float, cont
         logger.warning("Decoded a damaged recording past its errors")
         if control is not None:
             control.audio_damaged = True
+    if limit is not None and written > limit + 0.1:  # a damaged clock stretched the part over the ones after it
+        os.truncate(pcm_path, round(limit * _PCM_RATE) * _PCM_BYTES)
 
 
 def _read_log(log_file) -> str:
@@ -599,7 +601,7 @@ def _run_ffmpeg(command: list[str], path: Path, timeout: float, control: JobCont
 
 def _bounded_decode_command(path: Path, pcm_path: Path, decode_limit_seconds: float) -> list[str]:
     return ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, "-xerror", *audio_timeline.INPUT_ARGS,
-            "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST, "-i", str(path),
+            *audio_timeline.probe_args(path), "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST, "-i", str(path),
             *audio_timeline.video_clock_args(path), "-vn", *audio_timeline.FILTER_ARGS, "-f", "f32le", "-ac", "1", "-ar", "16000",
             "-t", str(decode_limit_seconds), "-y", str(pcm_path)]
 
@@ -608,7 +610,7 @@ def _part_decode_command(path: Path, pcm_path: Path, start: float, length: float
     # -ss and -t are input options so ffmpeg does not decode the rest of the file into this part, where that is exact.
     seek, cut = audio_timeline.seek_args(path, start, length)
     return ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, "-xerror", *audio_timeline.INPUT_ARGS,
-            "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
+            *audio_timeline.probe_args(path), "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
             *seek, "-i", str(path),
             *audio_timeline.video_clock_args(path), "-vn", *audio_timeline.FILTER_ARGS, *cut, "-f", "f32le", "-ac", "1", "-ar", "16000",
             "-y", str(pcm_path)]
@@ -686,9 +688,9 @@ def _read_available_silence_stderr(stderr) -> bytes:
 
 def _silence_midpoints(path: Path, duration: float, control: JobControl | None = None) -> list[float]:
     """Midpoints of pauses at least 0.4 s long, below -35 dB. An empty list means fixed boundaries."""
-    command = ["ffmpeg", "-nostdin", "-hide_banner",
-               "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST, "-vn", "-i", str(path),
-               "-af", "silencedetect=noise=-35dB:d=0.4", "-f", "null", "-"]
+    command = ["ffmpeg", "-nostdin", "-hide_banner", *audio_timeline.INPUT_ARGS, *audio_timeline.probe_args(path),
+               "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST, "-i", str(path),
+               *audio_timeline.video_clock_args(path), "-vn", *audio_timeline.SILENCE_ARGS, "-f", "null", "-"]
     timeout = max(300.0, duration * 2)
     if control is None:
         try:
@@ -1334,7 +1336,7 @@ def _probe_audio_duration(path: Path, control: JobControl | None = None) -> floa
     """Read container duration before decoding the full waveform."""
     try:
         result = _run_ffprobe(
-            ["ffprobe", "-v", "warning", "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
+            ["ffprobe", "-v", "warning", *audio_timeline.probe_args(path), "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
              "-select_streams", "a:0", "-show_entries",
              "format=duration:stream=duration", "-of", "json", str(path)],
             20,
@@ -1368,7 +1370,7 @@ def _ffprobe_media(path: Path) -> dict[str, Any]:
     """Describe every stream in a media file (audio, video, subtitles) without decoding it."""
     try:
         result = _run_ffprobe(
-            ["ffprobe", "-v", "warning", "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
+            ["ffprobe", "-v", "warning", *audio_timeline.probe_args(path), "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
              "-show_format", "-show_streams", "-of", "json", str(path)],
             30,
         )

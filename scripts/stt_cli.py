@@ -34,6 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -310,7 +311,7 @@ def _packet_duration(path: Path) -> float | None:
 
 def probe_local(path: Path) -> dict:
     _need_tools()
-    result = _run_tool(["ffprobe", "-v", "warning", "-show_format", "-show_streams", "-of", "json",
+    result = _run_tool(["ffprobe", "-v", "warning", *audio_timeline.probe_args(path), "-show_format", "-show_streams", "-of", "json",
                         *_protocol_whitelist_args(), "-i", str(path)],
                        60, cap_output_bytes=TOOL_OUTPUT_BYTE_CAP)
     if result.returncode != 0:
@@ -340,8 +341,9 @@ def find_cut_points(path: Path, duration: float, chunk_seconds: float) -> list[f
     if not targets:
         return []
     window = min(120.0, chunk_seconds * 0.25)
-    result = _run_tool(["ffmpeg", "-nostdin", "-hide_banner", "-vn", *_protocol_whitelist_args(), "-i", str(path),
-                        "-af", "silencedetect=noise=-35dB:d=0.4", "-f", "null", "-"],
+    result = _run_tool(["ffmpeg", "-nostdin", "-hide_banner", *audio_timeline.INPUT_ARGS, *audio_timeline.probe_args(path),
+                        *_protocol_whitelist_args(), "-i", str(path), *audio_timeline.video_clock_args(path),
+                        "-vn", *audio_timeline.SILENCE_ARGS, "-f", "null", "-"],
                        timeout=max(300.0, duration * 2))
     pauses: list[float] = []
     pending_start: float | None = None
@@ -400,7 +402,7 @@ def _check_output_dir(directory: Path) -> None:
 def extract_chunk(source: Path, start: float, length: float | None, target: Path) -> bool:
     """Write mono 16 kHz WAV audio from source. A length of None means 'to the end of the file'.
     Returns whether some of the audio could not be read."""
-    command = ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, *audio_timeline.INPUT_ARGS]
+    command = ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, *audio_timeline.INPUT_ARGS, *audio_timeline.probe_args(source)]
     seek, cut = audio_timeline.seek_args(source, start, length)
     command += [*seek, *_protocol_whitelist_args(), "-i", str(source), *audio_timeline.video_clock_args(source),
                 "-vn", *audio_timeline.FILTER_ARGS, *cut,
@@ -412,8 +414,15 @@ def extract_chunk(source: Path, start: float, length: float | None, target: Path
     # A video can log errors about its picture, which do not matter here.
     hurt = "Error submitting packet to decoder" in reason if " Video: " in result.stderr else (
         bool(reason) or "corrupt input packet" in result.stderr)  # the last packet of a file that was cut off
-    hurt = hurt and not audio_timeline.harmless(result.stderr, start=start)
-    return (hurt or audio_timeline.lost_audio(result.stderr, target.stat().st_size / 32000, start=start, limit=length))
+    hurt = hurt and not audio_timeline.harmless(result.stderr, source, start=start)
+    seconds = target.stat().st_size / 32000
+    if length is not None and seconds > length + 0.1:  # a damaged clock stretched the part over the ones after it
+        with wave.open(str(target), "rb") as source_part:
+            kept = source_part.readframes(round(length * 16000))
+        with wave.open(str(target), "wb") as trimmed:
+            trimmed.setparams((1, 2, 16000, 0, "NONE", ""))
+            trimmed.writeframes(kept)
+    return hurt or audio_timeline.lost_audio(result.stderr, seconds, start=start, limit=length)
 
 
 # ---------------------------------------------------------------- batch orchestration

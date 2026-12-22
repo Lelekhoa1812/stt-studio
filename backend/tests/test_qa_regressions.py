@@ -6,6 +6,7 @@ import random
 import shutil
 import subprocess
 import threading
+import wave
 from types import SimpleNamespace
 
 import numpy as np
@@ -304,9 +305,13 @@ def _in_parts(path, tmp_path, seconds, part=20):
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("codec", ["adpcm_ima_wav", "adpcm_ms"])
-def test_a_compressed_wav_is_read_to_its_end_in_parts(tmp_path, codec):
-    path = _beeps(tmp_path / "talk.wav", "-c:a", codec)
+@pytest.mark.parametrize(("name", "codec", "extra"), [("a.wav", "adpcm_ima_wav", 0), ("a.wav", "adpcm_ms", 0),
+                                                      ("a.wav", "adpcm_ima_wav", 5000), ("a.w64", "adpcm_ima_wav", 0)])
+def test_a_compressed_wav_is_read_to_its_end_in_parts(tmp_path, name, codec, extra):
+    path = _beeps(tmp_path / name, "-c:a", codec)
+    if extra:  # another chunk, whose text looks like a format header, before the real one
+        data = path.read_bytes()
+        path.write_bytes(data[:12] + b"junk" + extra.to_bytes(4, "little") + b"fmt \x10\0\0\0\1\0".ljust(extra, b"\0") + data[12:])
     whole, _ = _decoded(path, tmp_path)
     parts, damaged = _in_parts(path, tmp_path, 60)
     assert not damaged
@@ -317,16 +322,42 @@ def test_a_compressed_wav_is_read_to_its_end_in_parts(tmp_path, codec):
     assert cli_part.stat().st_size / 32000 == pytest.approx(20, abs=0.1)
 
 
+def _late_video(path, late, seconds=20):
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=30", "-itsoffset",
+                    str(late), "-f", "lavfi", "-i", f"sine=sample_rate=48000:duration={seconds}", "-c:v", "mpeg2video", "-c:a",
+                    "mp2", *(["-mpegts_m2ts_mode", "1"] if path.suffix == ".m2ts" else []), "-y", str(path)], check=True)
+    return path
+
+
 @needs_ffmpeg
-@pytest.mark.parametrize("name", ["late.ts", "late.mkv"])
-def test_a_video_whose_sound_starts_late_keeps_its_times(tmp_path, name):
-    path = tmp_path / name
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=5:duration=30", "-itsoffset", "7",
-                    "-f", "lavfi", "-i", "sine=sample_rate=16000:duration=20", "-c:v", "mpeg4", "-c:a", "aac", "-y", str(path)],
-                   check=True)
+@pytest.mark.parametrize(("name", "late"), [("a.ts", 7), ("a.ts", 9), ("a.m2ts", 4), ("a.mpg", 4), ("a.mpg", 9), ("a.mkv", 7)])
+def test_a_video_whose_sound_starts_late_keeps_its_times(tmp_path, name, late):
+    path = _late_video(tmp_path / name, late, seconds=30)  # the sound also ends after the picture
+    seconds = app_module._probe_audio_duration(path)
+    assert seconds == pytest.approx(30 + late, abs=0.3)
+    assert cli.probe_local(path)["duration"] == pytest.approx(30 + late, abs=0.3)
     pcm, damaged = _decoded(path, tmp_path)
-    assert not damaged
-    assert np.argmax(np.abs(pcm) > 0.02) / 16000 == pytest.approx(7, abs=0.15)
+    parts, parts_damaged = _in_parts(path, tmp_path, 30 + late)
+    assert not damaged and not parts_damaged
+    for sound in (pcm, np.concatenate(parts)):
+        assert np.argmax(np.abs(sound) > 0.02) / 16000 == pytest.approx(late, abs=0.15)
+        assert len(sound) / 16000 == pytest.approx(30 + late, abs=0.3)
+    wav = tmp_path / "speakers.wav"
+    diarization._to_wav(path, wav)
+    assert (wav.stat().st_size - 44) / 32000 == pytest.approx(len(pcm) / 16000, abs=0.05)
+    # The silence before the sound is found where the decoded sound has it.
+    assert app_module._silence_midpoints(path, seconds)[0] == pytest.approx(late / 2, abs=0.2)
+
+
+@needs_ffmpeg
+def test_the_main_audio_track_of_a_broadcast_file_is_the_one_heard(tmp_path):
+    path = tmp_path / "two.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=10", "-f", "lavfi", "-i",
+                    "anullsrc=channel_layout=mono:sample_rate=48000", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=10",
+                    "-map", "0", "-map", "1", "-map", "2", "-t", "10", "-c:v", "mpeg2video", "-c:a", "mp2", "-ac:a:0", "1",
+                    "-ac:a:1", "2", "-y", str(path)], check=True)
+    pcm, _ = _decoded(path, tmp_path)
+    assert np.abs(pcm).max() > 0.02
 
 
 @needs_ffmpeg
@@ -339,7 +370,12 @@ def test_intact_files_that_ffmpeg_grumbles_about_are_not_called_damaged(monkeypa
     piped = tmp_path / "piped.wav"
     piped.write_bytes(subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=20", "-f", "wav", "-"],
                                      check=True, capture_output=True).stdout)
-    for path in (late, piped):
+    stand_in = tmp_path / "stand-in.wav"
+    data = bytearray(piped.read_bytes())
+    at = data.index(b"data") + 4
+    data[at:at + 4] = b"\xff\xff\xff\x7f"
+    stand_in.write_bytes(data)
+    for path in (late, piped, stand_in):
         pcm, damaged = _decoded(path, tmp_path)
         assert not damaged and len(pcm) / 16000 >= 19.9
         assert not cli.extract_chunk(path, 0.0, None, tmp_path / "out.wav"), said[-1].stderr
@@ -359,3 +395,34 @@ def test_the_stray_line_ffmpeg_8_0_ends_an_opus_file_with_is_not_an_error():
     assert not audio_timeline.errors(stray)
     assert audio_timeline.errors(f"{stray}\n{stray}")
     assert audio_timeline.errors(f"{stray}\n[matroska,webm @ 0x1] [error] Element exceeds containing master element")
+
+
+def test_damage_that_moves_the_clock_of_a_program_stream_is_reported():
+    log = "\n".join(["[info] Input #0, mpeg, from 'a.mpg':", "[info]   Duration: 00:02:30.00, start: 0.5, bitrate: 1 kb/s", "{}",
+                     "[Parsed_astats_1 @ 0x1] [info] Number of samples: 2400340"])
+    moved = "[aist#0:1/mp2 @ 0x1] [warning] timestamp discontinuity (stream id=448): -13471288, new offset= 13471288"
+    assert audio_timeline.lost_audio(log.format(moved), 163.5)
+    assert not audio_timeline.lost_audio(log.format(""), 163.5), "sound that only starts late is not damage"
+
+
+@needs_ffmpeg
+def test_sound_that_begins_before_the_picture_is_kept_in_the_first_part(tmp_path):
+    path = tmp_path / "a.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-itsoffset", "6", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=24",
+                    "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=30", "-c:v", "mpeg2video", "-c:a", "mp2", "-y",
+                    str(path)], check=True)
+    parts, damaged = _in_parts(path, tmp_path, 30)
+    assert not damaged and [round(len(part) / 16000) for part in parts] == [20, 10]
+    assert np.argmax(np.abs(parts[0]) > 0.02) / 16000 < 0.3
+
+
+@needs_ffmpeg
+def test_a_damaged_clock_cannot_stretch_a_part_over_the_next_one(monkeypatch, tmp_path):
+    path, control = _beeps(tmp_path / "a.wav"), app_module.JobControl()
+    pcm, chunk = tmp_path / "part.f32", tmp_path / "part.wav"
+    monkeypatch.setattr(audio_timeline, "seek_args", lambda *_: ([], []))  # as if ffmpeg had ignored the limit
+    app_module._decode(app_module._part_decode_command(path, pcm, 0, 20), path, pcm, 60, control, limit=20)
+    cli.extract_chunk(path, 0.0, 20.0, chunk)
+    assert pcm.stat().st_size == 20 * 16000 * 4
+    with wave.open(str(chunk)) as sound:
+        assert sound.getnframes() == 20 * 16000

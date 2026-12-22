@@ -5,6 +5,7 @@ The engine, the speaker labeller and the command-line client all use this, so th
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -15,6 +16,8 @@ INPUT_ARGS = ["-dts_delta_threshold", "600"]
 # astats reports how much audio was really read, so the silence that was added can be measured.
 FILTER_ARGS = ["-af", f"aresample={RATE},astats=measure_perchannel=none:measure_overall=Number_of_samples,"
                       f"aresample={RATE}:async=1:first_pts=0"]
+# Pauses are found on the same clock, so a part never ends in the middle of a word.
+SILENCE_ARGS = ["-af", "aresample=async=1:first_pts=0,silencedetect=noise=-35dB:d=0.4"]
 LOG_ARGS = ["-hide_banner", "-nostats", "-v", "level+info"]
 
 
@@ -26,28 +29,70 @@ def _head(path: Path) -> bytes:
         return b""
 
 
+def _wav_layout(path: Path) -> tuple[int, int] | None:
+    """The format code and the stated audio size of a WAV (also RF64 and Wave64), or None for anything else."""
+    try:
+        with open(path, "rb") as media:
+            head = media.read(12)
+            wide = head[:4] == b"riff"  # Wave64: 16-byte names and 8-byte sizes that count the name and size too
+            if not wide and head[:4] not in (b"RIFF", b"RF64"):
+                return None
+            media.seek(40 if wide else 12)
+            code = None
+            for _ in range(1000):
+                name = media.read(16 if wide else 4)
+                size = int.from_bytes(media.read(8 if wide else 4), "little") - (24 if wide else 0)
+                if not name or size < 0:
+                    return None
+                if name[:4] == b"data":
+                    return None if code is None else (code, size)
+                body = media.tell()
+                if name[:4] == b"fmt ":
+                    code = int.from_bytes(media.read(2), "little")
+                media.seek(body + (size + 7 & ~7 if wide else size + (size & 1)))
+    except (OSError, OverflowError, ValueError):
+        pass
+    return None
+
+
+def _is_stream(path: Path) -> bool:
+    """Whether this is an MPEG transport stream (.ts, .m2ts) or program stream (.mpg, .vob)."""
+    head = _head(path)
+    if head[:4] == b"\0\0\1\xba":
+        return True
+    return any(len(head) > first + 4 * size and all(head[first + n * size] == 0x47 for n in range(5))
+               for size in (188, 192) for first in range(size))
+
+
 def seek_args(path: Path, start: float, length: float | None) -> tuple[list[str], list[str]]:
     """The arguments that read one part, for before the input and for after its filter.
 
     ffmpeg jumps to the wrong place in a WAV with compressed audio (ADPCM), so that is decoded from the start instead.
     """
-    # No jump to zero: some ffmpeg versions misplace a file whose sound starts late when asked for one.
-    wanted = [*(["-ss", f"{start:.3f}"] if start else []), *([] if length is None else ["-t", f"{length:.3f}"])]
-    head = _head(path)
-    position = head.find(b"fmt ")
+    limit = [] if length is None else ["-t", f"{length:.3f}"]
+    if not start:
+        # No jump to zero: it can skip sound that begins before the picture. The limit counts from the start of the file,
+        # which it would not do before the input when the sound begins late.
+        return [], limit
+    jump = ["-ss", f"{start:.3f}"]
+    layout = _wav_layout(path)
     # Plain, float, A-law, mu-law and extensible WAV have samples of one size, so a jump lands where it should.
-    compressed = (head[:4] in (b"RIFF", b"RF64") and position > 0
-                  and int.from_bytes(head[position + 8:position + 10], "little") not in (1, 3, 6, 7, 0xFFFE))
-    return ([], wanted) if compressed and start else (wanted, [])
+    if layout and layout[0] not in (1, 3, 6, 7, 0xFFFE):
+        return [], [*jump, *limit]
+    return [*jump, *limit], []
+
+
+def probe_args(path: Path) -> list[str]:
+    """For an MPEG stream: look further for the sound. ffmpeg otherwise misses one that starts seconds after the picture,
+    or states a length that is too short."""
+    return ["-analyzeduration", "120M", "-probesize", "100M"] if _is_stream(path) else []
 
 
 def video_clock_args(path: Path) -> list[str]:
-    """For a transport stream: read its picture packets too, without decoding them. ffmpeg otherwise starts the clock at
-    the first sound, and every line is early when the sound starts after the picture."""
-    head = _head(path)
-    if len(head) > 376 and head[0] == head[188] == head[376] == 0x47:
-        return ["-map", "0:v?", "-map", "0:a:0", "-c", "copy", "-f", "null", "-", "-map", "0:a:0"]
-    return []
+    """For an MPEG stream: a second output that reads the first picture packets without decoding them. ffmpeg otherwise
+    starts the clock at the first sound, and every line is early when the sound starts after the picture. This format may
+    stay empty, for a file without a picture."""
+    return ["-map", "0:v:0?", "-t", "1", "-c", "copy", "-f", "ffmetadata", "-y", os.devnull] if _is_stream(path) else []
 
 
 DAMAGED_MESSAGE = ("Part of this recording is damaged or missing, so the transcript may have gaps, and times after "
@@ -72,9 +117,11 @@ def errors(log: str) -> str:
     return "\n".join(found)
 
 
-def harmless(log: str, *, start: float = 0.0) -> bool:
+def harmless(log: str, path: Path, *, start: float = 0.0) -> bool:
     """Whether what ffmpeg complained about in a decode is something that intact files cause too."""
-    if "Ignoring maximum wav data size" in log:  # written to a pipe, so its length was never filled in
+    layout = _wav_layout(path)
+    # Written to a pipe, so its length was never filled in or is a stand-in.
+    if "Ignoring maximum wav data size" in log or layout and 0x7FFFF000 <= layout[1] <= 0x7FFFFFFF:
         return "Error submitting packet to decoder" not in log
     # A part of an MPEG program stream begins in the middle of a frame. lost_audio still notices any sound that is missing.
     return bool(start) and "Input #0, mpeg, from" in log
@@ -86,7 +133,9 @@ def lost_audio(log: str, seconds: float, *, start: float = 0.0, limit: float | N
     A gap alone is not damage: a paused recording has them too. It counts only when ffmpeg also reported an error.
     """
     read = re.findall(r"Number of samples: (\d+)", log)
-    if read and errors(log) and seconds - int(read[-1]) / RATE > 0.25:
+    # Damage in a program stream can move its clock, which ffmpeg only warns about.
+    moved = "Input #0, mpeg, from" in log and "timestamp discontinuity" in log
+    if read and (errors(log) or moved) and seconds - int(read[-1]) / RATE > 0.25:
         return True
     # A file that ends before its header says was cut off. Only these headers are reliable, and only for plain audio.
     container = re.search(r"Input #0, ([\w,]+), from", log)
