@@ -207,6 +207,19 @@ test('shows a note when speaker labelling fails and keeps the transcript', async
   await expect(page.locator('.speaker-tag')).toHaveCount(0)
 })
 
+test('says why there are no labels when labelling finished without finding a voice', async ({ page }) => {
+  const silent = { status: 'completed', speakers: 0, model: 'pyannote/speaker-diarization-3.1', license: 'MIT', reason: 'No voices could be told apart in this recording.' }
+  await mockCapabilities(page, available)
+  await page.route('**/api/jobs', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await route.fulfill({ status: 202, json: { id: 'job-no-voices', status: 'completed', segments: transcript, info: { language: 'en', duration: 3, diarization: silent } } })
+  })
+  await page.goto('/')
+  await chooseSyntheticAudio(page)
+  await page.getByRole('button', { name: 'Transcribe audio' }).click()
+  await expect(page.getByText('No voices could be told apart in this recording.')).toBeVisible()
+})
+
 test('shows the same note on a batch file whose speaker labelling failed', async ({ page }) => {
   const failed = { status: 'failed', speakers: 0, model: 'pyannote/speaker-diarization-3.1', license: 'MIT', reason: 'Preparing audio for speaker labels timed out' }
   await mockCapabilities(page, available)

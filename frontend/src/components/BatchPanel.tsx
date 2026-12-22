@@ -299,7 +299,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
                   {job.status === 'running' && typeof job.progress === 'number' && <div className="progress-bar"><span style={{ width: `${job.progress}%` }}/></div>}
                   {job.error && <p className="batch-error">{job.error}</p>}
                   {typeof job.info?.audio_damaged === 'string' && <div className="speaker-failure"><strong>Some of this recording could not be read.</strong><span>{job.info.audio_damaged}</span></div>}
-                  {labelling?.status === 'failed' && (
+                  {(labelling?.status === 'failed' || (labelling?.status === 'completed' && labelling.reason)) && (
                     <div className="speaker-failure"><strong>Speaker labels could not be produced.</strong><span>{labelling.reason || 'No reason was given.'}</span><span>The transcript is still usable.</span></div>
                   )}
                   {job.status === 'completed' && (

@@ -4,6 +4,8 @@ import os
 import shutil
 import json
 import subprocess
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -118,9 +120,89 @@ def test_recording_requires_consent_and_a_recorder_name(tmp_path):
 
 
 def test_private_hosts_are_blocked():
-    for host in ("localhost", "127.0.0.1", "192.168.1.5", "10.0.0.2", "169.254.169.254", "[::1]", "printer.local"):
+    for host in ("localhost", "127.0.0.1", "192.168.1.5", "10.0.0.2", "169.254.169.254", "[::1]", "printer.local",
+                 "127.1", "2130706433", "0x7f000001", "0177.0.0.1"):
         assert bot._is_private_host(host)
     assert not bot._is_private_host("meet.google.com") and not bot._is_private_host("142.250.1.1")
+
+
+def test_a_public_name_that_points_at_this_machine_is_blocked(monkeypatch):
+    points_to = {"rebind.example": "127.0.0.1", "nas.example": "192.168.1.9", "mapped.example": "::ffff:10.0.0.1",
+                 "meet.google.com": "142.250.1.1", "nat64.example": "64:ff9b::8efa:101"}
+
+    async def blocked(host, known):
+        async def lookup(name, *_args, **_kwargs):
+            if name not in points_to:
+                raise OSError("unknown name")
+            return [(0, 0, 0, "", (points_to[name], 0))]
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup, raising=False)
+        return await bot._leads_home(host, known)
+
+    results = {host: asyncio.run(blocked(host, {})) for host in (*points_to, "missing.example", "127.0.0.1")}
+    assert results == {"rebind.example": True, "nas.example": True, "mapped.example": True, "meet.google.com": False,
+                       "nat64.example": False, "missing.example": False, "127.0.0.1": True}
+
+
+def test_only_a_real_true_marks_a_speaker_active():
+    events = [{"t": 1, "name": "Ann", "active": True}, {"t": 2, "name": "Ann", "active": "false"}]
+    assert bot.events_to_intervals(events, end=6) == [(1.0, 2.0, "Ann")]
+
+
+class _GonePage:
+    """A page whose browser disappears once `chunks` pieces of audio have arrived."""
+    main_frame = object()
+
+    def __init__(self, chunks):
+        self.chunks, self.bound = chunks, {}
+
+    async def expose_binding(self, name, call):
+        self.bound[name] = call
+
+    async def evaluate(self, script):
+        if "__sttStop" in script:
+            for _ in range(self.chunks):
+                self.bound["__sttChunk"]({"frame": self.main_frame}, "QUJD")
+            raise RuntimeError("Target page, context or browser has been closed")
+
+    async def add_init_script(self, _script):
+        pass
+
+    async def goto(self, _url, **_options):
+        pass
+
+
+def _record_with(monkeypatch, tmp_path, page, **options):
+    class Anything:
+        def __getattr__(self, name):
+            async def call(*_args, **_kwargs):
+                return page if name == "new_page" else self
+            return self if name == "chromium" else call
+
+    class Playwright:
+        async def __aenter__(self):
+            return Anything()
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    fake = types.ModuleType("playwright.async_api")
+    fake.async_playwright = Playwright
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", fake)
+    monkeypatch.setattr(bot, "_finalize_wav", lambda webm: webm.with_suffix(".wav"))
+    return asyncio.run(bot.record_meeting("file:///x", tmp_path, consent=True, max_seconds=0, **{"platform": "mock", **options}))
+
+
+def test_a_browser_that_closes_early_keeps_what_was_recorded(monkeypatch, tmp_path):
+    report = _record_with(monkeypatch, tmp_path, _GonePage(2))
+    assert report["bytes"] == 6 and report["wav"] and "ended early (Target page" in report["warning"]
+    with pytest.raises(RuntimeError, match="closed"):  # nothing was recorded, so there is nothing to finish
+        _record_with(monkeypatch, tmp_path, _GonePage(0))
+
+
+def test_naming_a_platform_does_not_skip_the_link_check(monkeypatch, tmp_path):
+    with pytest.raises(bot.MeetingLinkError):
+        _record_with(monkeypatch, tmp_path, _GonePage(1), platform="meet")
 
 
 LOOPBACK = Path(__file__).parent / "fixtures" / "loopback_meeting.html"

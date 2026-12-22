@@ -33,7 +33,10 @@ def cmd_join(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     stopped = {"flag": False}
-    signal.signal(signal.SIGINT, lambda *_: stopped.update(flag=True))
+    # A stop signal or a closed terminal ends the recording like Ctrl-C, so what was recorded is still finished.
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        if hasattr(signal, name) and (name == "SIGINT" or signal.getsignal(getattr(signal, name)) == signal.SIG_DFL):
+            signal.signal(getattr(signal, name), lambda *_: stopped.update(flag=True))
     try:
         report = asyncio.run(bot.record_meeting(args.url, Path(args.out), consent=True, bot_name=args.name,
                                                 max_seconds=args.max_minutes * 60, stop=lambda: stopped["flag"],
@@ -45,6 +48,11 @@ def cmd_join(args: argparse.Namespace) -> int:
         if exc.name != "playwright":
             raise
         print("error: Playwright is not installed. Run: pip install playwright && playwright install chromium", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        if not type(exc).__module__.startswith("playwright"):
+            raise
+        print(f"error: the browser could not record the meeting: {(str(exc).splitlines() or [''])[0]}", file=sys.stderr)
         return 1
     print(json.dumps(report, indent=2))
     return 0

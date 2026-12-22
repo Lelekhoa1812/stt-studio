@@ -12,13 +12,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import shutil
-import subprocess
 import ipaddress
 import json
 import math
 import os
 import re
+import shutil
+import socket
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -96,7 +97,7 @@ def events_to_intervals(events: list[dict[str, Any]], end: float | None = None) 
         except (TypeError, ValueError, AttributeError):
             continue
         if math.isfinite(t) and t >= 0:
-            clean.append((t, bool(event.get("active")), str(event.get("name") or "").strip()))
+            clean.append((t, event.get("active") is True, str(event.get("name") or "").strip()))
     # At the same instant a stop sorts before a start, so a quick hand-over is not read as one long turn.
     for t, active, name in sorted(clean, key=lambda e: (e[0], e[1])):
         last = max(last, t)
@@ -277,10 +278,31 @@ def _is_private_host(host: str) -> bool:
     if host in ("localhost",) or host.endswith((".local", ".localhost", ".internal")):
         return True
     try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
+        # Browsers also read 127.1, 2130706433 and 0x7f000001 as addresses, and so does inet_aton.
+        address = ipaddress.ip_address(socket.inet_aton(host) if re.fullmatch(r"[0-9a-fx.]*[0-9][0-9a-fx.]*", host) else host)
+    except (ValueError, OSError):
         return False
     return address.is_private or address.is_loopback or address.is_link_local or address.is_reserved
+
+
+_LOCAL_NETWORKS = [ipaddress.ip_network(net) for net in (
+    "0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "::/127", "fc00::/7", "fe80::/10")]
+
+
+async def _leads_home(host: str, known: dict[str, bool]) -> bool:
+    """Whether a request to this host would reach this machine or its network, also through a public name that points
+    there. Answers are kept in `known`. A name that cannot be looked up is left for the browser to fail on."""
+    if host not in known:
+        known[host] = _is_private_host(host)
+        if not known[host]:
+            try:
+                found = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            except (OSError, UnicodeError):
+                return False
+            addresses = [ipaddress.ip_address(entry[4][0].split("%")[0]) for entry in found]
+            addresses = [getattr(address, "ipv4_mapped", None) or address for address in addresses]
+            known[host] = any(address in network for address in addresses for network in _LOCAL_NETWORKS)
+    return known[host]
 
 
 async def _best_effort_join(page, platform: str, bot_name: str) -> None:
@@ -344,7 +366,7 @@ async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: st
         raise PermissionError("Recording needs the consent of every participant (consent=True)")
     if "record" not in bot_name.lower():
         raise MeetingLinkError("The bot name must say that it is recording")
-    if platform is None:
+    if platform != "mock":  # the link decides, whatever the caller names
         platform, url = detect_platform(url)
     from playwright.async_api import async_playwright  # optional dependency: after the checks that need none
 
@@ -354,6 +376,7 @@ async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: st
     written = {"bytes": 0}
     started_wall = time.time()
     noticed = False
+    cut_short = None
     try:
         with audio_path.open("wb") as audio:
             async with async_playwright() as pw:
@@ -364,9 +387,11 @@ async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: st
                 context = await browser.new_context(permissions=["microphone", "camera"])
                 page = await context.new_page()
 
+                known_hosts: dict[str, bool] = {}
+
                 async def guard(route):
                     host = _parse(route.request.url).hostname or ""
-                    if platform != "mock" and _is_private_host(host):
+                    if platform != "mock" and await _leads_home(host, known_hosts):
                         await route.abort()
                     else:
                         await route.continue_()
@@ -393,7 +418,7 @@ async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: st
                     except (ValueError, KeyError, TypeError):
                         return
                     if name and math.isfinite(t) and t >= 0:
-                        events.append({"t": t, "name": name, "active": bool(data.get("active"))})
+                        events.append({"t": t, "name": name, "active": data.get("active") is True})
 
                 await page.expose_binding("__sttChunk", on_chunk)
                 await page.expose_binding("__sttSpeaker", on_speaker)
@@ -412,6 +437,11 @@ async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: st
                 await page.evaluate("window.__sttStop()")
                 await asyncio.sleep(1.0)  # let the last chunk arrive
                 await browser.close()
+    except Exception as exc:
+        if not written["bytes"]:
+            raise
+        # The browser or the page went away. What was recorded until then is still worth finishing.
+        cut_short = (str(exc).splitlines() or [""])[0][:200] or exc.__class__.__name__
     finally:
         log_path.write_text(json.dumps({"platform": platform, "started_at": started_wall, "events": events}),
                             encoding="utf-8")
@@ -423,4 +453,7 @@ async def record_meeting(url: str, out_dir: Path, *, consent: bool, bot_name: st
         report["warning"] = "No audio was captured: nobody spoke, or the page did not expose remote audio."
     elif wav_path is None:
         report["warning"] = "ffmpeg is missing or failed, so only meeting.webm was written (it has no duration; convert it first)."
+    if cut_short:
+        report["warning"] = " ".join(filter(None, [
+            f"The recording ended early ({cut_short}). It holds what was captured until then.", report.get("warning")]))
     return report

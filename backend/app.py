@@ -1245,7 +1245,10 @@ def _run_diarization(job: Job, path: Path, duration: float | None) -> dict[str, 
         logger.exception("Speaker labelling failed for job %s; keeping the transcript", job.id)
         reason = diarization.redact_paths(_public_error(exc))
         return {**report, "status": "failed", "speakers": 0, "reason": reason}
-    return {**report, "status": "completed", "speakers": diarization.attach_speakers(job.segments, turns)}
+    speakers = diarization.attach_speakers(job.segments, turns)
+    if not speakers and job.segments:
+        report["reason"] = "No voices could be told apart in this recording, so its lines have no speaker labels."
+    return {**report, "status": "completed", "speakers": speakers}
 
 
 def _read_pipe_bytes(pipe, limit: int) -> tuple[bytes, bool]:

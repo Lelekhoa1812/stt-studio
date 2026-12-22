@@ -124,6 +124,15 @@ def test_diarized_job_labels_segments_and_records_the_model(monkeypatch):
     assert seen == {"seconds": 1.5, "cache_dir": app_module.MODEL_CACHE}
 
 
+def test_finding_no_voices_says_why_the_lines_have_no_labels(monkeypatch):
+    mock_audio_tools(monkeypatch, duration=1.5)
+    monkeypatch.setattr(diarization, "availability", lambda: AVAILABLE)
+    monkeypatch.setattr(diarization, "diarize_file", lambda source, **kwargs: [])
+    client = _client()
+    report = _finished(client, _submit(client, diarize=True).json()["id"])["info"]["diarization"]
+    assert report["status"] == "completed" and report["speakers"] == 0 and "No voices" in report["reason"]
+
+
 def test_a_diarizer_failure_keeps_the_transcript_and_reports_why(monkeypatch):
     mock_audio_tools(monkeypatch, duration=1.5)
     monkeypatch.setattr(diarization, "availability", lambda: AVAILABLE)

@@ -6,6 +6,7 @@ errors name the variable at most, never its value.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import math
@@ -189,6 +190,21 @@ def _urlopen(request: urllib.request.Request, timeout: float):
     return opener.open(request, timeout=timeout)
 
 
+def _read_reply(response: Any, timeout: float) -> bytes:
+    """The reply body, up to one byte past the limit. The socket's timeout restarts with every piece that arrives, so
+    a server that sends a little at a time is stopped here instead."""
+    read_piece = getattr(response, "read1", None)
+    if read_piece is None:
+        return response.read(MAX_RESPONSE_BYTES + 1)
+    until, pieces, size = time.monotonic() + timeout, [], 0
+    while size <= MAX_RESPONSE_BYTES and (piece := read_piece(65_536)):
+        pieces.append(piece)
+        size += len(piece)
+        if time.monotonic() > until:
+            raise TimeoutError
+    return b"".join(pieces)
+
+
 def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = None, thinking: bool = True,
               timeout: float = TIMEOUT_SECONDS) -> str:
     """One chat completion request. The only function that touches the network, so tests replace it."""
@@ -201,7 +217,7 @@ def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = 
         "Authorization": f"Bearer {api_key}", "Accept": "application/json", "Content-Type": "application/json"})
     try:
         with _urlopen(request, timeout) as response:
-            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            raw = _read_reply(response, timeout)
     except urllib.error.HTTPError as exc:
         try:
             raise NimRequestError(exc.code, f"NVIDIA NIM refused the request (HTTP {exc.code})",
@@ -212,6 +228,8 @@ def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = 
         if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
             raise NimRequestError(None, "NVIDIA NIM took too long to answer. Try again later.", model_fault=True) from None
         raise NimRequestError(None, "Could not reach NVIDIA NIM. Check the connection and try again.") from None
+    except http.client.HTTPException:
+        raise NimRequestError(None, "The connection to NVIDIA NIM broke off during its answer. Try again.", model_fault=True) from None
     if len(raw) > MAX_RESPONSE_BYTES:
         raise NimRequestError(None, "NVIDIA NIM returned an unexpectedly large response")
     try:

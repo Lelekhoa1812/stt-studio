@@ -5,6 +5,9 @@ Every NIM test stubs the HTTP call and the sleep function. Nothing here reaches 
 import io
 import json
 import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -344,3 +347,63 @@ def test_a_redirect_is_not_followed_and_the_error_response_is_closed(monkeypatch
             request, io.BytesIO(b""), 302, "Found", {"Location": location}, location)
     assert redirected.value.code == 302
     assert redirected.value.geturl() == nim.ENDPOINT
+
+
+@pytest.fixture
+def nim_server(monkeypatch):
+    """A local stand-in for the service, answering with whatever `behave(handler)` writes."""
+    behaviour = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                behaviour["run"](self)
+            except OSError:  # the client gave up, as it should
+                pass
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(nim, "ENDPOINT", f"http://127.0.0.1:{server.server_port}/v1")
+    yield behaviour
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_reply_that_trickles_in_is_stopped_at_the_time_limit(nim_server):
+    def trickle(handler):
+        for _ in range(60):
+            handler.wfile.write(b"1\r\n \r\n")
+            time.sleep(0.05)
+
+    nim_server["run"] = trickle
+    started = time.monotonic()
+    with pytest.raises(nim.NimRequestError, match="too long") as failure:
+        nim.send_chat(KEY_ONE, nim.build_messages("summary", "Priya: hi"), timeout=0.4)
+    assert time.monotonic() - started < 1.5 and failure.value.model_fault
+
+
+def test_a_reply_cut_off_part_way_is_a_clear_failure(nim_server):
+    nim_server["run"] = lambda handler: handler.wfile.write(b"40\r\n{\"choices\"")
+    with pytest.raises(nim.NimRequestError, match="broke off") as failure:
+        nim.send_chat(KEY_ONE, nim.build_messages("summary", "Priya: hi"), timeout=5)
+    assert failure.value.model_fault
+
+
+def test_a_whole_chunked_reply_is_read(nim_server):
+    def whole(handler):
+        body = json.dumps({"choices": [{"message": {"content": "Overview."}}]}).encode()
+        for piece in (body[:10], body[10:], b""):
+            handler.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+
+    nim_server["run"] = whole
+    assert nim.send_chat(KEY_ONE, nim.build_messages("summary", "Priya: hi"), timeout=5) == "Overview."
