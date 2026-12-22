@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import random
 import shutil
 import subprocess
 import threading
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import app as app_module
+from backend import audio_timeline, diarization
 from backend.tests.test_api import mock_audio_tools
 from backend.tests.test_transcript_features import Model, make, seed, upload, wait_done
 
@@ -37,7 +39,7 @@ def test_one_damaged_spot_does_not_cost_the_recording(monkeypatch, damaged_mp3, 
                          data={"model": "tiny"}).json()["id"]
     job = wait_done(client, job_id)
     assert job["status"] == "completed" and job["segments"]
-    assert job["info"]["audio_damaged"] == app_module.DAMAGED_AUDIO_MESSAGE
+    assert job["info"]["audio_damaged"] == audio_timeline.DAMAGED_MESSAGE
 
 
 @needs_ffmpeg
@@ -190,3 +192,103 @@ def test_an_export_keeps_a_name_in_any_script(data_dir):
     header = client.get("/api/jobs/job-1/export", params={"format": "srt"}).headers["content-disposition"]
     assert "filename*=UTF-8''%E4%BC%9A%E8%AD%B0%20H%E1%BB%8Dp.srt" in header
     assert header.isascii() and 'filename="' in header
+
+
+# One second of tone every five seconds, so a line that moved is easy to see.
+def _beeps(path, *options, seconds=60, keep="1"):
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=16000:duration={seconds}",
+                    "-af", f"volume='lt(mod(t,5),1)':eval=frame,aselect='{keep}'", *options, "-y", str(path)], check=True)
+    return path
+
+
+def _starts(pcm):
+    import numpy as np
+
+    loud = np.abs(pcm[:len(pcm) // 1600 * 1600]).reshape(-1, 1600).max(1) > 0.02
+    return [n / 10 for n in range(1, len(loud)) if loud[n] and not loud[n - 1]]
+
+
+def _damage(path, share=0.06):
+    data = bytearray(path.read_bytes())
+    start, size = int(len(data) * 0.4), int(len(data) * share)
+    data[start:start + size] = random.Random(1).randbytes(size)
+    path.write_bytes(data)
+    return path
+
+
+def _decoded(path, tmp_path):
+    import numpy as np
+
+    control, pcm = app_module.JobControl(), tmp_path / "out.f32"
+    app_module._decode(app_module._bounded_decode_command(path, pcm, 7200), path, pcm, 60, control, limit=7200)
+    return np.fromfile(pcm, "f4"), control.audio_damaged
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("name", ["a.webm", "a.ogg", "a.m4a", "a.flac"])
+def test_damage_is_reported_and_later_speech_keeps_its_time(tmp_path, name):
+    options = ["-c:a", "libopus"] if name.endswith(("webm", "ogg")) else []
+    path = _damage(_beeps(tmp_path / name, *options))
+    pcm, damaged = _decoded(path, tmp_path)
+    assert damaged
+    late = [start for start in _starts(pcm) if start > 40]
+    assert late and all(abs((start + 1) % 5 - 1) <= 0.15 for start in late), late
+    wav = tmp_path / "speakers.wav"
+    diarization._to_wav(path, wav)
+    assert abs((wav.stat().st_size - 44) / 32000 - len(pcm) / 16000) < 0.05
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("name", ["a.webm", "a.ogg", "a.mp4"])
+def test_a_paused_recording_is_not_called_damaged_and_keeps_its_times(tmp_path, name):
+    options = ["-c:a", "aac"] if name.endswith("mp4") else ["-c:a", "libopus"]
+    pcm, damaged = _decoded(_beeps(tmp_path / name, *options, keep="not(between(t,20,35))"), tmp_path)
+    assert not damaged
+    late = [start for start in _starts(pcm) if start > 36]
+    assert late and all(abs((start + 1) % 5 - 1) <= 0.15 for start in late), late
+
+
+@needs_ffmpeg
+def test_a_recording_that_was_cut_off_says_so(tmp_path):
+    path = _beeps(tmp_path / "a.mp3")
+    data = path.read_bytes()
+    path.write_bytes(data[:len(data) // 2])
+    assert _decoded(path, tmp_path)[1]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("options", [["a.aac"], ["a.mp3", "-q:a", "6", "-write_xing", "0"]])
+def test_a_file_without_a_length_is_read_to_its_end(tmp_path, options):
+    from scripts import stt_cli
+
+    path = _beeps(tmp_path / options[0], *options[1:])
+    assert abs(app_module._probe_audio_duration(path) - 60) < 0.5
+    assert abs(app_module._ffprobe_media(path)["duration_seconds"] - 60) < 0.5
+    assert abs(stt_cli.probe_local(path)["duration"] - 60) < 0.5
+
+
+@needs_ffmpeg
+def test_a_video_longer_than_its_sound_is_not_called_damaged(monkeypatch, tmp_path):
+    path = tmp_path / "a.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=5", "-f", "lavfi", "-i", "sine",
+                    "-t", "35", "-af", "atrim=0:8", "-c:v", "mpeg4", "-c:a", "aac", "-y", str(path)], check=True)
+    monkeypatch.setattr(app_module, "MAX_AUDIO_SECONDS", 10)
+    client, _ = make()
+    job = wait_done(client, client.post("/api/jobs", files={"file": ("a.mp4", path.read_bytes(), "video/mp4")},
+                                        data={"model": "tiny"}).json()["id"])
+    assert job["status"] == "completed" and "audio_damaged" not in job["info"]
+
+
+def test_a_queued_file_has_its_recording_on_disk_before_its_turn(monkeypatch, data_dir):
+    mock_audio_tools(monkeypatch)
+    model = Paused()
+    client, _ = make(model)
+    batch = client.post("/api/batches", files=[("files", (f"{n}.wav", b"audio", "audio/wav")) for n in "ab"],
+                        data={"model": "tiny", "keep_audio": "true"}).json()
+    assert model.waiting.wait(5)
+    waiting = client.get(f"/api/batches/{batch['id']}").json()["jobs"][1]
+    assert waiting["status"] == "queued"
+    assert len(list((data_dir / "audio").iterdir())) == 2
+    model.go.set()
+    for job in batch["jobs"]:
+        assert wait_done(client, job["id"])["has_audio"]

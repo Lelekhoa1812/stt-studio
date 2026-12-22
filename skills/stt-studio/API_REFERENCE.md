@@ -633,7 +633,8 @@ Environment: `STT_STUDIO_URL` (default `http://127.0.0.1:8765`). Exit codes: `0`
 `--timeout` budget (default 3,600 s). On expiry the CLI cancels the remaining chunks, writes no `-o`
 file and exits 1. A file the server refuses, or a server that stops part way, does not affect transcripts that already
 finished: they are still written. A damaged recording is transcribed as far as it can be read; the CLI prints a warning, adds
-`warning` to that file's `--json` entry, and the job's `info.audio_damaged` explains it. Chunks that finished stay on the server: the batch id is printed to stderr in every
+`warning` to that file's `--json` entry, and the job's `info.audio_damaged` explains it. When the server stopped or stayed
+busy, the entry has `retry_later: true`: the file itself is not at fault. Chunks that finished stay on the server: the batch id is printed to stderr in every
 mode, so export them with `batch export <batch-id>`. `batch status --wait SECONDS` polls until
 `done` is true. Omit `--wait` to read the batch once.
 

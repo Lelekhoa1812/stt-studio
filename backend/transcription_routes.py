@@ -77,7 +77,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-        deps.start_job(job, path)
+        await asyncio.to_thread(deps.start_job, job, path)  # keeping the recording can copy a large file
         return {"id": job.id, "status": "queued", "ignored_controls": list(job.ignored_controls)}
 
     @api.post("/api/jobs/{job_id}/cancel")

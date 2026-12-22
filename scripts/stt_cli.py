@@ -39,7 +39,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
-from backend import exporters  # noqa: E402  (one formatter shared with the HTTP API)
+from backend import audio_timeline, exporters  # noqa: E402  (one formatter shared with the HTTP API)
 
 DEFAULT_URL = "http://127.0.0.1:8765"
 DEFAULT_CHUNK_SECONDS = 1200     # 20 minutes: bounded memory per job and cheap retries
@@ -300,9 +300,17 @@ def _run_tool(command: list[str], timeout: float = 600, *, cap_output_bytes: int
         )
 
 
+def _packet_duration(path: Path) -> float | None:
+    """Length in seconds from the audio packets, without decoding them, or None when it stays unknown."""
+    result = _run_tool(["ffmpeg", "-nostdin", "-v", "error", *_protocol_whitelist_args(), "-i", str(path), "-map", "0:a:0",
+                        "-c", "copy", "-f", "null", "-stats_period", "60", "-progress", "pipe:1", "-"], 120)
+    times = re.findall(r"^out_time_us=(\d+)\s*$", result.stdout, re.MULTILINE)
+    return int(times[-1]) / 1_000_000 if times else None
+
+
 def probe_local(path: Path) -> dict:
     _need_tools()
-    result = _run_tool(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json",
+    result = _run_tool(["ffprobe", "-v", "warning", "-show_format", "-show_streams", "-of", "json",
                         *_protocol_whitelist_args(), "-i", str(path)],
                        60, cap_output_bytes=TOOL_OUTPUT_BYTE_CAP)
     if result.returncode != 0:
@@ -315,6 +323,8 @@ def probe_local(path: Path) -> dict:
     except (TypeError, ValueError):
         durations = [float(s["duration"]) for s in streams if s.get("duration") not in (None, "N/A")]
         duration = max(durations) if durations else None
+    if audio_timeline.duration_is_estimate(result.stderr):
+        duration = _packet_duration(path) or duration
     return {
         "duration": duration if duration and duration > 0 else None,
         "has_audio": any(s.get("codec_type") == "audio" for s in streams),
@@ -387,16 +397,21 @@ def _check_output_dir(directory: Path) -> None:
         raise CliError(f"Cannot write into {directory}: it is not a writable folder")
 
 
-def extract_chunk(source: Path, start: float, length: float | None, target: Path) -> None:
-    """Write mono 16 kHz WAV audio from source. A length of None means 'to the end of the file'."""
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-ss", f"{start:.3f}"]
+def extract_chunk(source: Path, start: float, length: float | None, target: Path) -> bool:
+    """Write mono 16 kHz WAV audio from source. A length of None means 'to the end of the file'.
+    Returns whether some of the audio could not be read."""
+    command = ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, *audio_timeline.INPUT_ARGS, "-ss", f"{start:.3f}"]
     if length is not None:
         command += ["-t", f"{length:.3f}"]
-    command += [*_protocol_whitelist_args(), "-i", str(source), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-                "-y", str(target)]
+    command += [*_protocol_whitelist_args(), "-i", str(source), "-vn", *audio_timeline.FILTER_ARGS,
+                "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-y", str(target)]
     result = _run_tool(command)
+    reason = audio_timeline.errors(result.stderr)
     if result.returncode != 0 or not target.exists():
-        raise CliError(f"{source.name}: could not extract audio from {start:.0f}s ({result.stderr.strip()[:200]})")
+        raise CliError(f"{source.name}: could not extract audio from {start:.0f}s ({(reason or result.stderr).strip()[:200]})")
+    # A video can log errors about its picture, which do not matter here.
+    hurt = "Error submitting packet to decoder" in reason if " Video: " in result.stderr else bool(reason)
+    return (hurt or audio_timeline.lost_audio(result.stderr, target.stat().st_size / 32000, start=start, limit=length))
 
 
 # ---------------------------------------------------------------- batch orchestration
@@ -409,6 +424,7 @@ class WorkItem:
     upload_name: str
     offset: float       # seconds to add to this chunk's segment times
     length: float | None = None  # chunk duration; segment times are clamped to it
+    damaged: bool = False  # found while extracting it; the server only sees the repaired copy
 
 
 def whole_file_item(source: Path, info: dict, index: int, work_dir: str) -> WorkItem:
@@ -417,8 +433,8 @@ def whole_file_item(source: Path, info: dict, index: int, work_dir: str) -> Work
     if info["has_video"] or (source.suffix.lower() != ".wav" and source.stat().st_size > LARGE_UPLOAD_BYTES):
         # Videos are uploaded as their audio track only, so a short clip cannot hit the upload cap.
         wav_path = Path(work_dir) / f"{index:03d}-whole.wav"
-        extract_chunk(source, 0.0, None, wav_path)
-        return WorkItem(index, 0, wav_path, f"{source.stem}.wav", 0.0, length)
+        damaged = extract_chunk(source, 0.0, None, wav_path)
+        return WorkItem(index, 0, wav_path, f"{source.stem}.wav", 0.0, length, bool(damaged))
     return WorkItem(index, 0, source, source.name, 0.0, length)
 
 
@@ -450,12 +466,14 @@ def submit_batch(items: list[WorkItem], args, deadline: float) -> dict:
             time.sleep(3)
 
 
-def wait_for_batch(batch_id: str, total: int, deadline: float, quiet: bool) -> tuple[dict, bool]:
-    """Poll until the batch finishes. On timeout, cancel it and return (state, timed_out)."""
+def wait_for_batch(batch_id: str, total: int, deadline: float, quiet: bool,
+                   finished: dict[int, dict] | None = None) -> tuple[dict, bool]:
+    """Poll until the batch finishes. On timeout, cancel it and return (state, timed_out). Each completed job is put in
+    `finished` as soon as it is done, by its position, so a server that stops later does not cost it."""
     last_done = -1
     cancel_grace: float | None = None
     while True:
-        # Transcripts are read once at the end; polling asks for the states only.
+        # Polling asks for the states only; a transcript is read when its file is done, and all of them at the end.
         state = get_json(f"/api/batches/{batch_id}", params={"segments": "false"})
         done = sum(job["status"] in TERMINAL for job in state["jobs"])
         if done != last_done and not quiet:
@@ -463,6 +481,9 @@ def wait_for_batch(batch_id: str, total: int, deadline: float, quiet: bool) -> t
             last_done = done
         if state["done"]:
             return get_json(f"/api/batches/{batch_id}"), cancel_grace is not None
+        for position, job in enumerate(state["jobs"]):
+            if finished is not None and job["status"] == "completed" and position not in finished:
+                finished[position] = get_json(f"/api/jobs/{job['id']}")
         now = time.monotonic()
         if cancel_grace is None and now >= deadline:
             call("POST", f"/api/batches/{batch_id}/cancel")
@@ -488,8 +509,9 @@ def run_work_items(items: list[WorkItem], args, deadline: float) -> dict[int, di
                 continue
             if not refused and not results:
                 raise  # nothing finished, and the server itself is the problem
-            for offset in range(len(group)):
-                results[start + offset] = {"status": "failed", "error": str(exc)}
+            waits = isinstance(exc, ServerUnreachable) or exc.status == 429
+            for index in range(start, start + len(group) if refused else len(items)):
+                results.setdefault(index, {"status": "failed", "error": str(exc), "retry_later": waits})
             if refused:
                 continue
             break  # keep what finished; the server is gone or stays busy
@@ -506,12 +528,14 @@ def _run_group(start: int, group: list[WorkItem], args, deadline: float, results
     ACTIVE_BATCHES.append(batch["id"])
     # Always on stderr, so a --json run that times out still tells the caller which batch to export.
     print(f"[stt] batch {batch['id']} started with {len(group)} file(s)", file=sys.stderr)
-    finished = False
+    done: dict[int, dict] = {}
+    ended = False
     try:
-        state, timed_out = wait_for_batch(batch["id"], len(group), deadline, quiet=args.json)
-        finished = True
+        state, timed_out = wait_for_batch(batch["id"], len(group), deadline, quiet=args.json, finished=done)
+        ended = True
     finally:
-        if not finished:
+        results.update({start + position: job for position, job in done.items()})
+        if not ended:
             # Any failure while waiting (not only Ctrl-C) must not leave the server busy for later runs.
             _cancel_batch(batch["id"])
     for offset, job in enumerate(state["jobs"]):
@@ -567,10 +591,10 @@ def cmd_transcribe(args) -> int:
                     for chunk_index in range(len(bounds) - 1):
                         chunk_path = Path(work_dir) / f"{index:03d}-{chunk_index:03d}.wav"
                         chunk_length = bounds[chunk_index + 1] - bounds[chunk_index]
-                        extract_chunk(source, bounds[chunk_index], chunk_length, chunk_path)
+                        damaged = extract_chunk(source, bounds[chunk_index], chunk_length, chunk_path)
                         items.append(WorkItem(index, chunk_index, chunk_path,
                                               f"{source.stem}-part{chunk_index + 1:02d}.wav",
-                                              bounds[chunk_index], chunk_length))
+                                              bounds[chunk_index], chunk_length, bool(damaged)))
                 else:
                     items.append(whole_file_item(source, info, index, work_dir))
             except CliError as exc:
@@ -586,10 +610,14 @@ def cmd_transcribe(args) -> int:
             mine = [(n, item) for n, item in enumerate(items) if item.source_index == index]
             problems = []
             segments = []
+            if any(item.damaged for _, item in mine):
+                record["warning"] = audio_timeline.DAMAGED_MESSAGE
             for position, item in mine:
                 job = results.get(position)
                 if job is None or job["status"] != "completed":
                     reason = (job or {}).get("error") or f"file {job['status'] if job else 'was not started'}"
+                    if (job or {}).get("retry_later"):
+                        record["retry_later"] = True
                     problems.append(f"chunk {item.chunk_index + 1}: {reason}")
                     continue
                 job_info = job.get("info") or {}

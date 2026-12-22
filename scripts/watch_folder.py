@@ -352,6 +352,8 @@ class Watcher:
             self._attempt_failed(candidate, f"{exc.__class__.__name__}: {exc}")
             return
         if record["status"] != "completed":
+            if record.get("retry_later"):  # the server stopped part way: not this file's fault
+                raise _Pause(record.get("error") or "the server stopped")
             if time.monotonic() - started >= self.file_timeout:
                 # Out of budget, not broken: it is retried like any other attempt, and is only marked failed
                 # after MAX_ATTEMPTS (or on --retry-failed).

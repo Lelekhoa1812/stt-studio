@@ -647,3 +647,31 @@ def test_several_files_without_a_folder_is_a_usage_error(tmp_path):
     for path in files:
         path.write_bytes(b"x")
     assert cli.main(["transcribe", *map(str, files)]) == 2
+
+
+def test_files_finished_in_a_group_are_written_when_the_server_stops(server, tmp_path, capsys, monkeypatch):
+    files = []
+    for name in ("a", "b", "c"):
+        path = tmp_path / f"{name}.wav"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=16000", "-t", "1",
+                        "-y", str(path)], check=True)
+        files.append(str(path))
+    real_get, polls = cli.get_json, []
+
+    def stops_after_two(path, *args, **kwargs):
+        if not path.startswith("/api/batches/"):
+            return real_get(path, *args, **kwargs)
+        polls.append(path)
+        if len(polls) > 1:
+            raise cli.ServerUnreachable("Cannot reach STT Studio")
+        while True:
+            state = real_get(path, *args, **kwargs)
+            if state["done"]:
+                state["jobs"][2]["status"], state["done"] = "running", False
+                return state
+
+    monkeypatch.setattr(cli, "get_json", stops_after_two)
+    out = tmp_path / "out"
+    assert cli.main(["transcribe", *files, "--model", "tiny", "--output-dir", str(out)]) == 1
+    assert sorted(path.name for path in out.iterdir()) == ["a.txt", "b.txt"]
+    assert "c.wav" in capsys.readouterr().err

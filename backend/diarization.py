@@ -19,6 +19,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from backend import audio_timeline
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODEL_ID = "pyannote/speaker-diarization-3.1"
 MODEL_LICENSE = "MIT"  # Read from the Hugging Face model card; re-check it before changing MODEL_ID.
@@ -334,9 +336,10 @@ def _terminate_ffmpeg_group(process: subprocess.Popen) -> None:
 
 
 def _to_wav(source: Path, target: Path, should_stop: Callable[[], bool] | None = None) -> None:
+    # The same timeline as the transcript, or labels after a gap would go to the wrong speaker.
     # file,crypto only: the data protocol can smuggle another input. -t stops a huge decode.
-    command = ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,crypto",
-               "-i", str(source), "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
+    command = ["ffmpeg", "-nostdin", "-v", "error", *audio_timeline.INPUT_ARGS, "-protocol_whitelist", "file,crypto",
+               "-i", str(source), "-vn", *audio_timeline.FILTER_ARGS, "-ac", "1", "-ar", str(SAMPLE_RATE),
                "-c:a", "pcm_s16le", "-t", str(_wav_duration_cap()), "-y", str(target)]
     timeout = max(600, int(_wav_duration_cap() * 3))
     if should_stop is None:

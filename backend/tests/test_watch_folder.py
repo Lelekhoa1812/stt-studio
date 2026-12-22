@@ -619,3 +619,12 @@ def test_transcriber_progress_reaches_the_log_while_the_file_is_still_running(tm
     record = _watcher(watch_dir, out_dir)._transcribe(tmp_path / "talk.mp4")
     assert record["status"] == "completed"
     assert events == ["[stt] batch b1 started with 1 file(s)", "[still transcribing]", "[stt] half done"]
+
+
+def test_a_server_that_stops_part_way_does_not_count_against_the_file(tmp_path, monkeypatch):
+    watcher = object.__new__(watch.Watcher)
+    watcher.file_timeout = 60
+    monkeypatch.setattr(watcher, "_transcribe", lambda path: {"status": "incomplete", "error": "chunk 11: Cannot reach STT Studio",
+                                                             "segments": [], "retry_later": True}, raising=False)
+    with pytest.raises(watch._Pause):
+        watcher._process(SimpleNamespace(name="long.wav", path=tmp_path / "long.wav", key=None))

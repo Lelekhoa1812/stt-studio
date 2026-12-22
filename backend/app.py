@@ -30,7 +30,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from backend import diarization, exporters, nim
+from backend import audio_timeline, diarization, exporters, nim
 from backend.audio_store import AudioStore
 from backend.worker import SerialWorker
 from backend.job_store import (DEFAULT_BEAM_SIZE, DEFAULT_MODEL, INTERRUPTED_MESSAGE, TERMINAL_STATUSES, Job, JobCancelled,
@@ -513,29 +513,44 @@ class DecodeFailed(RuntimeError):
     """ffmpeg reported an error in the audio itself."""
 
 
-def _decode(command: list[str], path: Path, pcm_path: Path, timeout: float, control: JobControl | None = None) -> None:
+def _decode(command: list[str], path: Path, pcm_path: Path, timeout: float, control: JobControl | None = None,
+            *, start: float = 0.0, limit: float | None = None) -> None:
     """Decode audio to `pcm_path`. A damaged file is decoded again past its errors, so one bad spot does not cost the
-    whole recording; the job then says that text may be missing."""
+    whole recording; the job then says that text may be missing. `start` and `limit` name the part being read."""
+    damaged = False
     try:
-        _run_ffmpeg(command, path, timeout, control)
+        log = _run_ffmpeg(command, path, timeout, control)
     except DecodeFailed as strict_error:
+        damaged = True
+        log = ""
         pcm_path.unlink(missing_ok=True)
         try:
-            lenient = [part for part in command if part != "-xerror"]
-            # Unreadable stretches become silence, so the lines after them keep their right times.
-            lenient[lenient.index("-vn"):lenient.index("-vn")] = ["-af", "aresample=async=1"]
-            _run_ffmpeg(lenient, path, timeout, control)
+            _run_ffmpeg([part for part in command if part != "-xerror"], path, timeout, control)
         except DecodeFailed:
             pass  # whatever it could read is in the file
         if not pcm_path.is_file() or not pcm_path.stat().st_size:
             raise strict_error from None
+    written = pcm_path.stat().st_size / (_PCM_RATE * _PCM_BYTES) if pcm_path.is_file() else 0.0
+    # Some formats hide damage: ffmpeg skips it and reports success.
+    if damaged or audio_timeline.lost_audio(log, written, start=start, limit=limit):
         logger.warning("Decoded a damaged recording past its errors")
         if control is not None:
             control.audio_damaged = True
 
 
-def _run_ffmpeg(command: list[str], path: Path, timeout: float, control: JobControl | None = None) -> None:
-    """Run one ffmpeg argument list. Local paths in the decoder error are redacted."""
+def _read_log(log_file) -> str:
+    """The start and end of an ffmpeg log. A badly damaged file can fill the middle with millions of errors."""
+    size = log_file.seek(0, os.SEEK_END)
+    log_file.seek(0)
+    text = log_file.read(65536)
+    if size > 65536:
+        log_file.seek(max(65536, size - 65536))
+        text += b"\n" + log_file.read()
+    return text.decode("utf-8", errors="replace")
+
+
+def _run_ffmpeg(command: list[str], path: Path, timeout: float, control: JobControl | None = None) -> str:
+    """Run one ffmpeg argument list and return its log. Local paths in the decoder error are redacted."""
     try:
         with tempfile.TemporaryFile(mode="w+b") as error_log:
             try:
@@ -571,10 +586,11 @@ def _run_ffmpeg(command: list[str], path: Path, timeout: float, control: JobCont
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError("Audio decoding timed out; try a shorter or simpler audio file") from exc
             except subprocess.CalledProcessError as exc:
-                error_log.seek(max(0, error_log.tell() - 8192))
-                detail = error_log.read(8192).decode("utf-8", errors="replace").strip()
+                log = _read_log(error_log)
+                detail = (audio_timeline.errors(log) or log).strip()[-8192:]
                 detail = detail.replace(str(path), "uploaded audio")
                 raise DecodeFailed(f"Audio decoding failed: {detail or 'ffmpeg could not decode this file'}") from exc
+            return _read_log(error_log)
     except JobCancelled:
         raise
     except OSError as exc:
@@ -582,18 +598,18 @@ def _run_ffmpeg(command: list[str], path: Path, timeout: float, control: JobCont
 
 
 def _bounded_decode_command(path: Path, pcm_path: Path, decode_limit_seconds: float) -> list[str]:
-    return ["ffmpeg", "-nostdin", "-v", "error", "-xerror",
+    return ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, "-xerror", *audio_timeline.INPUT_ARGS,
             "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST, "-i", str(path),
-            "-vn", "-f", "f32le", "-ac", "1", "-ar", "16000",
+            "-vn", *audio_timeline.FILTER_ARGS, "-f", "f32le", "-ac", "1", "-ar", "16000",
             "-t", str(decode_limit_seconds), "-y", str(pcm_path)]
 
 
 def _part_decode_command(path: Path, pcm_path: Path, start: float, length: float) -> list[str]:
     # -ss and -t are input options so ffmpeg does not decode the rest of the file into this part.
-    return ["ffmpeg", "-nostdin", "-v", "error", "-xerror",
+    return ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, "-xerror", *audio_timeline.INPUT_ARGS,
             "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
             "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(path),
-            "-vn", "-f", "f32le", "-ac", "1", "-ar", "16000",
+            "-vn", *audio_timeline.FILTER_ARGS, "-f", "f32le", "-ac", "1", "-ar", "16000",
             "-y", str(pcm_path)]
 
 
@@ -905,7 +921,8 @@ class ModelManager:
         with _pcm_directory() as temp_name:
             pcm_path = Path(temp_name) / "audio.f32"
             timeout = max(120, min(duration, decode_limit_seconds) * 3)
-            _decode(_bounded_decode_command(path, pcm_path, decode_limit_seconds), path, pcm_path, timeout, control)
+            _decode(_bounded_decode_command(path, pcm_path, decode_limit_seconds), path, pcm_path, timeout, control,
+                    limit=decode_limit_seconds)
             audio, decoded_seconds = _map_pcm(pcm_path)
             try:
                 if decoded_seconds <= MAX_AUDIO_SECONDS:
@@ -974,12 +991,13 @@ class ModelManager:
                     _require_decode_space(length)
                     try:
                         _decode(_part_decode_command(path, pcm_path, start, length), path, pcm_path,
-                                max(120, length * 3), control)
+                                max(120, length * 3), control, start=start, limit=length)
                         audio, _decoded = _map_pcm(pcm_path)
                     except (DecodeFailed, NoSamples) as exc:
                         # A cut-off or damaged part must not cost the parts that can be read.
                         unreadable = unreadable or exc
-                        if control is not None:
+                        # A video can outlast its sound, so an empty part alone is not damage; _decode checks that.
+                        if control is not None and isinstance(exc, DecodeFailed):
                             control.audio_damaged = True
                         continue
                     decoded_parts += 1
@@ -1315,7 +1333,7 @@ def _probe_audio_duration(path: Path, control: JobControl | None = None) -> floa
     """Read container duration before decoding the full waveform."""
     try:
         result = _run_ffprobe(
-            ["ffprobe", "-v", "error", "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
+            ["ffprobe", "-v", "warning", "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
              "-select_streams", "a:0", "-show_entries",
              "format=duration:stream=duration", "-of", "json", str(path)],
             20,
@@ -1334,6 +1352,8 @@ def _probe_audio_duration(path: Path, control: JobControl | None = None) -> floa
         value = metadata.get("format", {}).get("duration")
         if value in (None, "N/A") and metadata.get("streams"):
             value = metadata["streams"][0].get("duration")
+        if audio_timeline.duration_is_estimate((result.stderr or b"").decode("utf-8", errors="replace")):
+            value = None
         # A browser recording has no duration in its header, so its packets are read instead.
         duration = _packet_duration(path, control) if value in (None, "N/A") else float(value)
     except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
@@ -1347,7 +1367,7 @@ def _ffprobe_media(path: Path) -> dict[str, Any]:
     """Describe every stream in a media file (audio, video, subtitles) without decoding it."""
     try:
         result = _run_ffprobe(
-            ["ffprobe", "-v", "error", "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
+            ["ffprobe", "-v", "warning", "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
              "-show_format", "-show_streams", "-of", "json", str(path)],
             30,
         )
@@ -1383,9 +1403,10 @@ def _ffprobe_media(path: Path) -> dict[str, Any]:
         item["duration_seconds"] = number(raw.get("duration"))
         streams.append(item)
     fmt = metadata.get("format") or {}
-    duration = number(fmt.get("duration"))
+    estimated = audio_timeline.duration_is_estimate((result.stderr or b"").decode("utf-8", errors="replace"))
+    duration = None if estimated else number(fmt.get("duration"))
     if duration is None:
-        durations = [s["duration_seconds"] for s in streams if s["duration_seconds"]]
+        durations = [] if estimated else [s["duration_seconds"] for s in streams if s["duration_seconds"]]
         duration = max(durations) if durations else None
         if duration is None and any(s["type"] == "audio" for s in streams):
             try:
@@ -1687,7 +1708,6 @@ def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:
 
 
 SHUTDOWN_GRACE_SECONDS = 5.0
-DAMAGED_AUDIO_MESSAGE = "Part of this recording is damaged and could not be read, so the transcript may have gaps."
 
 
 def create_app(manager: ModelManager | None = None) -> FastAPI:
@@ -1802,6 +1822,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     def start_job(job: Job, path: Path) -> None:
         _track_upload(path)
         uploads[job.id] = path
+        if job.keep_audio:
+            keep_unstarted(job.id, path)  # while it waits, too: a crash must not cost the recording
         api.state.executor.submit(run_job, job, path)
 
     def stop_work() -> None:
@@ -1823,6 +1845,11 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 if job is not None and job.keep_audio and not job.audio_file:
                     keep_unstarted(job_id, path)
                 path.unlink(missing_ok=True)
+            # The job's thread will not get to clean up, so remove the audio it had decoded.
+            with _LIVE_UPLOADS_LOCK:
+                decoded = [item for item in _LIVE_UPLOADS if Path(item).name.startswith("stt-pcm-")]
+            for item in decoded:
+                shutil.rmtree(item, ignore_errors=True)
 
     @api.get("/api/capabilities")
     def capabilities():
@@ -1925,7 +1952,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         return api.state.audio.locate(job.audio_file) or path
 
     def keep_unstarted(job_id: str, path: Path) -> None:
-        """Keep the recording of a job that was cancelled or stopped before its turn."""
+        """Keep the recording of a job that has not had its turn yet."""
         with api.state.jobs_lock:
             job = find_job(job_id)
             if job is not None and path.is_file():  # it may have been deleted since
@@ -1949,7 +1976,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             if not cancelled_in_queue:
                 source = path
                 if job.keep_audio:
-                    source = keep_recording(job, path)
+                    source = (api.state.audio.locate(job.audio_file) or path) if job.audio_file else keep_recording(job, path)
                     checkpoint_segments(job, force=True)  # the row now names the recording
                 job.segments = []
                 job.control.on_segment = lambda row, duration: record_segment(job, row, duration)
@@ -1962,7 +1989,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 if job.keep_audio and not job.audio_file:
                     info = {**info, "audio": {"kept": False, "reason": "The recording could not be saved; check disk space."}}
                 if job.control.audio_damaged:
-                    info = {**info, "audio_damaged": DAMAGED_AUDIO_MESSAGE}
+                    info = {**info, "audio_damaged": audio_timeline.DAMAGED_MESSAGE}
                 job.segments, job.info = rows, info
                 if job.diarize:
                     job.info = {**info, "diarization": _run_diarization(job, source, info.get("duration"))}

@@ -124,7 +124,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
             raise
         # One worker runs the batch in submission order; each file keeps its own job status.
         for job, (_, stored_path) in zip(jobs, stored):
-            deps.start_job(job, stored_path)
+            await asyncio.to_thread(deps.start_job, job, stored_path)  # keeping the recording can copy a large file
         return batch_summary(batch_id)
 
     @api.get("/api/batches")
