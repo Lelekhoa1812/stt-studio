@@ -89,6 +89,7 @@ export default function App() {
   // The transcript each AI result was written from, this session only. A result loaded from History has no entry; its saved digest is used.
   const aiSourceRef = useRef(new Map<string, string>())
   const noticeTimer = useRef<number | undefined>(undefined)
+  useEffect(() => { if (error) setNotice('') }, [error])  // an old success message beside a new error reads as if both were true
   const flash = (message: string, ms = 4000) => { window.clearTimeout(noticeTimer.current); setNotice(message); noticeTimer.current = window.setTimeout(() => setNotice(''), ms) }
 
   // The workspace and History each hold their own transcript. The same job can be open in both, so a change made in one reaches the other.

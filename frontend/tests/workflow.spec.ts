@@ -624,6 +624,12 @@ test('exports a portable project file and imports it into a fresh session', asyn
   await expect(page.getByText('Imported “synthetic-silence” from a project file.')).toBeVisible()
   await expect(page.getByText('synthetic-silence.wav').first()).toBeVisible()
   await expect(page.getByLabel('Transcript segment at 00:00:00')).toHaveValue('hello world')
+
+  // A failed import must not leave the earlier success message beside the error.
+  await page.locator('input[aria-label="Project file to import"]').setInputFiles({ name: 'broken.sttproj', mimeType: '', buffer: Buffer.from('plain text, not a project') })
+  await expect(page.getByText('The file is not an STT Studio project.')).toBeVisible()
+  await expect(page.getByText('Imported “synthetic-silence” from a project file.')).toHaveCount(0, { timeout: 1000 })
+  await expect(page.getByLabel('Transcript segment at 00:00:00')).toHaveValue('hello world')
 })
 
 test('rejects a file that is not a project and keeps the current workspace', async ({ page }) => {
