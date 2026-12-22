@@ -30,7 +30,7 @@ class BatchDeps:
     cancel_queued: Callable[[Any], None]
     store_upload: Callable[[UploadFile], Awaitable[Path]]
     normalize_task: Callable[[str, str, str], str]
-    require_audio: Callable[[list[Path]], None]
+    require_audio: Callable[..., None]
     validate_model_settings: Callable[..., tuple[str, str]]
     normalize_language: Callable[[str | None], str | None]
     require_model_language: Callable[[str, str, str | None], None]
@@ -104,7 +104,8 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
             for _, stored_path in stored:
                 stored_path.unlink(missing_ok=True)
             raise
-        await asyncio.to_thread(deps.require_audio, [stored_path for _, stored_path in stored])
+        await asyncio.to_thread(deps.require_audio, [stored_path for _, stored_path in stored],
+                                [name for name, _ in stored] if len(stored) > 1 else None)
         batch_id = str(uuid.uuid4())
         accepted = deps.accept_controls(model, runtime, beam_size, vad_filter, initial_prompt)
         jobs = [deps.job_type(id=str(uuid.uuid4()), model=model, runtime=runtime, compute_type=compute_type,

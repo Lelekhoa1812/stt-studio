@@ -383,7 +383,7 @@ def diarize_file(source: Path, *, seconds: float | None = None,
     if python is None or token is None:
         raise DiarizationError(availability()["reason"] or "Speaker labels are not configured")
     limit = max(300.0, (seconds or 0.0) * 1.5)
-    with tempfile.TemporaryDirectory(prefix="stt-diarize-") as directory:
+    with tempfile.TemporaryDirectory(prefix=f"stt-diarize-{os.getpid()}-") as directory:
         wav_path = Path(directory) / "audio.wav"
         out_path = Path(directory) / "turns.json"
         log_path = Path(directory) / "diarizer.log"

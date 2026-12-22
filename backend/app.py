@@ -468,7 +468,7 @@ def _require_decode_space(seconds: float) -> None:
 def _pcm_directory():
     """A temporary directory for one decode. The sweep leaves it alone while this process holds it."""
     try:
-        temporary = tempfile.TemporaryDirectory(prefix="stt-pcm-")
+        temporary = tempfile.TemporaryDirectory(prefix=f"stt-pcm-{os.getpid()}-")
     except OSError as exc:
         raise RuntimeError("Could not create temporary storage for audio decoding") from exc
     path = Path(temporary.name)
@@ -1131,19 +1131,22 @@ def _public_error(exc: Exception) -> str:
     return message[:1000] or exc.__class__.__name__
 
 
-def _require_audio(paths: list[Path]) -> None:
-    """Refuse uploads with no audio track before they are queued, so the failure is immediate and clear."""
+def _require_audio(paths: list[Path], names: list[str] | None = None) -> None:
+    """Refuse uploads with no audio track before they are queued, so the failure is immediate and clear.
+    `names` are the files' own names, given when there are several, so the message says which one to remove."""
+    labels = dict(zip(paths, names or []))
     for path in paths:
+        label = f"{labels[path]}: " if path in labels else ""
         try:
             info = _ffprobe_media(path)
         except RuntimeError as exc:
             for other in paths:
                 other.unlink(missing_ok=True)
-            raise HTTPException(422, _public_error(exc)) from exc
+            raise HTTPException(422, label + _public_error(exc)) from exc
         if not info["has_audio"]:
             for other in paths:
                 other.unlink(missing_ok=True)
-            raise HTTPException(422, "The file has no audio track to transcribe.")
+            raise HTTPException(422, f"{label}The file has no audio track to transcribe.")
 
 
 def _normalize_language(language: str | None) -> str | None:
@@ -1401,7 +1404,9 @@ def _ffprobe_media(path: Path) -> dict[str, Any]:
         raise RuntimeError("Media inspection timed out; check the input file") from exc
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip().replace(str(path), "uploaded file")
-        raise RuntimeError(f"Could not inspect media: {detail or 'ffprobe could not read this file'}") from exc
+        reason = detail.splitlines()[-1].removeprefix("uploaded file: ") if detail else "no reason given"
+        raise RuntimeError("This file could not be read as audio or video. It may be damaged, incomplete or another kind of "
+                           f"file ({reason}).") from exc
     try:
         metadata = json.loads(result.stdout or b"{}")
     except json.JSONDecodeError as exc:
@@ -1615,7 +1620,7 @@ def _is_playlist(head: bytes) -> bool:
 async def _store_upload(file: UploadFile) -> Path:
     """Stream one uploaded file to a temporary path, enforcing the per-file size limit."""
     suffix = Path(file.filename or "audio").suffix[:16] or ".audio"
-    fd, filename = tempfile.mkstemp(prefix="whisper-upload-", suffix=suffix)
+    fd, filename = tempfile.mkstemp(prefix=f"whisper-upload-{os.getpid()}-", suffix=suffix)
     path = Path(filename)
     total = 0
     try:
@@ -1716,8 +1721,23 @@ def _process_has_open(path: Path) -> bool:
     return False
 
 
+def _owner_is_gone(path: Path) -> bool:
+    """Whether the process whose number is in a temporary file's name has ended, so nothing can still need the file."""
+    owner = re.match(r"(?:whisper-upload|stt-diarize|stt-pcm)-(\d+)-", path.name)
+    if owner is None or os.name != "posix":
+        return False
+    try:
+        os.kill(int(owner.group(1)), 0)  # signal 0 only asks whether the process exists
+    except (ProcessLookupError, OverflowError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:
-    """Remove uploads, diarization copies and decoded audio left by a crash, so a recording does not linger in /tmp."""
+    """Remove uploads, diarization copies and decoded audio left by a crash, so a recording does not linger in /tmp.
+    Files of a process that has ended go at once. Any other file goes once it is older than `max_age_seconds`."""
     cutoff = time.time() - max_age_seconds
     with _LIVE_UPLOADS_LOCK:
         live = set(_LIVE_UPLOADS)
@@ -1729,7 +1749,7 @@ def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:
             try:
                 if str(path.resolve()) in live:
                     continue
-                if path.stat().st_mtime > cutoff:
+                if path.stat().st_mtime > cutoff and not _owner_is_gone(path):
                     continue
                 # A directory this process still has open belongs to a running decode.
                 if path.is_dir() and _process_has_open(path):

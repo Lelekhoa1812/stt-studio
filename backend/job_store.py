@@ -232,7 +232,11 @@ class JobStore:
             # Incremental auto-vacuum lets deletions return space to the filesystem; it only applies to new files.
             self._conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
             self._conn.execute("PRAGMA journal_mode = WAL")
-            self._migrate()
+            try:
+                self._migrate()
+            except BaseException:
+                self._conn.close()  # undoes a half-made upgrade and lets go of the database
+                raise
             self._restrict_files()
         except (OSError, sqlite3.Error):
             raise StorageError(STORAGE_UNAVAILABLE) from None

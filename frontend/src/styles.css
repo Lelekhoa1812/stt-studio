@@ -41,7 +41,7 @@
 body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--bg); }
 button, input, select, textarea { font: inherit; }
 button { color: inherit; cursor: pointer; }
-button:disabled { cursor: not-allowed; opacity: .5; }
+button:disabled, .button-primary[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
 :is(button, a, input, select, textarea, summary, [role=switch]):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
 ::selection { background: var(--accent); color: var(--on-accent); }
 input, textarea { caret-color: var(--accent-strong); }
@@ -112,8 +112,8 @@ h1, h2, h3 { font-family: var(--sans); color: var(--text); margin: 0; }
 .button-secondary:hover:not(:disabled), .export-button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .button-secondary svg, .export-button svg { color: var(--accent-text); flex: 0 0 auto; }
 .button-primary { min-height: 42px; min-width: 150px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 680; font-size: 14px; cursor: pointer; transition: background .15s; white-space: nowrap; }
-.button-primary:hover:not(:disabled) { background: var(--accent-hover); }
-.button-primary:active:not(:disabled), .button-secondary:active:not(:disabled) { transform: translateY(1px); }
+.button-primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--accent-hover); }
+.button-primary:active:not(:disabled, [aria-disabled="true"]), .button-secondary:active:not(:disabled) { transform: translateY(1px); }
 .button-danger { min-height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--danger-line); border-radius: 7px; background: var(--danger-fill); color: var(--on-danger); font-weight: 600; font-size: 13px; padding: 0 12px; cursor: pointer; }
 .button-danger:hover:not(:disabled) { filter: brightness(1.12); }
 .shortcut { border-left: 1px solid currentColor; padding-left: 8px; font: 12px var(--mono); }

@@ -1,9 +1,12 @@
 """Regression tests for model lifecycle, job state and startup behaviour."""
 import io
+import logging
+import os
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
-import logging
-import sys
 import types
 
 import pytest
@@ -437,6 +440,33 @@ def test_stale_pcm_directories_are_removed_and_fresh_ones_stay(monkeypatch, tmp_
     assert not old.exists()
     assert fresh.exists()
     assert held.exists()
+
+
+def test_startup_sweep_removes_a_fresh_recording_whose_server_has_ended(monkeypatch, tmp_path):
+    monkeypatch.setattr(app_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    ended.wait()
+    orphan = tmp_path / f"whisper-upload-{ended.pid}-abc.wav"
+    orphan_dir = tmp_path / f"stt-pcm-{ended.pid}-abc"
+    running = tmp_path / f"whisper-upload-{os.getppid()}-abc.wav"
+    orphan.write_bytes(b"x")
+    running.write_bytes(b"x")
+    orphan_dir.mkdir()
+    app_module._sweep_stale_temp_files()
+    assert not orphan.exists() and not orphan_dir.exists() and running.exists()
+
+
+def test_a_failed_database_upgrade_changes_nothing_and_lets_go_of_the_file(tmp_path):
+    path = tmp_path / job_store.DATABASE_NAME
+    with sqlite3.connect(path) as conn:
+        conn.executescript("CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (4); CREATE TABLE jobs (id TEXT);")
+    conn.close()
+    with pytest.raises(job_store.StorageError) as failure:
+        job_store.JobStore(tmp_path)
+    again = sqlite3.connect(path, timeout=0)
+    again.execute("BEGIN IMMEDIATE")
+    assert again.execute("SELECT version FROM schema_version").fetchall() == [(4,)], failure
+    again.close()
 
 
 def test_startup_sweep_spares_uploads_that_live_jobs_still_need(monkeypatch, tmp_path):

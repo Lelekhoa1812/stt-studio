@@ -257,6 +257,9 @@ def test_upload_without_audio_is_refused_before_it_is_queued(monkeypatch):
     batch = client.post("/api/batches", files=[("files", ("screen.mp4", b"video", "video/mp4"))],
                         data={"model": "tiny", "compute_type": "int8"})
     assert batch.status_code == 422
+    several = client.post("/api/batches", files=[("files", ("screen.mp4", b"video", "video/mp4")), ("files", ("b.mp4", b"video", "video/mp4"))],
+                          data={"model": "tiny", "compute_type": "int8"})
+    assert several.json()["detail"] == "screen.mp4: The file has no audio track to transcribe."
     assert client.get("/api/health").json()["active_jobs"] == 0
     assert made == {}
 

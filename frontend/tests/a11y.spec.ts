@@ -226,6 +226,7 @@ test('announces each stage of a run once, and shows right-to-left speech from th
   state = { status: 'completed', segments: rows, info: { language: 'ar', duration: 4 } }
   await expect(page.locator('.segment-row textarea').first()).toHaveCSS('direction', 'rtl')
   await expect(page.locator('.segment-row textarea').last()).toHaveCSS('direction', 'ltr')
-  await expect(spoken).toBeEmpty()
+  await expect(spoken).toHaveText('The transcript is ready.')
+  await expect(page.getByRole('button', { name: 'Transcribe audio' })).toBeFocused()
   await page.locator('.transcript-panel').screenshot({ path: test.info().outputPath('rtl.png') })
 })

@@ -235,6 +235,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
   }, [visible])
 
   const completed = batch?.counts.completed ?? 0
+  const stopped = ['failed', 'cancelled'].flatMap(status => batch?.counts[status] ? [`${batch.counts[status]} ${status}`] : [])
 
   return (
     <section className="panel batch-panel" aria-labelledby="batch-heading">
@@ -281,7 +282,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
         <div className="batch-status">
           <div className="batch-summary" role="status">
             <strong>{completed} of {batch.total} complete</strong>
-            <span>{batch.counts.running ? `${batch.counts.running} running · ` : ''}{batch.counts.queued ? `${batch.counts.queued} waiting` : batch.done ? 'finished' : ''}</span>
+            <span>{batch.counts.running ? `${batch.counts.running} running · ` : ''}{batch.counts.queued ? `${batch.counts.queued} waiting` : batch.done ? stopped.join(' · ') || 'finished' : ''}</span>
           </div>
           <ol className="batch-list">
             {batch.jobs.map(job => {
@@ -303,7 +304,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
                   )}
                   {job.status === 'completed' && (
                     <button type="button" className="batch-toggle" onClick={() => setExpanded(open ? null : job.id)} aria-expanded={open}>
-                      <ChevronDown size={13} className={open ? 'chev-open' : ''}/> {(job.segments ?? []).length} segments{open ? ' · hide text' : ' · show text'}
+                      <ChevronDown size={13} className={open ? 'chev-open' : ''}/> {(job.segments ?? []).length} {job.segments?.length === 1 ? 'segment' : 'segments'}{open ? ' · hide text' : ' · show text'}
                     </button>
                   )}
                   {open && job.status === 'completed' && (
