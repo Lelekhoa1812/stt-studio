@@ -53,7 +53,7 @@ test('uploads synthetic audio, omits automatic language, edits a segment and exp
 
   await page.goto('/')
   await chooseSyntheticAudio(page)
-  await expect(page.getByLabel('LANGUAGE')).toHaveValue('auto')
+  await expect(page.getByLabel('Language')).toHaveValue('auto')
   await page.getByRole('button', { name: 'Transcribe audio' }).click()
   await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
   expect(submittedBodies).toHaveLength(1)
@@ -145,10 +145,10 @@ test('saves, restores after reload, and deletes a local project', async ({ page 
 
   await page.goto('/')
   await chooseSyntheticAudio(page)
-  await page.getByLabel('LANGUAGE').selectOption('vi')
-  await page.getByRole('combobox', { name: /^MODEL/ }).selectOption('medium')
+  await page.getByLabel('Language').selectOption('vi')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('medium')
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
-  await page.getByLabel('COMPUTE TYPE').selectOption('float16')
+  await page.getByLabel('Compute type').selectOption('float16')
   await page.getByRole('button', { name: 'Transcribe audio' }).click()
   const segment = page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })
   await expect(segment).toHaveValue('hello world')
@@ -169,10 +169,10 @@ test('saves, restores after reload, and deletes a local project', async ({ page 
   await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' }))
     .toHaveValue('persisted synthetic transcript')
   await expect(page.getByText('synthetic-silence.wav').first()).toBeVisible()
-  await expect(page.getByLabel('LANGUAGE')).toHaveValue('vi')
-  await expect(page.getByRole('combobox', { name: /^MODEL/ })).toHaveValue('medium')
+  await expect(page.getByLabel('Language')).toHaveValue('vi')
+  await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('medium')
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
-  await expect(page.getByLabel('COMPUTE TYPE')).toHaveValue('float16')
+  await expect(page.getByLabel('Compute type')).toHaveValue('float16')
 
   await page.getByRole('button', { name: 'Open project' }).click()
   const reopenedLibrary = page.getByRole('dialog', { name: 'Local projects' })
@@ -302,12 +302,12 @@ test('tracks loaded state for the selected model and compute pair', async ({ pag
   await page.goto('/')
   await expect(page.getByText('Model loaded and ready')).toBeVisible()
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
-  await page.getByLabel('COMPUTE TYPE').selectOption('float16')
+  await page.getByLabel('Compute type').selectOption('float16')
   await expect(page.getByText('Not loaded for float16')).toBeVisible()
   await page.getByRole('button', { name: /Load and warm model/ }).click()
   await expect(page.getByText('Model loaded and ready')).toBeVisible()
 
-  await page.getByRole('combobox', { name: /^MODEL/ }).selectOption('medium')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('medium')
   await expect(page.getByText('Not loaded for float16')).toBeVisible()
 })
 
@@ -326,8 +326,8 @@ test('shows the curated model family catalog and warms a custom CTranslate2 mode
   await page.goto('/')
   await expect(page.getByRole('link', { name: 'Open SYSTRAN profile on Hugging Face' })).toHaveAttribute('href', 'https://huggingface.co/Systran')
   await expect(page.getByText('Upstream: OpenAI')).toBeVisible()
-  await expect(page.getByRole('combobox', { name: /^MODEL/ })).toContainText('Distil-Whisper Large v3')
-  await page.getByRole('combobox', { name: /^MODEL/ }).selectOption('Systran/faster-distil-whisper-large-v3')
+  await expect(page.getByRole('combobox', { name: /^Model/ })).toContainText('Distil-Whisper Large v3')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('Systran/faster-distil-whisper-large-v3')
   await expect(page.getByText('distil-whisper', { exact: true })).toBeVisible()
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
   await page.getByPlaceholder('owner/model (CTranslate2 Whisper)').fill('team/custom-whisper')
@@ -348,13 +348,13 @@ test('keeps a custom model selected and listed after the 15 second model refresh
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
   await page.getByPlaceholder('owner/model (CTranslate2 Whisper)').fill('team/custom-whisper')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(page.getByRole('combobox', { name: /^MODEL/ })).toHaveValue('team/custom-whisper')
+  await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('team/custom-whisper')
 
   const before = modelRequests
   await page.clock.runFor(16_000)
   await expect.poll(() => modelRequests).toBeGreaterThan(before)
-  await expect(page.getByRole('combobox', { name: /^MODEL/ })).toHaveValue('team/custom-whisper')
-  await expect(page.getByRole('combobox', { name: /^MODEL/ }).locator('option', { hasText: 'team/custom-whisper' })).toHaveCount(1)
+  await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('team/custom-whisper')
+  await expect(page.getByRole('combobox', { name: /^Model/ }).locator('option', { hasText: 'team/custom-whisper' })).toHaveCount(1)
 })
 
 test('ignores transcription shortcut while save and rerun dialogs are open', async ({ page }) => {
@@ -406,14 +406,14 @@ test('hides Whisper-only controls for an MLX runtime model and loads it with the
     await route.fulfill({ json: { model: loadBody, loaded: true, warmup: 'complete' } })
   })
   await page.goto('/')
-  await page.getByRole('combobox', { name: /^MODEL/ }).selectOption('mlx-community/parakeet-tdt-0.6b-v3')
-  await expect(page.getByLabel('LANGUAGE')).toBeDisabled()
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('mlx-community/parakeet-tdt-0.6b-v3')
+  await expect(page.getByLabel('Language')).toBeDisabled()
   await expect(page.getByText('This model detects the language on its own.')).toBeVisible()
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
-  await expect(page.getByLabel('COMPUTE TYPE')).toHaveCount(0)
-  await expect(page.getByText('BEAM SIZE')).toHaveCount(0)
+  await expect(page.getByLabel('Compute type')).toHaveCount(0)
+  await expect(page.getByText('Beam size')).toHaveCount(0)
   await expect(page.getByText('Voice activity detection')).toHaveCount(0)
-  await expect(page.getByText('VOCABULARY HINT')).toHaveCount(0)
+  await expect(page.getByText('Vocabulary hint')).toHaveCount(0)
   await page.getByRole('button', { name: /Load and warm model/ }).click()
   await expect(page.getByText('Model is ready on this Mac.')).toBeVisible()
   expect(loadBody.compute_type).toBe('native')
@@ -428,7 +428,7 @@ test('keeps single-file Transcribe disabled with a reason while a batch runs', a
     : { id: 'batch-busy-1', total: 1, done: false, counts: { queued: 0, running: 1, completed: 0, failed: 0, cancelled: 0 },
       jobs: [{ id: 'j-busy-1', filename: 'batch-one.wav', status: 'running', batch_id: 'batch-busy-1', progress: 20, error: null, segments: [], info: null }] }
   await page.route('**/api/batches', route => route.fulfill({ status: 202, json: batchState() }))
-  await page.route('**/api/batches/batch-busy-1', route => route.fulfill({ json: batchState() }))
+  await page.route(/\/api\/batches\/batch-busy-1(\?|$)/, route => route.fulfill({ json: batchState() }))
   await page.goto('/')
   await chooseSyntheticAudio(page)
   await expect(page.getByRole('button', { name: 'Transcribe audio' })).toBeEnabled()
@@ -450,7 +450,7 @@ test('shows a readable batch network error during polling and clears it once the
   const running = { id: 'batch-net-1', total: 1, done: false, counts: { queued: 0, running: 1, completed: 0, failed: 0, cancelled: 0 },
     jobs: [{ id: 'j-net-1', filename: 'net-one.wav', status: 'running', batch_id: 'batch-net-1', progress: 30, error: null, segments: [], info: null }] }
   await page.route('**/api/batches', route => route.fulfill({ status: 202, json: running }))
-  await page.route('**/api/batches/batch-net-1', route => offline ? route.abort() : route.fulfill({ json: running }))
+  await page.route(/\/api\/batches\/batch-net-1(\?|$)/, route => offline ? route.abort() : route.fulfill({ json: running }))
   await page.goto('/')
   await page.getByLabel('Batch audio files').setInputFiles({ name: 'net-one.wav', mimeType: 'audio/wav', buffer: syntheticWav() })
   await page.getByRole('button', { name: 'Start batch (1)' }).click()
@@ -480,11 +480,11 @@ test('shows the model size and a first-download notice only for models that are 
   await expect(page.locator('.model-provenance').getByText('Size 500 MB', { exact: true })).toBeVisible()
   await expect(page.getByText('First use downloads this model (500 MB) from Hugging Face.')).toBeVisible()
 
-  await page.getByRole('combobox', { name: /^MODEL/ }).selectOption('medium')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('medium')
   await expect(page.locator('.model-provenance').getByText('Size unknown', { exact: true })).toBeVisible()
   await expect(page.getByText('First use downloads this model (size unknown) from Hugging Face.')).toBeVisible()
 
-  await page.getByRole('combobox', { name: /^MODEL/ }).selectOption('base')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('base')
   await expect(page.locator('.model-provenance').getByText('Size 150 MB', { exact: true })).toBeVisible()
   await expect(page.getByText('First use downloads')).toHaveCount(0)
 })
@@ -510,7 +510,7 @@ test('MLX single-file and batch requests omit the Whisper-only fields', async ({
       jobs: [{ id: 'j-mlx-1', filename: 'synthetic-silence.wav', status: 'completed', batch_id: 'batch-mlx-1', progress: null, error: null, segments: transcript, info: null }] } })
   })
   await page.goto('/')
-  await page.getByRole('combobox', { name: /^MODEL/ }).selectOption('mlx-community/parakeet-tdt-0.6b-v3')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('mlx-community/parakeet-tdt-0.6b-v3')
   await chooseSyntheticAudio(page)
   await page.getByRole('button', { name: 'Transcribe audio' }).click()
   await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
@@ -535,11 +535,11 @@ test('filters the model list by family and keeps the selected model available', 
   await page.goto('/')
   await page.getByLabel('Search list').fill('distil')
   // The selected model (small) stays listed so the select never loses its current value.
-  await expect(page.getByRole('combobox', { name: /^MODEL/ }).locator('option', { hasText: 'Distil-Whisper Large v3' })).toHaveCount(1)
-  await expect(page.getByRole('combobox', { name: /^MODEL/ }).locator('option')).toHaveCount(2)
+  await expect(page.getByRole('combobox', { name: /^Model/ }).locator('option', { hasText: 'Distil-Whisper Large v3' })).toHaveCount(1)
+  await expect(page.getByRole('combobox', { name: /^Model/ }).locator('option')).toHaveCount(2)
   await page.getByLabel('Search list').fill('zzz-nothing')
-  await expect(page.getByRole('combobox', { name: /^MODEL/ }).locator('option')).toHaveCount(1)
-  await expect(page.getByRole('combobox', { name: /^MODEL/ })).toHaveValue('small')
+  await expect(page.getByRole('combobox', { name: /^Model/ }).locator('option')).toHaveCount(1)
+  await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('small')
 })
 
 test('cancels a running job, shows measured progress and keeps the partial transcript', async ({ page }) => {
@@ -611,7 +611,10 @@ test('runs a two-file batch, shows per-file status, reveals text and downloads r
       jobs: [job('j1', 'one.wav', 'completed', { segments: transcript, info: { language: 'en' } }), job('j2', 'two.wav', 'completed', { segments: [transcript[1]] })] }
   }
   await page.route('**/api/batches', route => route.fulfill({ status: 202, json: { id: 'batch-1', total: 2, done: false, counts: { queued: 2, running: 0, completed: 0, failed: 0, cancelled: 0 }, jobs: [job('j1', 'one.wav', 'queued'), job('j2', 'two.wav', 'queued')] } }))
-  await page.route('**/api/batches/batch-1', route => route.fulfill({ json: state() }))
+  // The panel polls without transcripts, then reads the full batch when another file has finished: only polls move this mock on.
+  let current = state()
+  polls = 0
+  await page.route(/\/api\/batches\/batch-1(\?|$)/, route => { if (route.request().url().includes('segments=false')) current = state(); return route.fulfill({ json: current }) })
   await page.goto('/')
   await page.getByLabel('Batch audio files').setInputFiles([
     { name: 'one.wav', mimeType: 'audio/wav', buffer: syntheticWav() },

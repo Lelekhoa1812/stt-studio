@@ -20,6 +20,8 @@ type Props = {
   stale?: boolean
   pending: boolean
   error: string
+  // Modes this transcript already has a saved result for: opening one shows it and sends nothing.
+  saved?: string[]
   onSelect: (mode: AiMode) => void
   onRun: () => void
   onCopy: (text: string) => void
@@ -35,20 +37,21 @@ const shortName = (name: string) => name.length > 40 ? `${name.slice(0, 40)}…`
 // A reply from the server is data: keep only items that are objects, and show a bad shape as plain text.
 const safeItems = (items: unknown): AiItem[] | undefined => Array.isArray(items) ? items.filter((item): item is AiItem => Boolean(item) && typeof item === 'object' && !Array.isArray(item)) : undefined
 
-function AiModesPanel({ support, ready, mode, result, stale, pending, error, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
+function AiModesPanel({ support, ready, mode, result, stale, pending, error, saved, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
   const cancel = () => { onCancel?.(); onSelect('off') }
   const enabled = ready && support.available
+  const usable = (value: AiMode) => enabled || (ready && (value === 'off' || Boolean(saved?.includes(value))))
   const hint = !support.checked ? 'Checking AI mode support…' : !support.available ? support.reason : !ready ? 'AI modes are available once the transcript is complete.' : null
   return <div className="ai-modes">
     <div className="ai-modes-bar">
       <div className="ai-switcher" role="radiogroup" aria-label="AI mode">
-        {OPTIONS.map(([value, label]) => <button key={value} type="button" role="radio" aria-checked={mode === value} disabled={!enabled} className={cx('ai-option', mode === value && 'is-selected')} onClick={() => onSelect(value)}>{label}</button>)}
+        {OPTIONS.map(([value, label]) => <button key={value} type="button" role="radio" aria-checked={mode === value} disabled={!usable(value)} className={cx('ai-option', mode === value && 'is-selected')} title={saved?.includes(value) ? 'Saved result' : undefined} onClick={() => onSelect(value)}>{label}{saved?.includes(value) && <span className="ai-saved-dot"/>}</button>)}
       </div>
-      <p className="ai-notice">Selecting a mode sends the transcript text, never the audio, to NVIDIA NIM.</p>
+      <p className="ai-notice">Selecting a mode sends the transcript text, never the audio, to NVIDIA NIM. A dot marks a saved result, which opens without sending anything.</p>
     </div>
     {hint && <p className="ai-hint">{hint}</p>}
     {mode !== 'off' && (pending
-      ? <div className="ai-status"><span role="status" className="ai-status-text"><LoaderCircle size={15} className="spin"/> Generating {TITLES[mode].toLowerCase()}. This can take up to two minutes.</span><button type="button" className="button-secondary" onClick={cancel}><X size={13}/> Cancel</button></div>
+      ? <div className="ai-status"><span role="status" className="ai-status-text"><LoaderCircle size={15} className="spin"/> Generating {TITLES[mode].toLowerCase()}. This can take a few minutes.</span><button type="button" className="button-secondary" onClick={cancel}><X size={13}/> Cancel</button></div>
       : error
         ? <div className="ai-error" role="alert"><div><strong>{TITLES[mode]} could not be generated.</strong><span>{error}</span></div><button type="button" className="button-secondary" onClick={onRun} disabled={!enabled}><RefreshCw size={14}/> Retry</button></div>
         : result

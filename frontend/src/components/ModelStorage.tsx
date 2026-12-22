@@ -96,6 +96,7 @@ export function ModelStorage({ models, online, busy, onChanged }: { models: Cata
     } finally { setUnloading(false) }
   }
 
+  const [showAll, setShowAll] = useState(false)
   const cachedTotal = entries.reduce((sum, entry) => sum + (entry.cached && entry.sizeBytes ? entry.sizeBytes : 0), 0)
   const targetName = target ? nameOf(target.id) : ''
 
@@ -109,7 +110,7 @@ export function ModelStorage({ models, online, busy, onChanged }: { models: Cata
         ? <div className="project-loading"><LoaderCircle size={16} className="spin"/> Reading model storage…</div>
         : <>
           <ul className="model-storage-list" aria-label="Model storage list">
-            {entries.map(entry => {
+            {(showAll ? entries : entries.filter(entry => entry.cached)).map(entry => {
               const name = nameOf(entry.id)
               return <li key={entry.id} className="model-storage-item">
                 <span className="model-storage-name" title={entry.id}>{name}</span>
@@ -121,9 +122,10 @@ export function ModelStorage({ models, online, busy, onChanged }: { models: Cata
               </li>
             })}
           </ul>
+          {entries.length > 0 && !showAll && !entries.some(entry => entry.cached) && <p className="field-hint">No models downloaded yet. The first transcription downloads the one you choose.</p>}
           {!entries.length && !loadError && <p className="field-hint">No models in the catalog.</p>}
           {entries.length > 0 && <div className="model-storage-foot"><span>{entries.filter(entry => entry.cached).length} of {entries.length} cached</span><span>{fmtModelSize(cachedTotal)} used</span></div>}
-          <div className="model-storage-actions"><button type="button" className="button-secondary" onClick={() => { setUnloadError(''); setUnloadOpen(true) }} disabled={busy}><PackageMinus size={14}/> Unload models</button></div>
+          <div className="model-storage-actions">{entries.some(entry => !entry.cached) && <button type="button" className="text-button" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>{showAll ? 'Show downloaded only' : `Show all ${entries.length} models`}</button>}<button type="button" className="button-secondary" onClick={() => { setUnloadError(''); setUnloadOpen(true) }} disabled={busy}><PackageMinus size={14}/> Unload models</button></div>
         </>}
     <Modal open={Boolean(target)} title="Delete downloaded model?" onClose={closeDelete}>
       <p className="dialog-copy">The downloaded files for “{targetName}” will be removed from this Mac. Other models are not affected. You can download it again later from Hugging Face.</p>

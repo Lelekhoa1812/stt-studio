@@ -4,10 +4,11 @@ import { SpeakerLabelOption, SpeakerSupport } from '@/components/SpeakerLabelOpt
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
 import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/mediaAccept'
-import { fetchQuick } from '../requestTimeout'
+import { api as batchRequest, saveBlob } from '@/lib/api'
+import { timecode } from '@/lib/transcript'
 
 // Whisper-only fields are optional: they are sent only when the selected runtime supports them.
-export type BatchSettings = { model: string; runtime: string; compute: string; language: string; beam?: number; vad?: boolean; prompt?: string }
+export type BatchSettings = { model: string; runtime: string; compute: string; language: string; translate?: boolean; keepAudio?: boolean; beam?: number; vad?: boolean; prompt?: string }
 
 type BatchJob = { id: string; filename?: string; status: string; progress?: number | null; error?: string | null; segments?: Array<{ start: number; end: number; text: string; speaker?: string }>; info?: Record<string, unknown> | null }
 type BatchState = { id: string; total: number; done: boolean; counts: Record<string, number>; jobs: BatchJob[] }
@@ -16,22 +17,7 @@ type BatchSummary = { id: string; total?: number; done: boolean; counts?: Record
 
 const DEFAULT_MAX_FILES = 25
 const HISTORY_PAGE = 20
-
-function timecode(sec: number) { const s = Math.max(0, Math.floor(sec || 0)); return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` }
-
-async function batchRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetchQuick(path, init)
-  if (!response.ok) {
-    let detail = ''
-    try { const data = await response.json(); detail = data.detail || data.error || data.message || '' } catch { detail = await response.text() }
-    throw Object.assign(new Error(detail || `Request failed (${response.status})`), { status: response.status })
-  }
-  try {
-    return await response.json() as T
-  } catch {
-    throw new Error('The local service sent a reply that could not be read.')
-  }
-}
+const EXPORTS = [['docx', 'Word'], ['md', 'Markdown'], ['txt', 'Text']]
 
 function parseHistory(data: unknown): { batches: BatchSummary[]; total: number } {
   const list = Array.isArray(data) ? data : (data as { batches?: unknown })?.batches
@@ -50,6 +36,8 @@ function batchStatus(item: BatchSummary): { key: string; label: string } {
 function fmtBatchDate(seconds?: number) {
   return typeof seconds === 'number' ? new Date(seconds * 1000).toLocaleString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''
 }
+
+const finished = (batch: BatchState | null) => batch ? batch.jobs.filter(job => !/^(queued|running)$/.test(job.status)).length : 0
 
 const STATUS_LABEL: Record<string, string> = { queued: 'Waiting', running: 'Transcribing', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled' }
 
@@ -86,12 +74,18 @@ export function BatchPanel({ settings, online, disabled, speakerSupport, labelSp
 
   useEffect(() => { onRunningChange?.(running) }, [running])
 
+  const shown = useRef(batch)
+  shown.current = batch
   useEffect(() => {
     if (!batch || batch.done) return
     let cancelled = false
     const poll = async () => {
       try {
-        const next = await batchRequest<BatchState>(`/api/batches/${encodeURIComponent(batch.id)}`)
+        // Transcripts can be megabytes, so they are read again only when another file has finished.
+        const path = `/api/batches/${encodeURIComponent(batch.id)}`
+        const light = await batchRequest<BatchState>(`${path}?segments=false`)
+        const next = light.done || finished(light) !== finished(shown.current) ? await batchRequest<BatchState>(path)
+          : { ...light, jobs: light.jobs.map((job, index) => ({ ...job, segments: shown.current?.jobs[index]?.segments })) }
         if (!cancelled) { setBatch(next); setError('') }
       } catch (e) {
         if (!cancelled) setError(readableError(e, 'Could not read the batch status.'))
@@ -183,6 +177,8 @@ export function BatchPanel({ settings, online, disabled, speakerSupport, labelSp
     if (settings.vad !== undefined) body.append('vad_filter', String(settings.vad))
     if (settings.prompt !== undefined) body.append('initial_prompt', settings.prompt)
     body.append('diarize', String(speakerSupport.available && labelSpeakers))
+    if (settings.translate) body.append('task', 'translate')
+    if (settings.keepAudio) body.append('keep_audio', 'true')
     try {
       const created = await batchRequest<BatchState>('/api/batches', { method: 'POST', body })
       setBatch(created)
@@ -234,10 +230,7 @@ export function BatchPanel({ settings, online, disabled, speakerSupport, labelSp
       format: 'stt-studio-batch-results', version: 1, batch_id: batch.id, exported_at: new Date().toISOString(),
       files: batch.jobs.map(job => ({ filename: job.filename ?? null, status: job.status, error: job.error ?? null, info: job.info ?? null, segments: job.segments ?? [] })),
     }
-    const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }))
-    const link = document.createElement('a'); link.href = url; link.download = `batch-results-${batch.id.slice(0, 8)}.json`
-    document.body.appendChild(link); link.click(); link.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    saveBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `batch-results-${batch.id.slice(0, 8)}.json`)
   }
 
   const completed = batch?.counts.completed ?? 0
@@ -245,7 +238,7 @@ export function BatchPanel({ settings, online, disabled, speakerSupport, labelSp
   return (
     <section className="panel batch-panel" aria-labelledby="batch-heading">
       <div className="panel-heading">
-        <div className="step-icon"><AudioLines size={13}/></div>
+        <div className="step-icon"><AudioLines size={14}/></div>
         <div>
           <h2 id="batch-heading">Batch queue</h2>
           <p>Transcribe several files one after another with the settings above. Each file keeps its own result.</p>
@@ -324,17 +317,18 @@ export function BatchPanel({ settings, online, disabled, speakerSupport, labelSp
           <div className="batch-actions">
             {!batch.done && <button type="button" className="button-secondary" onClick={cancelBatch}><X size={13}/> Cancel remaining</button>}
             {(completed > 0) && <button type="button" className="button-secondary" onClick={downloadResults}><Download size={13}/> Download results (JSON)</button>}
+            {completed > 0 && EXPORTS.map(([format, label]) => <a key={format} className="button-secondary" href={`/api/batches/${encodeURIComponent(batch.id)}/export?format=${format}`} download><Download size={13}/> {label}</a>)}
             {batch.done && failedIndexes.length > 0 && (allFailedHeld
               ? <button type="button" className="button-primary" onClick={retryFailed} disabled={submitting || disabled}><AudioLines size={14}/> Retry failed ({failedIndexes.length})</button>
               : <>
                   <p className="field-hint">Select the failed files again to retry.</p>
                   <button type="button" className="button-secondary" onClick={() => retryInputRef.current?.click()} disabled={submitting || disabled}><Upload size={13}/> Choose failed files</button>
-                  <input ref={retryInputRef} type="file" multiple accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.wma,.mp4,.webm" hidden aria-label="Failed batch files"
+                  <input ref={retryInputRef} type="file" multiple accept={fileAcceptAttribute(mediaCaps)} hidden aria-label="Failed batch files"
                     onChange={(e: ChangeEvent<HTMLInputElement>) => { attachFailed(e.target.files); e.target.value = '' }}/>
                 </>)}
             {batch.done && <button type="button" className="button-primary batch-new" onClick={() => { setBatch(null); setBatchFiles([]); setError('') }}>New batch</button>}
           </div>
-          {running && <p className="field-hint">Keep this window open. Files finish one at a time.</p>}
+          {running && <p className="field-hint">Files finish one at a time. If you reload, open the batch again from Batch history below.</p>}
         </div>
       )}
 
@@ -375,7 +369,7 @@ export function BatchPanel({ settings, online, disabled, speakerSupport, labelSp
       </div>
 
       <Modal open={Boolean(deleteTarget)} title="Delete batch?" onClose={closeDelete}>
-        <p className="dialog-copy">This batch and its transcripts will be removed from this Mac. Audio was never stored, so this cannot be undone.</p>
+        <p className="dialog-copy">This batch and its transcripts will be removed from this Mac. Any kept audio goes with them. This cannot be undone.</p>
         {deleteError && <div className="dialog-error" role="alert">{deleteError}</div>}
         <div className="dialog-actions"><button className="button-secondary" onClick={closeDelete} disabled={deleting}>Cancel</button><button className="button-danger" onClick={() => void confirmDelete()} disabled={deleting}><Trash2 size={14}/>{deleting ? 'Deleting…' : 'Delete batch'}</button></div>
       </Modal>

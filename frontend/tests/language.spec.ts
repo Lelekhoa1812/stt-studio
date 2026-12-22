@@ -21,7 +21,7 @@ function projectFile(language: string): Buffer {
 }
 
 function languageSelect(page: Page) {
-  return page.locator('.config-panel label.field').filter({ has: page.locator('.field-label', { hasText: /^LANGUAGE$/ }) }).locator('select')
+  return page.locator('.config-panel label.field').filter({ has: page.locator('.field-label', { hasText: /^Language$/ }) }).locator('select')
 }
 
 async function savedDefault(page: Page) {

@@ -1,26 +1,18 @@
-import { useEffect, useState } from 'react'
-import { AudioLines, Check, HardDrive, History, LoaderCircle, Trash2, X } from 'lucide-react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { AudioLines, Check, History, LoaderCircle, Search, Trash2, X } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
-import { fetchQuick } from '../requestTimeout'
+import { api as request } from '@/lib/api'
+import { languageName } from '@/lib/languages'
+import { timecode } from '@/lib/transcript'
 
-type HistoryItem = { id: string; status: string; created_at: number; model: string; language: string | null; filename: string | null; batch_id: string | null; info: Record<string, unknown> | null }
-type StorageSummary = { jobs: number; batches: number; bytes: number }
+type HistoryItem = { id: string; status: string; created_at: number; model: string; language: string | null; filename: string | null; batch_id: string | null; info: Record<string, unknown> | null; task?: string; edited_at?: number | null; has_audio?: boolean; match?: { start: number; text: string } | null }
+type StorageSummary = { jobs: number; batches: number; bytes: number; audio_files?: number; audio_bytes?: number }
 type HistoryPage = { jobs: HistoryItem[]; total: number }
 
 const PAGE_SIZE = 50
 const STATUS_LABEL: Record<string, string> = { queued: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled' }
 const OFFLINE_MESSAGE = 'The local engine is offline, so saved transcripts cannot be read. Start the local service, then reconnect from the sidebar.'
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetchQuick(path, init)
-  if (!response.ok) {
-    const data = await response.json().catch(() => null)
-    const detail = typeof data?.detail === 'string' ? data.detail : ''
-    throw Object.assign(new Error(detail || `Request failed (${response.status})`), { status: response.status })
-  }
-  return response.json() as Promise<T>
-}
 
 function statusOf(error: unknown) {
   return (error as { status?: number }).status
@@ -29,7 +21,7 @@ function statusOf(error: unknown) {
 function fmtBytes(n: number) { if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`; return `${(n / 1024 ** 2).toFixed(1)} MB` }
 function fmtDate(seconds: number) { return new Date(seconds * 1000).toLocaleString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) }
 
-export function HistoryPanel({ online, activeId, languageName, onOpen, onDeleted }: { online: boolean; activeId?: string; languageName: (code: string) => string; onOpen: (job: Record<string, unknown>) => void; onDeleted: (id: string) => void }) {
+export function HistoryPanel({ online, activeId, beforeRead, messages, onOpen, onDeleted }: { online: boolean; activeId?: string; beforeRead: () => Promise<void>; messages: ReactNode; onOpen: (job: Record<string, unknown>) => void; onDeleted: (id: string) => void }) {
   const [items, setItems] = useState<HistoryItem[]>([])
   const [total, setTotal] = useState(0)
   const [loaded, setLoaded] = useState(false)
@@ -43,40 +35,47 @@ export function HistoryPanel({ online, activeId, languageName, onOpen, onDeleted
   const [target, setTarget] = useState<HistoryItem | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+  const [term, setTerm] = useState(''), [searched, setSearched] = useState('')
+  // Only the newest request may change the list, so a slow answer to an earlier search never replaces a later one.
+  const newest = useRef(0)
 
   const flash = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 4000) }
 
   const loadStorage = async () => {
     try {
       const data = await request<StorageSummary>('/api/storage')
-      setStorage({ jobs: data.jobs, batches: data.batches, bytes: data.bytes }); setStorageError(false)
+      setStorage(data); setStorageError(false)
     } catch { setStorage(null); setStorageError(true) }
   }
 
-  const loadFirstPage = async () => {
+  const loadPage = async (query: string, offset: number) => {
+    const turn = ++newest.current
     setLoading(true); setLoadError('')
     try {
-      const data = await request<HistoryPage>(`/api/jobs?limit=${PAGE_SIZE}&offset=0`)
-      setItems(data.jobs); setTotal(data.total); setLoaded(true)
-    } catch (e) { setLoadError(readableError(e)); setItems([]); setTotal(0) }
-    finally { setLoading(false) }
-    void loadStorage()
+      await beforeRead()  // an edit still being saved must show in the results
+      const data = await request<HistoryPage>(`/api/jobs?limit=${PAGE_SIZE}&offset=${offset}${query ? `&q=${encodeURIComponent(query)}` : ''}`)
+      if (turn !== newest.current) return
+      setItems(current => offset ? [...current, ...data.jobs.filter(job => !current.some(item => item.id === job.id))] : data.jobs)
+      setTotal(data.total); setLoaded(true); setSearched(query)
+    } catch (e) {
+      if (turn !== newest.current) return
+      setLoadError(readableError(e)); if (!offset) { setItems([]); setTotal(0) }
+    } finally { if (turn === newest.current) setLoading(false) }
   }
-
-  const loadMore = async () => {
-    setLoading(true); setLoadError('')
-    try {
-      const data = await request<HistoryPage>(`/api/jobs?limit=${PAGE_SIZE}&offset=${items.length}`)
-      setItems(current => [...current, ...data.jobs.filter(job => !current.some(item => item.id === job.id))]); setTotal(data.total)
-    } catch (e) { setLoadError(readableError(e)) }
-    finally { setLoading(false) }
-  }
+  const loadFirstPage = async () => { await loadPage(term.trim(), 0); void loadStorage() }
+  const loadMore = () => loadPage(searched, items.length)
 
   useEffect(() => { if (online) void loadFirstPage() }, [online])
+  // Searches shortly after the last keystroke.
+  useEffect(() => {
+    if (!online || !loaded || term.trim() === searched) return
+    const timer = window.setTimeout(() => void loadPage(term.trim(), 0), 300)
+    return () => window.clearTimeout(timer)
+  }, [term, online, loaded, searched])
 
   const openItem = async (item: HistoryItem) => {
     setOpeningId(item.id); setOpenError(''); setNotice('')
-    try { onOpen(await request<Record<string, unknown>>(`/api/jobs/${encodeURIComponent(item.id)}`)) }
+    try { await beforeRead(); onOpen(await request<Record<string, unknown>>(`/api/jobs/${encodeURIComponent(item.id)}`)) }
     catch (e) {
       if (statusOf(e) === 404) { setOpenError('This transcript is no longer saved. The list has been refreshed.'); void loadFirstPage() }
       else setOpenError(readableError(e))
@@ -102,15 +101,17 @@ export function HistoryPanel({ online, activeId, languageName, onOpen, onDeleted
 
   return <section className="panel history-panel" aria-labelledby="history-heading">
     <div className="panel-heading"><div className="step-icon"><History size={13}/></div><div><h2 id="history-heading">Saved transcripts</h2><p>Kept on this Mac until you delete them.</p></div></div>
-    <p className="history-note"><HardDrive size={13}/> Audio is never stored, so saved transcripts cannot be played back.</p>
-    {storage && <p className="history-storage" aria-label="Storage summary"><span>{storage.jobs} {storage.jobs === 1 ? 'transcript' : 'transcripts'}</span><i/><span>{storage.batches} {storage.batches === 1 ? 'batch' : 'batches'}</span><i/><span>{fmtBytes(storage.bytes)} used</span></p>}
+    {messages}
+    {storage && <p className="history-storage" aria-label="Storage summary"><span>{storage.jobs} {storage.jobs === 1 ? 'transcript' : 'transcripts'}</span><i/><span>{storage.batches} {storage.batches === 1 ? 'batch' : 'batches'}</span><i/><span>{fmtBytes(storage.bytes)} used</span>{Boolean(storage.audio_files) && <><i/><span>{storage.audio_files} kept audio, {fmtBytes(storage.audio_bytes ?? 0)}</span></>}</p>}
+    {online && (loaded || term) && <div className="search-box history-search"><Search size={15}/><input type="text" aria-label="Search saved transcripts" placeholder="Search names and transcript text…" value={term} maxLength={200} onChange={e => setTerm(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && term) { e.preventDefault(); setTerm('') } }}/>{term && <button type="button" onClick={() => setTerm('')} aria-label="Clear the search"><X size={14}/></button>}</div>}
     {storageError && <p className="field-hint">Storage summary unavailable.</p>}
     {notice && <div className="alert success-alert" role="status"><Check size={16}/>{notice}</div>}
     {openError && <div className="alert error-alert" role="alert"><X size={16}/><div><strong>Could not open this transcript</strong><span>{openError}</span></div></div>}
     {!online ? <div className="history-state"><div className="empty-orb warning-orb"><X size={21}/></div><h3>Local engine offline</h3><p>{OFFLINE_MESSAGE}</p></div> : <>
       {loadError && <div className="alert error-alert" role="alert"><X size={16}/><div><strong>Could not load saved transcripts</strong><span>{loadError}</span></div><button className="button-secondary" onClick={() => void (items.length ? loadMore() : loadFirstPage())} disabled={loading}>Try again</button></div>}
       {!loaded && loading && !loadError && <div className="project-loading"><LoaderCircle size={16} className="spin"/> Reading saved transcripts…</div>}
-      {loaded && !items.length && !loadError && <div className="history-state"><div className="empty-orb"><AudioLines size={22}/></div><h3>No saved transcripts yet.</h3><p>Transcribe a file and it will be kept here until you delete it.</p></div>}
+      {loaded && !items.length && !loadError && searched && <div className="history-state" role="status"><h3>No matches for “{searched}”</h3><p>Search looks in file names, speaker names and transcript text. Try a shorter word.</p></div>}
+      {loaded && !items.length && !loadError && !searched && <div className="history-state"><div className="empty-orb"><AudioLines size={22}/></div><h3>No saved transcripts yet.</h3><p>Transcribe a file and it will be kept here until you delete it.</p></div>}
       {items.length > 0 && <>
         <ol className="history-list" aria-label="Saved transcripts list">
           {items.map(item => {
@@ -118,7 +119,8 @@ export function HistoryPanel({ online, activeId, languageName, onOpen, onDeleted
             return <li key={item.id} className={`history-item${item.id === activeId ? ' is-active' : ''}`}>
               <button className="history-open" onClick={() => void openItem(item)} disabled={Boolean(openingId)} aria-current={item.id === activeId || undefined}>
                 <span className="history-name" title={name(item)}>{name(item)}</span>
-                <span className="history-meta"><span className={`batch-pill pill-${item.status}`}>{STATUS_LABEL[item.status] ?? item.status}</span><span>{fmtDate(item.created_at)}</span><span>{item.model}</span><span>{code ? languageName(code) : 'Language not recorded'}</span>{item.batch_id && <span className="history-batch">In batch</span>}{openingId === item.id && <LoaderCircle size={11} className="spin"/>}</span>
+                <span className="history-meta"><span className={`batch-pill pill-${item.status}`}>{STATUS_LABEL[item.status] ?? item.status}</span><span>{fmtDate(item.created_at)}</span><span>{item.model}</span><span>{code ? languageName(code) : 'Language not recorded'}</span>{item.batch_id && <span className="history-batch">In batch</span>}{item.task === 'translate' && <span className="history-batch">Translated</span>}{Boolean(item.edited_at) && <span className="history-batch">Edited</span>}{item.has_audio && <span className="history-batch">Audio kept</span>}{openingId === item.id && <LoaderCircle size={11} className="spin"/>}</span>
+                {item.match && <span className="history-match"><span>{timecode(item.match.start)}</span> {item.match.text}</span>}
               </button>
               <button className="icon-button" onClick={() => { setDeleteError(''); setTarget(item) }} disabled={/^(queued|running)$/.test(item.status)} aria-label={`Delete ${name(item)}`} title={/^(queued|running)$/.test(item.status) ? 'Wait until the transcript finishes before deleting.' : 'Delete transcript'}><Trash2 size={16}/></button>
             </li>
@@ -128,7 +130,7 @@ export function HistoryPanel({ online, activeId, languageName, onOpen, onDeleted
       </>}
     </>}
     <Modal open={Boolean(target)} title="Delete saved transcript?" onClose={closeDelete}>
-      <p className="dialog-copy">“{target ? name(target) : ''}” and its transcript and settings will be removed from this Mac. Audio was never stored, so this cannot be undone.{target?.batch_id ? ' It belongs to a batch: only this file is removed, and the batch keeps its other files.' : ''}</p>
+      <p className="dialog-copy">“{target ? name(target) : ''}” with its transcript, edits, AI results{target?.has_audio ? ' and kept audio' : ''} will be removed from this Mac. This cannot be undone.{target?.batch_id ? ' It belongs to a batch: only this file is removed, and the batch keeps its other files.' : ''}</p>
       {deleteError && <div className="dialog-error" role="alert">{deleteError}</div>}
       <div className="dialog-actions"><button className="button-secondary" onClick={closeDelete} disabled={deleting}>Cancel</button><button className="button-danger" onClick={() => void confirmDelete()} disabled={deleting}><Trash2 size={14}/>{deleting ? 'Deleting…' : 'Delete transcript'}</button></div>
     </Modal>

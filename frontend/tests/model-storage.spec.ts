@@ -50,6 +50,7 @@ test.describe('Model storage (mocked backend)', () => {
     const state = freshState()
     await mockCacheApi(page, state)
     await page.goto('/')
+    await page.getByRole('button', { name: /Show all \d+ models/ }).click()
 
     await expect(page.getByRole('heading', { name: 'Model storage' })).toBeVisible()
     const rows = page.getByRole('list', { name: 'Model storage list' }).getByRole('listitem')
@@ -71,6 +72,7 @@ test.describe('Model storage (mocked backend)', () => {
     const state = freshState()
     await mockCacheApi(page, state)
     await page.goto('/')
+    await page.getByRole('button', { name: /Show all \d+ models/ }).click()
     await expect(rowFor(page, 'Large v3')).toContainText('1.6 GB')
     const listsBefore = state.listRequests
 
@@ -95,6 +97,7 @@ test.describe('Model storage (mocked backend)', () => {
     const state = freshState({ deleteStatus: 409, deleteDetail: 'This model is in use' })
     await mockCacheApi(page, state)
     await page.goto('/')
+    await page.getByRole('button', { name: /Show all \d+ models/ }).click()
     await expect(rowFor(page, 'Large v3')).toContainText('1.6 GB')
 
     await rowFor(page, 'Large v3').getByRole('button', { name: 'Delete Large v3 files' }).click()

@@ -87,6 +87,14 @@ async function expectWorkspaceAa(page: Page) {
   expect(failing, 'workspace text below 4.5:1 (selector, text, colour on background, ratio)').toEqual([])
 }
 
+// Text below 12px was the most common complaint about this interface; nothing visible may go under it.
+async function expectReadableSize(page: Page) {
+  const small = await page.locator('.app-shell *').evaluateAll(elements => elements
+    .filter(el => (el as HTMLElement).offsetParent && [...el.childNodes].some(node => node.nodeType === 3 && node.textContent?.trim()) && parseFloat(getComputedStyle(el).fontSize) < 12)
+    .map(el => `${el.className}: ${el.textContent}`))
+  expect(small).toEqual([])
+}
+
 async function mockCompletedJob(page: Page) {
   await page.route('**/api/jobs', async route => {
     if (route.request().method() !== 'POST') return route.continue()
@@ -94,101 +102,107 @@ async function mockCompletedJob(page: Page) {
   })
 }
 
-test('muted labels, field hints and placeholders meet 4.5:1 contrast', async ({ page }) => {
-  await page.goto('/')
-  await expectAa(page, '.side-label')
-  await expectAa(page, '.field-label')
-  await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
-  await expectAa(page, '.field-label em')
-  await expectAa(page, '.prompt-field textarea', { placeholder: true })
-  await expectAa(page, '.custom-model-input input', { placeholder: true })
+// Both themes follow the system setting, so every check runs once in each.
+for (const colorScheme of ['dark', 'light'] as const) test.describe(`${colorScheme} theme`, () => {
+  test.use({ colorScheme })
 
-  await mockCompletedJob(page)
-  await chooseSyntheticAudio(page)
-  await page.getByRole('button', { name: 'Transcribe audio' }).click()
-  await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
-  await expectAa(page, '.edit-label')
-  await expectAa(page, '.search-box input', { placeholder: true })
-})
+  test('muted labels, field hints and placeholders meet 4.5:1 contrast', async ({ page }) => {
+    await page.goto('/')
+    await expectAa(page, '.privacy-card p')
+    await expectAa(page, '.field-label')
+    await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
+    await expectAa(page, '.field-label em')
+    await expectAa(page, '.prompt-field textarea', { placeholder: true })
+    await expectAa(page, '.custom-model-input input', { placeholder: true })
 
-test('every visible workspace text element meets 4.5:1 contrast', async ({ page }) => {
-  await page.goto('/')
-  await expectWorkspaceAa(page)
-  await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
-  await expectWorkspaceAa(page)
-
-  await mockCompletedJob(page)
-  await chooseSyntheticAudio(page)
-  await page.getByRole('button', { name: 'Transcribe audio' }).click()
-  await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
-  await expectWorkspaceAa(page)
-})
-
-test('progress details meet 4.5:1 contrast while a job runs', async ({ page }) => {
-  const jobId = 'job-a11y-running'
-  await page.route('**/api/jobs', async route => {
-    if (route.request().method() !== 'POST') return route.continue()
-    await route.fulfill({ status: 202, json: { id: jobId, status: 'queued' } })
+    await mockCompletedJob(page)
+    await chooseSyntheticAudio(page)
+    await page.getByRole('button', { name: 'Transcribe audio' }).click()
+    await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
+    await expectAa(page, '.transcript-foot span')
+    await expectAa(page, '.search-box input', { placeholder: true })
   })
-  await page.route(`**/api/jobs/${jobId}`, route => route.fulfill({ json: { id: jobId, status: 'running', progress: 40, segments: [] } }))
-  await page.goto('/')
-  await chooseSyntheticAudio(page)
-  await page.getByRole('button', { name: 'Transcribe audio' }).click()
-  await expect(page.locator('.progress-card')).toBeVisible()
-  await expectAa(page, '.progress-bottom span')
-})
 
-test('each dialog labels itself with a unique title id', async ({ page }) => {
-  await page.goto('/')
-  // The two "Replace the current workspace?" dialogs are both mounted, so their titles used to share one id.
-  const replaceDialogs = page.getByRole('dialog', { name: 'Replace the current workspace?', includeHidden: true })
-  await expect(replaceDialogs).toHaveCount(2)
+  test('every visible workspace text element meets 4.5:1 contrast', async ({ page }) => {
+    await page.goto('/')
+    await expectWorkspaceAa(page)
+    await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
+    await expectWorkspaceAa(page)
 
-  const labelling = await page.evaluate(() => Array.from(document.querySelectorAll('dialog')).map(dialog => {
-    const labelId = dialog.getAttribute('aria-labelledby') || ''
-    const matches = Array.from(document.querySelectorAll(`[id="${CSS.escape(labelId)}"]`))
-    const ids = Array.from(document.querySelectorAll('[id]')).map(el => el.id)
-    return {
-      title: dialog.querySelector('h2')?.textContent ?? '',
-      labelId,
-      resolvesTo: matches.length,
-      resolvedText: matches[0]?.textContent ?? '',
-      idIsUnique: ids.filter(id => id === labelId).length === 1,
+    await mockCompletedJob(page)
+    await chooseSyntheticAudio(page)
+    await page.getByRole('button', { name: 'Transcribe audio' }).click()
+    await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
+    await expectWorkspaceAa(page)
+    await expectReadableSize(page)
+  })
+
+  test('progress details meet 4.5:1 contrast while a job runs', async ({ page }) => {
+    const jobId = 'job-a11y-running'
+    await page.route('**/api/jobs', async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      await route.fulfill({ status: 202, json: { id: jobId, status: 'queued' } })
+    })
+    await page.route(`**/api/jobs/${jobId}`, route => route.fulfill({ json: { id: jobId, status: 'running', progress: 40, segments: [] } }))
+    await page.goto('/')
+    await chooseSyntheticAudio(page)
+    await page.getByRole('button', { name: 'Transcribe audio' }).click()
+    await expect(page.locator('.progress-card')).toBeVisible()
+    await expectAa(page, '.progress-bottom span')
+  })
+
+  test('each dialog labels itself with a unique title id', async ({ page }) => {
+    await page.goto('/')
+    // The two "Replace the current workspace?" dialogs are both mounted, so their titles used to share one id.
+    const replaceDialogs = page.getByRole('dialog', { name: 'Replace the current workspace?', includeHidden: true })
+    await expect(replaceDialogs).toHaveCount(2)
+
+    const labelling = await page.evaluate(() => Array.from(document.querySelectorAll('dialog')).map(dialog => {
+      const labelId = dialog.getAttribute('aria-labelledby') || ''
+      const matches = Array.from(document.querySelectorAll(`[id="${CSS.escape(labelId)}"]`))
+      const ids = Array.from(document.querySelectorAll('[id]')).map(el => el.id)
+      return {
+        title: dialog.querySelector('h2')?.textContent ?? '',
+        labelId,
+        resolvesTo: matches.length,
+        resolvedText: matches[0]?.textContent ?? '',
+        idIsUnique: ids.filter(id => id === labelId).length === 1,
+      }
+    }))
+    expect(labelling.length).toBeGreaterThan(0)
+    for (const entry of labelling) {
+      expect(entry.labelId, 'dialog must have aria-labelledby').not.toBe('')
+      expect(entry.resolvesTo, `${entry.labelId} should resolve to exactly one element`).toBe(1)
+      expect(entry.resolvedText).toBe(entry.title)
+      expect(entry.idIsUnique).toBe(true)
     }
-  }))
-  expect(labelling.length).toBeGreaterThan(0)
-  for (const entry of labelling) {
-    expect(entry.labelId, 'dialog must have aria-labelledby').not.toBe('')
-    expect(entry.resolvesTo, `${entry.labelId} should resolve to exactly one element`).toBe(1)
-    expect(entry.resolvedText).toBe(entry.title)
-    expect(entry.idIsUnique).toBe(true)
-  }
-  const allIds = await page.evaluate(() => Array.from(document.querySelectorAll('[id]')).map(el => el.id))
-  expect(new Set(allIds).size).toBe(allIds.length)
-})
+    const allIds = await page.evaluate(() => Array.from(document.querySelectorAll('[id]')).map(el => el.id))
+    expect(new Set(allIds).size).toBe(allIds.length)
+  })
 
-test('a dialog traps Tab, closes on Escape and returns focus to its trigger', async ({ page }) => {
-  await page.goto('/')
-  await chooseSyntheticAudio(page)
-  const trigger = page.getByRole('button', { name: 'Remove selected audio' })
-  await trigger.focus()
-  await trigger.click()
+  test('a dialog traps Tab, closes on Escape and returns focus to its trigger', async ({ page }) => {
+    await page.goto('/')
+    await chooseSyntheticAudio(page)
+    const trigger = page.getByRole('button', { name: 'Remove selected audio' })
+    await trigger.focus()
+    await trigger.click()
 
-  const dialog = page.getByRole('dialog', { name: 'Remove this audio?' })
-  await expect(dialog).toBeVisible()
-  const focusInside = () => page.evaluate(() => Boolean(document.activeElement?.closest('dialog[open]')))
+    const dialog = page.getByRole('dialog', { name: 'Remove this audio?' })
+    await expect(dialog).toBeVisible()
+    const focusInside = () => page.evaluate(() => Boolean(document.activeElement?.closest('dialog[open]')))
 
-  expect(await focusInside()).toBe(true)
-  for (let i = 0; i < 25; i++) {
-    await page.keyboard.press('Tab')
-    expect(await focusInside(), `focus escaped the dialog after Tab ${i + 1}`).toBe(true)
-  }
-  for (let i = 0; i < 5; i++) {
-    await page.keyboard.press('Shift+Tab')
-    expect(await focusInside(), `focus escaped the dialog after Shift+Tab ${i + 1}`).toBe(true)
-  }
+    expect(await focusInside()).toBe(true)
+    for (let i = 0; i < 25; i++) {
+      await page.keyboard.press('Tab')
+      expect(await focusInside(), `focus escaped the dialog after Tab ${i + 1}`).toBe(true)
+    }
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press('Shift+Tab')
+      expect(await focusInside(), `focus escaped the dialog after Shift+Tab ${i + 1}`).toBe(true)
+    }
 
-  await page.keyboard.press('Escape')
-  await expect(dialog).toBeHidden()
-  await expect(trigger).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(trigger).toBeFocused()
+  })
 })

@@ -139,7 +139,7 @@ test.describe('History (mocked backend)', () => {
     expect(state.listRequests).toHaveLength(0)
   })
 
-  test('opens a saved transcript read only and exports TXT and SRT from it', async ({ page }) => {
+  test('opens a saved transcript for editing and exports TXT and SRT from it', async ({ page }) => {
     await mockHistoryApi(page, freshState())
     await page.goto('/')
     await openHistory(page)
@@ -147,9 +147,9 @@ test.describe('History (mocked backend)', () => {
 
     const first = page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })
     await expect(first).toHaveValue('first line')
-    await expect(first).toHaveAttribute('readonly', '')
+    await expect(first).toBeEditable()
     await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:02' })).toHaveValue('second line')
-    await expect(page.getByText('Audio is not stored, so there is no playback', { exact: false })).toBeVisible()
+    await expect(page.getByText('The audio was not kept, so there is no playback', { exact: false })).toBeVisible()
     await expect(page.getByRole('button', { name: '00:00:00' })).toBeDisabled()
 
     await page.getByRole('button', { name: 'Export' }).click()

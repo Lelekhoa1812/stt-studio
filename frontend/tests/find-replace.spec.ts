@@ -19,6 +19,7 @@ async function openCompletedTranscript(page: Page) {
   await expect(page.getByText('replace.wav').first()).toBeVisible()
   await page.getByRole('button', { name: 'Transcribe audio' }).click()
   await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
+  await page.getByRole('button', { name: 'Show find and replace' }).click()
 }
 
 function silentWav(): Buffer {

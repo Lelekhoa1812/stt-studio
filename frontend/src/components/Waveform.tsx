@@ -54,8 +54,10 @@ export function Waveform({ file, segments, duration, currentTime, onSeek }: Prop
 
   useEffect(() => {
     const onResize = () => setResizeTick(tick => tick + 1)
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
+    // Also drawn again when the system switches between light and dark, because the canvas keeps its old colours.
+    const theme = window.matchMedia('(prefers-color-scheme: light)')
+    window.addEventListener('resize', onResize); theme.addEventListener('change', onResize)
+    return () => { window.removeEventListener('resize', onResize); theme.removeEventListener('change', onResize) }
   }, [])
 
   useEffect(() => {
@@ -89,7 +91,7 @@ export function Waveform({ file, segments, duration, currentTime, onSeek }: Prop
     ctx.fillStyle = 'rgba(128, 128, 128, 0.85)'
     for (const segment of segments) ctx.fillRect(Math.min(width - 1, (segment.start / total) * width), 0, 1, height)
     // Playhead.
-    ctx.fillStyle = '#d1495b'
+    ctx.fillStyle = getComputedStyle(canvas).getPropertyValue('--danger-text') || '#d1495b'
     ctx.fillRect(Math.min(width - 2, playedX), 0, 2, height)
   }, [decoded, segments, duration, currentTime, resizeTick])
 

@@ -233,7 +233,7 @@ test('disables speaker labels for an untimed MLX model, whose single segment can
     ] },
   }))
   await page.goto('/')
-  await page.getByRole('combobox', { name: /^MODEL/ }).selectOption('mlx-community/Qwen3-ASR-0.6B-8bit')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('mlx-community/Qwen3-ASR-0.6B-8bit')
   const single = page.locator('.config-panel .speaker-option')
   await expect(single.getByRole('checkbox', { name: 'Label speakers' })).toBeDisabled()
   await expect(single.getByText('Speaker labels need timed segments. The MLX runtime returns one untimed segment, so choose a faster-whisper model.')).toBeVisible()
@@ -266,7 +266,7 @@ test('a rename made just before opening History is still saved, and a failed sav
   await page.getByLabel('Name for Speaker 1').fill('Alice')
   await page.getByRole('button', { name: 'History', exact: true }).click()  // within the 700 ms debounce
   await expect.poll(() => saved.length).toBeGreaterThan(0)
-  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click()
   await expect(page.getByText('Names are not saved to History yet')).toBeVisible()
 })
 

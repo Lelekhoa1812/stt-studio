@@ -9,7 +9,7 @@ test('the Float16 option and its helper text do not promise GPU speed on every M
   await page.goto('/')
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
 
-  const compute = page.getByLabel('COMPUTE TYPE')
+  const compute = page.getByLabel('Compute type')
   await expect(compute.locator('option', { hasText: 'Float16 · faster on NVIDIA GPUs' })).toHaveCount(1)
   await expect(page.getByText('faster on GPU', { exact: false })).toHaveCount(0)
 

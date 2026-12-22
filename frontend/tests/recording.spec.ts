@@ -1,0 +1,18 @@
+import { expect, test } from '@playwright/test'
+import { mockHealthAndModels } from './helpers'
+
+// Chromium plays a generated tone as the microphone, so no real audio is recorded.
+test.use({ permissions: ['microphone'], launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } })
+
+test('records into a file that is ready to transcribe', async ({ page }) => {
+  await mockHealthAndModels(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Record with the microphone' }).click()
+  await expect(page.getByText('Recording', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Transcribe audio' })).toBeDisabled()
+  await expect(page.locator('.record-time')).toHaveText('00:00:01')
+  await page.getByRole('button', { name: 'Stop recording' }).click()
+  await expect(page.locator('.file-copy strong')).toHaveText(/^Recording \d{4}-\d\d-\d\d \d\d\.\d\d\.(webm|m4a|ogg)$/)
+  await expect(page.locator('.audio-track-top')).toContainText(/\/ 00:00:0[1-3]/)
+  await expect(page.getByRole('button', { name: 'Transcribe audio' })).toBeEnabled()
+})
