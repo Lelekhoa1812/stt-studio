@@ -130,6 +130,18 @@ test('splits at the cursor, merges, undoes and redoes', async ({ page }) => {
   await expect(page.locator('.segment-row')).toHaveCount(4)
 })
 
+test('keeps the focus in the line when merging from the keyboard leaves nothing to merge', async ({ page }) => {
+  await mockEngine(page)
+  await transcribe(page)
+  const merge = page.getByRole('button', { name: 'Merge with the next line' }).first()
+  await merge.press('Enter')
+  await expect(page.locator('.segment-row')).toHaveCount(2)
+  await expect(merge).toBeFocused()
+  await merge.press('Enter')
+  await expect(page.locator('.segment-row')).toHaveCount(1)
+  await expect(page.locator('.segment-row textarea')).toBeFocused()
+})
+
 test('searches saved transcripts by content and shows the matching line', async ({ page }) => {
   const { seen } = await mockEngine(page)
   await page.goto('/')
@@ -163,6 +175,7 @@ test('plays kept audio in History and deletes it on request', async ({ page }) =
   await page.getByRole('dialog').getByRole('button', { name: 'Delete audio' }).click()
   await expect(page.getByText('The audio was not kept')).toBeVisible()
   await expect(page.getByRole('button', { name: '00:00:04' })).toBeDisabled()
+  await expect(page.locator('#transcript-heading')).toBeFocused()
 })
 
 test('reconnects to a running transcription after a reload', async ({ page }) => {

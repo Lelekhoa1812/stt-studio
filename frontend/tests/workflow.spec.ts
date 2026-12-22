@@ -180,6 +180,7 @@ test('saves, restores after reload, and deletes a local project', async ({ page 
   const deleteDialog = page.getByRole('dialog', { name: 'Delete saved project?' })
   await deleteDialog.getByRole('button', { name: 'Delete project', exact: true }).click()
   await expect(reopenedLibrary.getByRole('heading', { name: 'No saved projects yet' })).toBeVisible()
+  await expect(reopenedLibrary.getByRole('heading', { name: 'Local projects', exact: true })).toBeFocused()
 
   await page.reload()
   await page.getByRole('button', { name: 'Open project' }).click()

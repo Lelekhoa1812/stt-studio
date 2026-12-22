@@ -20,6 +20,12 @@ type RowProps = { segment: Segment; tone: number; speakerName?: string; isLast: 
 const SegmentRow = memo(function SegmentRow({ segment, tone, speakerName, isLast, isPlaying, isSelected, editable, playable, actions }: RowProps) {
   const text = useRef<HTMLTextAreaElement>(null)
   const time = timecode(segment.start)
+  // An edit can disable the button that was just pressed from the keyboard. The line then takes the focus.
+  const edit = (button: HTMLButtonElement, action: () => void) => {
+    const focused = document.activeElement === button
+    action()
+    if (focused) requestAnimationFrame(() => { if (button.disabled) text.current?.focus() })
+  }
   return <div className={`segment-row${isPlaying ? ' segment-active' : ''}${isSelected ? ' segment-selected' : ''}`} data-segment-id={segment.id} aria-current={isSelected ? 'true' : undefined}>
     <button type="button" className="timestamp" onClick={() => actions.play(segment.start)} disabled={!playable} title={playable ? 'Play from this timestamp' : 'There is no audio to play for this transcript'}>{time}</button>
     <div className="segment-text">
@@ -28,8 +34,8 @@ const SegmentRow = memo(function SegmentRow({ segment, tone, speakerName, isLast
     </div>
     {/* Pressing a button must not move focus out of the line, or the split position would be lost. */}
     {editable && <div className="segment-tools" onMouseDown={e => e.preventDefault()}>
-      <button type="button" className="icon-button" aria-label="Split line at the cursor" title="Split at the cursor" disabled={!/\S\s+\S/.test(segment.text)} onClick={() => actions.split(segment.id, text.current?.selectionStart ?? 0)}><Scissors size={14}/></button>
-      <button type="button" className="icon-button" aria-label="Merge with the next line" title="Merge with the next line" disabled={isLast} onClick={() => actions.merge(segment.id)}><Merge size={14}/></button>
+      <button type="button" className="icon-button" aria-label="Split line at the cursor" title="Split at the cursor" disabled={!/\S\s+\S/.test(segment.text)} onClick={e => edit(e.currentTarget, () => actions.split(segment.id, text.current?.selectionStart ?? 0))}><Scissors size={14}/></button>
+      <button type="button" className="icon-button" aria-label="Merge with the next line" title="Merge with the next line" disabled={isLast} onClick={e => edit(e.currentTarget, () => actions.merge(segment.id))}><Merge size={14}/></button>
     </div>}
   </div>
 })

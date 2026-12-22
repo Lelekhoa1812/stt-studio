@@ -69,6 +69,7 @@ test('asks for confirmation before deleting a batch, then removes it', async ({ 
   await expect(page.getByRole('listitem').filter({ hasText: '1 file' })).toHaveCount(0)
   await expect(page.getByRole('listitem')).toHaveCount(1)
   expect(deleted).toEqual(['DELETE'])
+  await expect(page.getByRole('heading', { name: 'Batch queue', exact: true })).toBeFocused()
 })
 
 test('shows readable text when the batch list cannot be fetched, and retries', async ({ page }) => {

@@ -84,6 +84,7 @@ test.describe('Model storage (mocked backend)', () => {
     await dialog.getByRole('button', { name: 'Delete model files' }).click()
 
     await expect(page.getByRole('status').filter({ hasText: 'Freed 1.6 GB' })).toBeVisible()
+    await expect(page.locator('#model-storage-heading')).toBeFocused()
     await expect(dialog).toBeHidden()
     expect(state.deletes).toEqual(['large-v3'])
     await expect.poll(() => state.listRequests).toBeGreaterThan(listsBefore)

@@ -191,6 +191,7 @@ test.describe('History (mocked backend)', () => {
     await expect(page.getByText('Showing 1 of 1')).toBeVisible()
     await expect(page.locator('.history-item')).toHaveCount(1)
     await expect(page.getByRole('heading', { name: 'Choose a saved transcript' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Saved transcripts', exact: true })).toBeFocused()
   })
 
   test('shows the 409 message when the job is still running and keeps the item', async ({ page }) => {
