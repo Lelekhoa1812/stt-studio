@@ -117,8 +117,11 @@ class WatchState:
         try:
             rows = json.loads(path.read_text(encoding="utf-8"))["sources"]
             sources = {(row["name"], int(row["size"]), int(row["mtime_ns"])): row for row in rows}
+            if not all(isinstance(row["status"], str) for row in rows):
+                raise ValueError("a status is not text")
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise stt_cli.CliError(f"{path} cannot be read ({exc}). Fix or remove it; removing it transcribes "
+            reason = f"no {exc}" if isinstance(exc, KeyError) else exc
+            raise stt_cli.CliError(f"{path} cannot be read ({reason}). Fix or remove it; removing it transcribes "
                                    "every file again.") from None
         return cls(path, sources)
 
@@ -278,6 +281,12 @@ class Watcher:
         for candidate in stable:
             if not self._wanted(candidate) or not self._unchanged(candidate):
                 continue
+            # Checked before each file: finding out afterwards would throw the transcription away, again on every restart.
+            try:
+                tempfile.TemporaryFile(dir=self.out_dir).close()
+            except OSError as exc:
+                self._pause(f"cannot write to {self.out_dir}: {exc.strerror or exc}")
+                return
             try:
                 self._process(candidate)
             except _Pause as exc:

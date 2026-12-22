@@ -201,3 +201,33 @@ def test_eval_speech_over_webrtc_is_recorded_and_transcribed(tmp_path):
     got = re.sub(r"[^a-z ]", "", " ".join(s.text for s in segments).lower()).split()
     want = re.sub(r"[^a-z ]", "", phrase.lower()).split()
     assert sum(word in got for word in want) == len(want), got
+
+
+def _command(*args):
+    import subprocess
+    import sys
+    from pathlib import Path
+    script = Path(__file__).resolve().parents[2] / "scripts" / "meeting_bot.py"
+    return subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True, text=True, timeout=60)
+
+
+def test_the_command_explains_bad_input_without_a_traceback(tmp_path):
+    import json
+    good, log = tmp_path / "t.json", tmp_path / "speakers.json"
+    good.write_text(json.dumps([{"start": 0, "end": 5, "speaker": "Speaker 1", "text": "hi"}]))
+    log.write_text(json.dumps({"events": [{"t": 0, "name": "Priya", "active": True}]}))
+    named = _command("name", good, log)
+    assert named.returncode == 0 and json.loads(named.stdout)[0]["speaker"] == "Priya"
+    for content in ("not json", "[]", '{"speakers": []}', '{"events": {}}'):
+        bad = tmp_path / "bad.json"
+        bad.write_text(content)
+        result = _command("name", good, bad)
+        assert result.returncode == 1 and "bad.json" in result.stderr and "Traceback" not in result.stderr
+    for content in ("{}", '[{"start": 0}]', "[1]"):
+        bad.write_text(content)
+        result = _command("name", bad, log)
+        assert result.returncode == 1 and "bad.json" in result.stderr and "Traceback" not in result.stderr
+    missing = _command("name", tmp_path / "none.json", log)
+    assert missing.returncode == 1 and "cannot read" in missing.stderr and "Traceback" not in missing.stderr
+    unnamed = _command("join", "https://meet.google.com/abc-defg-hij", "--i-have-consent", "--name", "Guest", "--out", tmp_path / "m")
+    assert unnamed.returncode == 2 and "recording" in unnamed.stderr and "Traceback" not in unnamed.stderr

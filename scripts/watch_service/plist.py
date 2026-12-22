@@ -16,6 +16,8 @@ the user runs.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import math
 import os
 import plistlib
@@ -161,6 +163,17 @@ def build_plist(*, python: str, watch: str, output: str, log: str, fmt: str, int
     }
 
 
+def _check_command(arguments: list[str]) -> None:
+    """Let the watcher read its own arguments now. One it refuses would make launchd restart it for ever."""
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(said):
+            watch_folder.build_parser().parse_args(arguments)
+    except SystemExit:
+        lines = said.getvalue().strip().splitlines()
+        raise Refusal(lines[-1].partition("error: ")[2] if lines else "the watcher refuses these options") from None
+
+
 def cmd_write(args: argparse.Namespace) -> str:
     plist = Path(_require_absolute(args.plist, "--plist"))
     watch = _absolute(args.watch, "WATCH_DIR")
@@ -188,6 +201,7 @@ def cmd_write(args: argparse.Namespace) -> str:
                        interval=interval, model=model, language=language, diarize=args.diarize, url=url,
                        beam_size=beam_size, no_vad=args.no_vad, prompt=prompt, compute_type=compute_type,
                        chunk_seconds=chunk_seconds, runtime=runtime)
+    _check_command(data["ProgramArguments"][2:])
     plist.parent.mkdir(parents=True, exist_ok=True)
     Path(log_dir).mkdir(parents=True, exist_ok=True)
     fd, staged = tempfile.mkstemp(dir=plist.parent, prefix=f".{plist.name}.", suffix=".tmp")

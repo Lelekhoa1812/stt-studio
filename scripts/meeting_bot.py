@@ -34,17 +34,47 @@ def cmd_join(args: argparse.Namespace) -> int:
         return 2
     stopped = {"flag": False}
     signal.signal(signal.SIGINT, lambda *_: stopped.update(flag=True))
-    report = asyncio.run(bot.record_meeting(args.url, Path(args.out), consent=True, bot_name=args.name,
-                                            max_seconds=args.max_minutes * 60, stop=lambda: stopped["flag"],
-                                            headless=not args.show_browser))
+    try:
+        report = asyncio.run(bot.record_meeting(args.url, Path(args.out), consent=True, bot_name=args.name,
+                                                max_seconds=args.max_minutes * 60, stop=lambda: stopped["flag"],
+                                                headless=not args.show_browser))
+    except bot.MeetingLinkError as exc:  # a bot name that does not say it is recording
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except ModuleNotFoundError as exc:
+        if exc.name != "playwright":
+            raise
+        print("error: Playwright is not installed. Run: pip install playwright && playwright install chromium", file=sys.stderr)
+        return 1
     print(json.dumps(report, indent=2))
     return 0
 
 
+def _is_transcript(data) -> bool:
+    return isinstance(data, list) and all(
+        isinstance(row, dict) and all(type(row.get(key)) in (int, float) for key in ("start", "end")) for row in data)
+
+
+def _is_speaker_log(data) -> bool:
+    return isinstance(data, dict) and isinstance(data.get("events"), list)
+
+
+def _read_json(path: str, valid, expected: str):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SystemExit(f"error: cannot read {path}: {exc.strerror or exc}") from None
+    except ValueError:
+        raise SystemExit(f"error: {path} is not JSON") from None
+    if not valid(data):
+        raise SystemExit(f"error: {path} is not {expected}")
+    return data
+
+
 def cmd_name(args: argparse.Namespace) -> int:
-    rows = json.loads(Path(args.transcript).read_text(encoding="utf-8"))
-    log = json.loads(Path(args.speakers).read_text(encoding="utf-8"))
-    intervals = bot.events_to_intervals(log.get("events", []), end=max((float(r["end"]) for r in rows), default=0))
+    rows = _read_json(args.transcript, _is_transcript, "a transcript exported as JSON (a list of segments with start and end)")
+    log = _read_json(args.speakers, _is_speaker_log, 'a speakers.json from "join" (an object with an "events" list)')
+    intervals = bot.events_to_intervals(log["events"], end=max((float(r["end"]) for r in rows), default=0))
     count = bot.apply_names(rows, intervals)
     text = json.dumps(rows, indent=2, ensure_ascii=False) + "\n"
     if args.output:

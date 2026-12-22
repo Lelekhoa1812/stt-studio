@@ -319,3 +319,10 @@ def test_dev_script_refuses_to_start_when_the_backend_port_is_busy(tmp_path):
     assert result.returncode != 0
     assert "already in use" in result.stderr
     assert "uvicorn" not in result.stdout + result.stderr
+
+
+@requires_macos
+def test_install_refuses_options_the_watcher_would_refuse(ctx):
+    result = run(ctx, "install.sh", str(ctx.watch), str(ctx.output), "--beam-size", "99")
+    assert result.returncode != 0 and "--beam-size" in result.stderr and "Traceback" not in result.stderr
+    assert not ctx.plist.exists()

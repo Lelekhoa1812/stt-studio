@@ -680,3 +680,29 @@ def test_an_unreadable_file_is_named_once(tmp_path):
     ("Failed to open '/a/broken.wav'", "Failed to open 'this file'")])
 def test_the_reason_leaves_out_the_path_in_every_ffmpeg_wording(output, reason):
     assert watch.stt_cli._tool_reason(output, Path("/a/broken.wav")) == reason
+
+
+def test_an_output_folder_that_turns_read_only_stops_work_before_transcribing(serve, tmp_path, monkeypatch, capsys):
+    serve()
+    watch_dir, out_dir = _folders(tmp_path)
+    shutil.copy(_make_media(tmp_path / "source.mp4", seconds=1), watch_dir / "talk.mp4")
+    watcher = _watcher(watch_dir, out_dir)
+    done = []
+    monkeypatch.setattr(watcher, "_process", done.append)
+    watcher.cycle()
+    out_dir.chmod(0o500)
+    try:
+        watcher.cycle()
+        assert watcher.blocked and "cannot write" in watcher.blocked and not done
+    finally:
+        out_dir.chmod(0o700)
+    watcher.cycle()
+    assert len(done) == 1 and not watcher.blocked
+
+
+@pytest.mark.parametrize("extra", [{}, {"status": 7}])
+def test_a_state_row_without_a_usable_status_gets_the_same_clear_error(tmp_path, extra):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"version": 1, "sources": [{"name": "a", "size": 1, "mtime_ns": 1, **extra}]}))
+    with pytest.raises(watch.stt_cli.CliError, match="cannot be read .*status"):
+        watch.WatchState.load(path)

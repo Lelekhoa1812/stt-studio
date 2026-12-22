@@ -73,7 +73,8 @@ fi
 
 (
   cd "$FRONTEND_DIR"
-  npm run dev
+  # Replaces the subshell, so the process stop_services ends is Vite itself and none is left running.
+  exec ./node_modules/.bin/vite --host 127.0.0.1
 ) &
 frontend_pid=$!
 
