@@ -65,7 +65,11 @@ def duration_is_estimate(log: str) -> bool:
 
 def errors(log: str) -> str:
     """The error lines of a log, without their level tags."""
-    return "\n".join(_ERROR.sub("", line).strip() for line in log.splitlines() if _ERROR.search(line))
+    found = [_ERROR.sub("", line).strip() for line in log.splitlines() if _ERROR.search(line)]
+    # ffmpeg 8.0 says this once at the end of an intact Opus file. Damage says more than that.
+    if len(found) == 1 and "Error parsing Opus packet header" in found[0]:
+        return ""
+    return "\n".join(found)
 
 
 def harmless(log: str, *, start: float = 0.0) -> bool:

@@ -352,3 +352,10 @@ def test_intact_files_that_ffmpeg_grumbles_about_are_not_called_damaged(monkeypa
     assert not damaged and sum(map(len, parts)) / 16000 == pytest.approx(60, abs=0.3)
     broken = _damage(disc, 0.3)
     assert _in_parts(broken, tmp_path, 60)[1], "real damage in the same format is still reported"
+
+
+def test_the_stray_line_ffmpeg_8_0_ends_an_opus_file_with_is_not_an_error():
+    stray = "[opus @ 0x5635767be500] [error] Error parsing Opus packet header."
+    assert not audio_timeline.errors(stray)
+    assert audio_timeline.errors(f"{stray}\n{stray}")
+    assert audio_timeline.errors(f"{stray}\n[matroska,webm @ 0x1] [error] Element exceeds containing master element")
