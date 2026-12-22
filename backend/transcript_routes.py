@@ -45,6 +45,7 @@ class RenderRequest(BaseModel):
     format: str = "txt"
     title: Annotated[str, StringConstraints(max_length=255)] = "transcript"
     segments: list[Segment] = Field(max_length=MAX_SEGMENTS)
+    cancelled: bool = False  # the transcript came from a cancelled job; md and docx then say so
 
 
 def _known_format(value: str) -> str:
@@ -128,5 +129,5 @@ def register_transcript_routes(api: FastAPI, find_job: Callable[[str], Any]) -> 
         """Render the segments in the request, so an unsaved edit can be exported. Nothing is stored."""
         fmt = _known_format(request.format)
         rows = [segment.model_dump(exclude_none=True) for segment in request.segments]
-        body = exporters.render(rows, fmt, title=request.title)
+        body = exporters.render(rows, fmt, title=request.title, cancelled=request.cancelled)
         return download_response(body, exporters.MEDIA_TYPES[fmt], request.title, fmt)

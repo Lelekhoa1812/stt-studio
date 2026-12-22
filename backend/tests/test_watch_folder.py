@@ -628,3 +628,36 @@ def test_a_server_that_stops_part_way_does_not_count_against_the_file(tmp_path, 
                                                              "segments": [], "retry_later": True}, raising=False)
     with pytest.raises(watch._Pause):
         watcher._process(SimpleNamespace(name="long.wav", path=tmp_path / "long.wav", key=None))
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_file_that_grows_while_it_is_transcribed_is_read_again_but_a_moved_one_is_kept(tmp_path, monkeypatch, moved):
+    watch_dir, out_dir = _folders(tmp_path)
+    source = watch_dir / "talk.wav"
+    source.write_bytes(b"half")
+    watcher = _watcher(watch_dir, out_dir)
+
+    def transcribe(path):
+        if moved:
+            path.unlink()
+        elif path.stat().st_size == 4:
+            path.write_bytes(b"half and the rest")
+        return {"status": "completed", "segments": [{"start": 0, "end": 1, "text": path.name}]}
+
+    monkeypatch.setattr(watcher, "_transcribe", transcribe)
+    info = source.stat()
+    watcher._process(watch._Candidate("talk.wav", source, info.st_size, info.st_mtime_ns))
+    assert len(list(out_dir.glob("talk*.txt"))) == (1 if moved else 0)
+    if not moved:
+        info = source.stat()
+        watcher._process(watch._Candidate("talk.wav", source, info.st_size, info.st_mtime_ns))
+        assert [path.name for path in out_dir.glob("talk*.txt")] == ["talk.txt"]
+
+
+@pytest.mark.parametrize("value", ["0", "21", "wide"])
+def test_a_beam_size_the_server_would_refuse_is_a_usage_error(value, tmp_path):
+    for parse in (lambda: watch.build_parser().parse_args([str(tmp_path), "--output-dir", "x", "--beam-size", value]),
+                  lambda: watch.stt_cli.build_parser().parse_args(["transcribe", "a.wav", "--beam-size", value])):
+        with pytest.raises(SystemExit) as stop:
+            parse()
+        assert stop.value.code == 2

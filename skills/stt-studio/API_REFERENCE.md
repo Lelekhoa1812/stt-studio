@@ -295,7 +295,7 @@ transcript. Both answer `404` when nothing is kept.
 ## POST /api/render
 
 Body `{"format": "docx", "title": "Planning", "segments": [...]}`. Returns the segments in that export format without
-storing them.
+storing them. Add `"cancelled": true` when they come from a cancelled job.
 
 ## POST /api/jobs/{job_id}/cancel
 
@@ -373,6 +373,7 @@ Behaviour and limits:
 Query `format`: `txt` (default), `srt`, `vtt`, `json`, `md`, `docx`. Saved speaker names replace the labels; add
 `speaker_names=false` to keep `Speaker 1`.
 
+- For a cancelled job, `md` and `docx` say that the transcript may be incomplete.
 - `200` with `Content-Disposition: attachment`. `filename*` holds the upload's name in any script; `filename` is an ASCII version of it.
 - `409` while queued/running, or if the job failed.
 - `422` for an unknown format.

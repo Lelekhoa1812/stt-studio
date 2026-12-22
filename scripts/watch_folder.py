@@ -336,6 +336,10 @@ class Watcher:
             return False
         return stat.S_ISREG(info.st_mode) and (info.st_size, info.st_mtime_ns) == candidate.signature
 
+    def _rewritten(self, candidate: _Candidate) -> bool:
+        """The file is still there with other content. One moved or deleted since keeps its finished transcript."""
+        return candidate.path.exists() and not self._unchanged(candidate)
+
     def _process(self, candidate: _Candidate) -> None:
         log(f"started: {candidate.name}")
         started = time.monotonic()
@@ -360,6 +364,9 @@ class Watcher:
                 self._attempt_failed(candidate, f"timed out after {self.file_timeout:g} s")
             else:
                 self._attempt_failed(candidate, record.get("error") or f"transcription {record['status']}")
+            return
+        if self._rewritten(candidate):
+            log(f"waiting: {candidate.name} changed while it was being transcribed; it is read again once it stops changing")
             return
         # State-save errors are not this file's fault: they propagate and stop the run, so nothing is retried
         # from a state the disk does not hold.
@@ -435,7 +442,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--language", default=None, help="Language code such as en, or auto (default: auto)")
     parser.add_argument("--diarize", action="store_true",
                         help="Label speakers (local pyannote). Needs HF_TOKEN on the server; files are not split")
-    parser.add_argument("--beam-size", type=int, default=None, help="1-20 (default: 5)")
+    parser.add_argument("--beam-size", type=stt_cli._int_in_range(1, 20), default=None, help="1-20 (default: 5)")
     parser.add_argument("--no-vad", action="store_true", help="Disable voice-activity filtering")
     parser.add_argument("--translate", action="store_true",
                         help="Write English text instead of the spoken language (multilingual Whisper models only)")
@@ -446,7 +453,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"Split inputs longer than this (default: {stt_cli.DEFAULT_CHUNK_SECONDS})")
     parser.add_argument("--runtime", default=None,
                         help="faster-whisper or mlx-audio; usually inferred from the model")
-    parser.add_argument("--interval", type=float, default=5.0, help="Seconds between scans (default: 5)")
+    parser.add_argument("--interval", type=float, default=5.0, help="Seconds between scans; a file is read once two scans see the same size. Raise it if copies "
+                             "can pause for longer than this (default: 5)")
     parser.add_argument("--once", action="store_true",
                         help="Scan twice, --interval apart, transcribe what is stable, then exit")
     parser.add_argument("--file-timeout", type=float, default=DEFAULT_FILE_TIMEOUT,

@@ -315,7 +315,7 @@ def probe_local(path: Path) -> dict:
                         *_protocol_whitelist_args(), "-i", str(path)],
                        60, cap_output_bytes=TOOL_OUTPUT_BYTE_CAP)
     if result.returncode != 0:
-        raise CliError(f"{path.name}: ffprobe could not read this file ({result.stderr.strip()[:200]})")
+        raise CliError(f"ffprobe could not read this file ({result.stderr.strip()[:200]})")
     data = json.loads(result.stdout or "{}")
     streams = data.get("streams") or []
     duration = None
@@ -410,7 +410,7 @@ def extract_chunk(source: Path, start: float, length: float | None, target: Path
     result = _run_tool(command)
     reason = audio_timeline.errors(result.stderr)
     if result.returncode != 0 or not target.exists():
-        raise CliError(f"{source.name}: could not extract audio from {start:.0f}s ({(reason or result.stderr).strip()[:200]})")
+        raise CliError(f"could not extract audio from {start:.0f}s ({(reason or result.stderr).strip()[:200]})")
     # A video can log errors about its picture, which do not matter here.
     hurt = "Error submitting packet to decoder" in reason if " Video: " in result.stderr else (
         bool(reason) or "corrupt input packet" in result.stderr)  # the last packet of a file that was cut off
@@ -777,7 +777,7 @@ def cmd_batch_submit(args) -> int:
         try:
             info = probe_local(path)
         except CliError as exc:
-            problems.append(str(exc))
+            problems.append(f"{path.name}: {exc}")
             continue
         if not info["has_audio"]:
             problems.append(f"{path.name}: the file has no audio track to transcribe")
@@ -996,7 +996,7 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--runtime", default=None, help="faster-whisper or mlx-audio; usually inferred from the model")
     parser.add_argument("--compute-type", default="int8", help="int8, int8_float16, float16 or float32 (default: int8)")
     parser.add_argument("--language", default=None, help="Language code such as en, or auto (default: auto)")
-    parser.add_argument("--beam-size", type=int, default=5, help="1-20 (default: 5)")
+    parser.add_argument("--beam-size", type=_int_in_range(1, 20), default=5, help="1-20 (default: 5)")
     parser.add_argument("--no-vad", action="store_true", help="Disable voice-activity filtering")
     parser.add_argument("--prompt", default=None, help="Vocabulary hint, e.g. names and jargon")
     parser.add_argument("--translate", action="store_true",

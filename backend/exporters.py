@@ -200,10 +200,14 @@ _DOCUMENTS = {"md": _markdown, "docx": _word}
 _RENDERERS = {"txt": to_txt, "srt": to_srt, "vtt": to_vtt, "json": to_json}
 
 
-def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript") -> str | bytes:
-    """Render one transcript: text, or bytes for docx. The title heads md and docx. Raises ValueError for an unknown format."""
+CANCELLED_NOTE = "The transcription was cancelled, so this transcript may be incomplete."
+
+
+def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript", cancelled: bool = False) -> str | bytes:
+    """Render one transcript: text, or bytes for docx. md and docx carry the title, and say when the job was cancelled.
+    Raises ValueError for an unknown format."""
     if fmt in _DOCUMENTS:
-        return _DOCUMENTS[fmt](_document_blocks(title, [(None, list(segments), None)]))
+        return _DOCUMENTS[fmt](_document_blocks(title, [(None, list(segments), CANCELLED_NOTE if cancelled else None)]))
     if fmt not in _RENDERERS:
         raise ValueError(f"format must be one of: {', '.join(EXPORT_FORMATS)}")
     return _RENDERERS[fmt](list(segments))

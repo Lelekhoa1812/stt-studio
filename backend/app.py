@@ -1583,6 +1583,14 @@ def _validate_model_settings(model: str, compute_type: str, beam_size: int, runt
     return runtime, compute_type
 
 
+# Text files that tell ffmpeg to open other files. Decoding one could read any recording on this Mac.
+_PLAYLIST_STARTS = (b"#extm3u", b"ffconcat", b"<?xml", b"<mpd", b"<smil", b"v=0")
+
+
+def _is_playlist(head: bytes) -> bool:
+    return head.removeprefix(b"\xef\xbb\xbf").lstrip().lower().startswith(_PLAYLIST_STARTS)
+
+
 async def _store_upload(file: UploadFile) -> Path:
     """Stream one uploaded file to a temporary path, enforcing the per-file size limit."""
     suffix = Path(file.filename or "audio").suffix[:16] or ".audio"
@@ -1592,6 +1600,8 @@ async def _store_upload(file: UploadFile) -> Path:
     try:
         with os.fdopen(fd, "wb") as target:
             while chunk := await file.read(1024 * 1024):
+                if total == 0 and _is_playlist(chunk[:4096]):
+                    raise HTTPException(422, "This file is a playlist, not a recording. Choose the audio or video file itself")
                 total += len(chunk)
                 if total > MAX_UPLOAD_BYTES:
                     raise HTTPException(413, f"Upload exceeds {MAX_UPLOAD_BYTES} byte limit")

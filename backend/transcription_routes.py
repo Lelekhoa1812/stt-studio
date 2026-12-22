@@ -93,7 +93,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                     job.cancel_requested = True
                     job.control.cancel()
             else:
-                raise HTTPException(409, f"Job has already {job.status}")
+                raise HTTPException(409, f"The job has already finished; its status is {job.status}")
             return job.as_dict()
 
     @api.get("/api/jobs")
@@ -162,5 +162,6 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         if status not in ("completed", "cancelled"):
             raise HTTPException(409, f"The job is {status}; export is available once it completes or is cancelled")
         stem = Path(filename or "transcript").stem
-        body = exporters.render(exporters.with_speaker_names(segments, names), fmt, title=stem)
+        body = exporters.render(exporters.with_speaker_names(segments, names), fmt, title=stem,
+                                cancelled=status == "cancelled")
         return download_response(body, exporters.MEDIA_TYPES[fmt], stem, fmt)

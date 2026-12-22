@@ -248,11 +248,13 @@ class JobStore:
     def _migrate(self) -> None:
         conn = self._conn
         conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+        # Read inside the write lock, so two servers starting together cannot both upgrade the database.
+        conn.execute("BEGIN IMMEDIATE")
         version = conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0]
         if version > SCHEMA_VERSION:
+            conn.execute("ROLLBACK")
             raise StorageError("The local job database was written by a newer STT Studio; upgrade the server")
         if version < SCHEMA_VERSION:
-            conn.execute("BEGIN IMMEDIATE")
             if version == 0:
                 for statement in SCHEMA_STATEMENTS:
                     conn.execute(statement)
@@ -263,7 +265,7 @@ class JobStore:
                     self._fill_search_text(conn)
             conn.execute("DELETE FROM schema_version")
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
-            conn.execute("COMMIT")
+        conn.execute("COMMIT")
 
     @staticmethod
     def _fill_search_text(conn: sqlite3.Connection, where: str = "", values: tuple = ()) -> None:

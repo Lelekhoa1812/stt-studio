@@ -478,3 +478,44 @@ def test_startup_leaves_files_it_did_not_write_and_audio_without_a_history(data_
     client, _ = make()
     with client:
         assert own.exists() and not recording.exists()
+
+
+# ---- cancelled jobs, playlists, database versions
+
+def test_documents_from_a_cancelled_job_say_they_may_be_incomplete(data_dir):
+    client, _ = make()
+    seed(client, "part", status="cancelled")
+    seed(client, "none", status="cancelled", segments=[])
+    seed(client)
+    export = lambda job_id, fmt: client.get(f"/api/jobs/{job_id}/export", params={"format": fmt})  # noqa: E731
+    for job_id in ("part", "none"):
+        body = export(job_id, "md").text
+        assert "cancelled" in body and "No speech was detected" not in body
+        document = zipfile.ZipFile(io.BytesIO(export(job_id, "docx").content)).read("word/document.xml").decode()
+        assert exporters.CANCELLED_NOTE in document
+    assert "cancelled" not in export("job-1", "md").text
+    assert "cancelled" not in export("part", "srt").text  # caption files hold speech only
+    rendered = client.post("/api/render", json={"format": "md", "segments": ROWS, "cancelled": True}).text
+    assert exporters.CANCELLED_NOTE in rendered
+
+
+@pytest.mark.parametrize("head", [b"#EXTM3U\n#EXTINF:5,\n/private/talk.ts\n", b"\xef\xbb\xbf \n#extm3u\n", b"ffconcat version 1.0\n",
+                                  b"<?xml version='1.0'?><MPD/>"])
+@pytest.mark.parametrize("name", ["list.m3u8", "talk.mp3"])
+def test_a_playlist_is_refused_whatever_it_is_called(data_dir, head, name):
+    client, model = make()
+    for path, field in (("/api/jobs", "file"), ("/api/batches", "files")):
+        reply = client.post(path, files={field: (name, io.BytesIO(head), "audio/mpeg")}, data={"model": "tiny"})
+        assert reply.status_code == 422 and "playlist" in reply.text
+    assert client.get("/api/jobs").json()["total"] == 0
+
+
+def test_a_database_from_a_newer_version_is_left_alone(tmp_path):
+    store = job_store.JobStore(tmp_path)
+    store._conn.execute("UPDATE schema_version SET version = ?", (job_store.SCHEMA_VERSION + 1,))
+    store._conn.commit()
+    store._conn.close()
+    with pytest.raises(job_store.StorageError, match="newer STT Studio"):
+        job_store.JobStore(tmp_path)
+    with sqlite3.connect(tmp_path / job_store.DATABASE_NAME) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == job_store.SCHEMA_VERSION + 1

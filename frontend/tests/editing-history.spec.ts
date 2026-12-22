@@ -118,6 +118,7 @@ test('splits at the cursor, merges, undoes and redoes', async ({ page }) => {
   await first.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(5, 5))
   await page.getByRole('button', { name: 'Split line at the cursor' }).first().click()
   expect(await texts(page)).toEqual(['good', 'morning everyone', 'send the budget', 'by friday please'])
+  await expect(page.locator('.segment-row textarea').first()).toBeFocused() // the mouse click must not take the cursor out of the line
   await page.getByRole('button', { name: 'Undo edit' }).click()
   expect(await texts(page)).toEqual(original.map(row => row.text))
   await page.getByRole('button', { name: 'Redo edit' }).click()

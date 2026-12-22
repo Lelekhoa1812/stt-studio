@@ -41,7 +41,7 @@ The server requires both `ffprobe` and `ffmpeg`. It probes duration before decod
 
 `scripts/stt_cli.py` wraps this API for scripts and AI agents: it probes media, extracts video audio, splits long recordings at pauses into chunks, retries when the worker is busy, and writes the same export formats. `skills/stt-studio/` contains agent instructions and a full [API reference](../skills/stt-studio/API_REFERENCE.md). The CLI needs only the Python standard library plus `ffmpeg`/`ffprobe` on `PATH`, and reads `STT_STUDIO_URL` (default `http://127.0.0.1:8765`).
 
-Invalid job parameters return `422`, missing jobs `404`, uploads over the configured size limit `413`, busy job queue `429`, rejected remote connections/origins `403`, and model-load failures `503`. Audio inspection and decode errors appear on the job's `error` field. A `404` means the id is unknown or was deleted; `503` means local job storage is unavailable.
+Playlist files (such as `.m3u8`) are refused with `422`, because reading one could open other files on this Mac. Invalid job parameters return `422`, missing jobs `404`, uploads over the configured size limit `413`, busy job queue `429`, rejected remote connections/origins `403`, and model-load failures `503`. Audio inspection and decode errors appear on the job's `error` field. A `404` means the id is unknown or was deleted; `503` means local job storage is unavailable.
 
 ## Storage
 

@@ -192,10 +192,10 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
 .toggle-row > span:first-child { display: flex; flex-direction: column; gap: 3px; flex: 1; }
 .toggle-row strong { font-size: 13px; font-weight: 550; }
 .toggle-row small { font-size: 12px; color: var(--muted); }
-.radix-switch { height: 22px; width: 38px; flex: 0 0 auto; background: var(--raised); border: 1px solid var(--control); border-radius: 999px; cursor: pointer; transition: background .15s, border-color .15s; }
+.radix-switch { height: 24px; width: 40px; flex: 0 0 auto; background: var(--raised); border: 1px solid var(--control); border-radius: 999px; cursor: pointer; transition: background .15s, border-color .15s; }
 .radix-switch[data-state=checked] { background: var(--accent-strong); border-color: var(--accent-strong); }
-.radix-switch-thumb { display: block; width: 14px; height: 14px; background: var(--control); border-radius: 50%; transition: transform .15s; transform: translateX(3px); }
-.radix-switch[data-state=checked] .radix-switch-thumb { background: var(--panel); transform: translateX(19px); }
+.radix-switch-thumb { display: block; width: 16px; height: 16px; background: var(--control); border-radius: 50%; transition: transform .15s; transform: translateX(3px); }
+.radix-switch[data-state=checked] .radix-switch-thumb { background: var(--panel); transform: translateX(20px); }
 .prompt-field textarea { resize: vertical; min-height: 58px; }
 .custom-model-input { display: flex; gap: 8px; }
 .model-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; }
