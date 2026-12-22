@@ -149,6 +149,7 @@ test('renames a speaker, keeps the original label, and keeps the name after save
 })
 
 test('exports unrenamed JSON in the backend shape and prefixes names in TXT, SRT and JSON', async ({ page }) => {
+  await page.route('**/api/jobs/job-speakers-1/speaker-names', route => route.fulfill({ json: { speaker_names: route.request().postDataJSON().names } }))
   await transcribeLabelled(page)
   expect(await exportText(page, /Segment data/)).toBe(
     '[\n  {\n    "start": 0.25,\n    "end": 1.5,\n    "text": "hello world",\n    "speaker": "Speaker 1"\n  },\n  {\n    "start": 1.75,\n    "end": 3.0,\n    "text": "local speech recognition",\n    "speaker": "Speaker 2"\n  }\n]\n',

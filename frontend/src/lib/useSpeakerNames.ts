@@ -17,7 +17,7 @@ export function useSpeakerNames(jobId: string | undefined, onSaved: (jobId: stri
   const waiting = useRef(new Map<string, SpeakerNames>())
   const [changes, setChanges] = useState(0), [failed, setFailed] = useState<string>()
   const queue = useRef<Promise<void>>(Promise.resolve())
-  const retry = useRef<number>()
+  const retry = useRef<number | undefined>(undefined)
   const shown = useRef(jobId), savedCallback = useRef(onSaved)
   shown.current = jobId; savedCallback.current = onSaved
 

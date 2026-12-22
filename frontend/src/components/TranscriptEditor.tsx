@@ -8,7 +8,7 @@ import type { Player } from '@/lib/usePlayer'
 import type { Transcript } from '@/lib/useTranscript'
 
 type Props = {
-  transcript: Transcript; filtered: Segment[]; query: string; onQuery: (value: string) => void; searchRef: RefObject<HTMLInputElement>
+  transcript: Transcript; filtered: Segment[]; query: string; onQuery: (value: string) => void; searchRef: RefObject<HTMLInputElement | null>
   names: Names; namesUnsaved: boolean; onRename: (label: string, name: string) => void
   player: Player; editable: boolean; busy: boolean; selectedId: string | null
   storageText: string; onReload: () => void; onRestore?: () => void

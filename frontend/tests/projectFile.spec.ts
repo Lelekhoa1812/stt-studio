@@ -15,7 +15,7 @@ function input(overrides: Partial<Parameters<typeof encodeProjectFile>[0]> = {})
   }
 }
 
-async function bytesOf(blob: Blob): Promise<Uint8Array> {
+async function bytesOf(blob: Blob): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await blob.arrayBuffer())
 }
 
