@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, sendJson } from './api'
-import { claimDraft, dropDraft, dropSavedText, editorId, projectKey, saveDraft, type Draft } from './session'
+import { dropDraft, dropSavedText, editorId, newDraftId, projectKey, saveDraft, type Draft } from './session'
 import { sameTranscript, toStored, type Segment } from './transcript'
 
 const SAVE_DELAY_MS = 800
@@ -15,8 +15,9 @@ const flat = (names: Names) => JSON.stringify(Object.entries(names).filter(([, n
 export type SaveState = 'clean' | 'pending' | 'saving' | 'saved' | 'failed' | 'conflict' | 'gone'
 // The copy the engine holds. `editedAt` is sent back on save, so a newer edit from another window is not overwritten.
 // A saved project (`local`) is never sent to the engine: its edits are only kept as a draft until the person saves it.
-type Stored = { local?: boolean; names?: string; jobId: string; rows: Segment[]; editedAt: number | null | undefined }
-// `settled`: the person chose this version, so edits in conflict with it can go.
+// `dropped`: the person chose another version, so a save still on its way that fails must not bring these edits back.
+type Stored = { draftId: string; dropped?: boolean; local?: boolean; names?: string; jobId: string; rows: Segment[]; editedAt: number | null | undefined }
+// `settled`: this version replaces the edits on screen, which can go.
 // `from`: a recovered draft whose edits are shown on top of `rows`.
 type Load = { from?: Draft; projectId?: string; names?: Names; settled?: boolean; jobId?: string; editedAt?: number | null; unsaved?: Segment[] }
 type History = { past: Segment[][]; rows: Segment[]; future: Segment[][] }
@@ -35,10 +36,8 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
   const callbacks = useRef({ onSaved, onLost })
   useEffect(() => { callbacks.current = { onSaved, onLost } })
   const [saves, setSaves] = useState(0)
-  // The transcripts whose draft this editor wrote. Another window, or an earlier visit, may own the others.
-  const drafted = useRef(new Set<string>())
   const owner = editorId(kind)
-  const dropOwnDraft = useCallback((id: string) => { if (drafted.current.delete(id)) dropDraft({ jobId: id, owner }) }, [owner])
+  const dropOwnDraft = useCallback((target: Stored) => dropDraft({ id: target.draftId }), [])
   latest.current = history.rows
   const latestNames = useRef(names)
   latestNames.current = names
@@ -47,8 +46,8 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
   saveBlocked.current = saveState
 
   const keepDraft = useCallback((target: Stored, rows: Segment[]): Draft => {
-    const draft = { owner, jobId: target.jobId, baseline: target.rows, segments: rows, savedAt: Date.now(), editedAt: target.editedAt, ...(target.local ? { names: latestNames.current } : {}) }
-    drafted.current.add(target.jobId); saveDraft(draft)
+    const draft = { id: target.draftId, owner, jobId: target.jobId, baseline: target.rows, segments: rows, savedAt: Date.now(), editedAt: target.editedAt, ...(target.local ? { names: latestNames.current } : {}) }
+    saveDraft(draft)
     return draft
   }, [owner])
 
@@ -67,16 +66,17 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
         // Counting the save re-checks the lines on screen: an undo made while it ran has to be sent as well.
         if (stored.current === target) { setEditedAt(reply.edited_at); setSaveState(latest.current === rows ? 'saved' : 'pending'); setSaves(count => count + 1) }
         if (stored.current !== target || latest.current === rows) {
-          dropOwnDraft(target.jobId)
+          dropOwnDraft(target)
           dropSavedText(target.jobId, rows)
         }
         callbacks.current.onSaved(target.jobId, rows, reply.edited_at)
       } catch (error) {
+        if (target.dropped) return
         const status = (error as { status?: number }).status ?? 0
         if (status === 404 && kind === 'workspace' && stored.current === target) {
           // Deleted elsewhere: only this window has the text now, so it is kept like unsaved project edits.
-          dropOwnDraft(target.jobId)
-          stored.current = { local: true, jobId: projectKey(`deleted-${target.jobId}`), rows: target.rows, names: flat(latestNames.current), editedAt: null }
+          dropOwnDraft(target)
+          stored.current = { draftId: newDraftId(), local: true, jobId: projectKey(`deleted-${target.jobId}`), rows: target.rows, names: flat(latestNames.current), editedAt: null }
           keepDraft(stored.current, latest.current); setSaveState('gone'); setSaves(count => count + 1)
           return
         }
@@ -95,7 +95,7 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
       const target = stored.current
       if (!target) return
       if (!unchanged(target, history.rows)) keepDraft(target, history.rows)
-      else dropOwnDraft(target.jobId)
+      else dropOwnDraft(target)
     }, DRAFT_DELAY_MS)
     return () => window.clearTimeout(timer)
   }, [history.rows, nameKey, saves, keepDraft, dropOwnDraft])
@@ -133,13 +133,13 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
   const load = useCallback((rows: Segment[], { jobId, editedAt: at, from, unsaved = from?.segments, projectId, names: savedNames, settled }: Load = {}) => {
     const leaving = stored.current
     // A conflict was never settled, so those edits are kept for recovery instead of being saved over the other version.
-    if (leaving?.local) dropOwnDraft(leaving.jobId)  // the person was asked before a project's edits are replaced
-    else if (leaving && saveBlocked.current === 'conflict' && !settled) callbacks.current.onLost(keepDraft(leaving, latest.current))
-    else if (leaving && saveBlocked.current === 'conflict') dropOwnDraft(leaving.jobId)
+    // The person was asked before a project's edits are replaced.
+    if (leaving && (leaving.local || settled)) { leaving.dropped = true; dropOwnDraft(leaving) }
+    else if (leaving && saveBlocked.current === 'conflict') callbacks.current.onLost(keepDraft(leaving, latest.current))
     else void flush()
-    stored.current = jobId ? { jobId, rows, editedAt: at } : projectId ? { local: true, jobId: projectKey(projectId), rows, names: flat(savedNames ?? {}), editedAt: at ?? null } : null
-    if (unsaved && stored.current) drafted.current.add(stored.current.jobId)
-    if (from && stored.current) claimDraft(from, owner)
+    const draftId = from?.id ?? newDraftId()
+    stored.current = jobId ? { draftId, jobId, rows, editedAt: at } : projectId ? { draftId, local: true, jobId: projectKey(projectId), rows, names: flat(savedNames ?? {}), editedAt: at ?? null } : null
+    if (from) saveDraft({ ...from, owner })  // other windows stop offering it
     typing.current = { key: '', at: 0 }
     saveBlocked.current = 'clean'
     setSaveState('clean'); setEditedAt(at ?? null)
@@ -154,16 +154,16 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
    *  saved project when there is one, so only edits that project lacks are written to this browser. */
   const detach = useCallback((project?: { id: string; rows: Segment[]; names?: Names; savedAt?: number }) => {
     const id = stored.current?.jobId
-    if (id) dropOwnDraft(id)
-    stored.current = { local: true, jobId: projectKey(project?.id ?? `deleted-${id}`), rows: project?.rows ?? latest.current, names: flat(project?.names ?? latestNames.current), editedAt: project?.savedAt ?? null }
+    if (stored.current) dropOwnDraft(stored.current)
+    stored.current = { draftId: newDraftId(), local: true, jobId: projectKey(project?.id ?? `deleted-${id}`), rows: project?.rows ?? latest.current, names: flat(project?.names ?? latestNames.current), editedAt: project?.savedAt ?? null }
     setSaves(count => count + 1); saveBlocked.current = 'gone'; setSaveState('gone')
   }, [dropOwnDraft])
 
   /** The screen was just saved as a project. Edits from here on are measured against that copy. */
   const savedAsProject = useCallback((projectId: string, savedAt: number) => {
     if (stored.current && !stored.current.local) return  // the engine keeps this transcript
-    if (stored.current) dropOwnDraft(stored.current.jobId)
-    stored.current = { local: true, jobId: projectKey(projectId), rows: latest.current, names: flat(latestNames.current), editedAt: savedAt }
+    if (stored.current) dropOwnDraft(stored.current)
+    stored.current = { draftId: newDraftId(), local: true, jobId: projectKey(projectId), rows: latest.current, names: flat(latestNames.current), editedAt: savedAt }
   }, [dropOwnDraft])
 
   /** Edits on screen that are not saved yet, or null. */

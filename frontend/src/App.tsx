@@ -19,7 +19,7 @@ import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/
 import { capabilitiesOf, customModel, modelList, presets, REPOSITORY_ID, type Model } from '@/lib/models'
 import { MAX_SPEAKER_NAME, PROJECT_FILE_EXTENSION, ProjectFileError, decodeProjectFile, encodeProjectFile, projectFileName } from '@/lib/projectFile'
 import { readProjects, removeProject, writeProject, type Project } from '@/lib/projects'
-import { abandonedDrafts, dropDraft, dropDraftsOf, projectKey, projectOf, sameDraft, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, writeRunningJob, type Draft } from '@/lib/session'
+import { abandonedDrafts, dropDraft, dropDraftsOf, projectKey, projectOf, sameDraft, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, stillOffered, watchDrafts, writeRunningJob, type Draft } from '@/lib/session'
 import { normalizeSegments, sameTranscript, timecode, type Segment } from '@/lib/transcript'
 import { transcriptDigest } from '@/lib/transcriptDigest'
 import { speakerDisplayName, toTxt } from '@/lib/transcriptExport'
@@ -108,7 +108,7 @@ export default function App() {
     if (job?.id === draft.jobId && workspace.latest.current === handedOver.current) workspace.load(draft.baseline, { jobId: draft.jobId, editedAt: draft.editedAt ?? null, from: draft, settled: true })
     else offerDraft(draft)
   }
-  const saved = useTranscript('history', (id, rows, editedAt) => { settleDraft(id, rows); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt, settled: true }) }, returnEdits)
+  const saved = useTranscript('history', (id, rows, editedAt) => { settleDraft(id, rows); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt, settled: !workspace.pendingEdits() || workspace.latest.current === handedOver.current }) }, returnEdits)
   const savedNames = useSpeakerNames(viewed?.id, (id, names) => { storeNames(id, names); if (job?.id === id) workspaceNames.load(names) })
   const segments = workspace.rows, speakerNames = workspaceNames.names
 
@@ -255,6 +255,7 @@ export default function App() {
     const offer = async () => {
       for (const draft of await abandonedDrafts(() => offerLeftovers.current())) {
         const found = online && !projectOf(draft.jobId) ? await api<Job>(`/api/jobs/${encodeURIComponent(draft.jobId)}`).catch(() => null) : null
+        if (!stillOffered(draft)) continue  // settled while that was loading
         if (found && sameTranscript(jobRows(found), draft.segments)) { dropDraft(draft); forgetDraft(draft) }
         else offerDraft(draft)
       }
@@ -262,7 +263,11 @@ export default function App() {
     const again = () => void offer()
     offerLeftovers.current = again; again()
     window.addEventListener('focus', again)
-    return () => window.removeEventListener('focus', again)
+    const unwatch = watchDrafts(() => {
+      setDrafts(list => list.every(stillOffered) ? list : list.filter(stillOffered))
+      void abandonedDrafts(() => offerLeftovers.current())  // offered here once that window closes
+    })
+    return () => { window.removeEventListener('focus', again); unwatch() }
   }, [engineKnown, online])
   const draft = drafts[0]
   const discardDraft = () => { if (draft) { dropDraft(draft); forgetDraft(draft) } }
@@ -282,9 +287,9 @@ export default function App() {
     }
     // The saved job brings its speaker names, file name and AI results. Without it only the text can be recovered.
     const found = await api<Job>(`/api/jobs/${encodeURIComponent(draft.jobId)}`).catch(() => null)
-    if (jobRef.current && isActive(jobRef.current.status)) return  // a run started while this was loading
+    if (jobRef.current && isActive(jobRef.current.status) || !stillOffered(draft)) return  // a run started, or another window took it, while this was loading
     // Audio in the workspace belongs to another file unless this draft is the transcript already on screen.
-    if (jobRef.current?.id !== draft.jobId) clearWorkspace(); else workspace.load([], { settled: true })
+    if (jobRef.current?.id !== draft.jobId) clearWorkspace(); else workspace.load([], { settled: workspace.saveState === 'conflict' })  // asked about in a conflict; otherwise offered if they cannot be saved
     // The job is loaded from the draft here, so the effect above must not overwrite the edits.
     hydratedJobId.current = draft.jobId
     setJob({ ...(found ?? { id: draft.jobId, status: 'completed' }), segments: draft.baseline })
@@ -590,7 +595,7 @@ export default function App() {
             {modelsError&&health==='online'&&<p className="subtle-error">Model list unavailable. Showing common models.</p>}
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
-          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } if (job?.id === id) { const project = projectId ? projectList.find(item => item.id === projectId) : undefined; workspace.detach(project && { id: project.id, rows: normalizeSegments(project.segments), names: project.speakerNames, savedAt: openedSavedAt.current }); updateJob(id, prev => ({ ...prev, has_audio: false })) } dropDraftsOf(id); setDrafts(list => list.filter(item => item.jobId !== id)) }}/>}
+          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } if (job?.id === id) { const project = projectId ? projectList.find(item => item.id === projectId) : undefined; workspace.detach(project && { id: project.id, rows: normalizeSegments(project.segments), names: project.speakerNames, savedAt: openedSavedAt.current }); updateJob(id, prev => ({ ...prev, has_audio: false })) } void dropDraftsOf(id); setDrafts(list => list.filter(item => item.jobId !== id)) }}/>}
           <section className="panel transcript-panel" aria-labelledby="transcript-heading"><div className="transcript-head"><div className="transcript-title"><h2 id="transcript-heading">{historyOpen ? 'Saved transcript' : 'Transcript'}</h2>{panelSegments.length>0&&<span className="segment-count">{panelSegments.length} segments</span>}{shownJob?.task==='translate'&&<span className="segment-count">Translated to English</span>}</div><div className="output-actions"><button className="icon-button" disabled={!panelSegments.length} onClick={copy} title="Copy transcript" aria-label="Copy transcript"><Copy size={16}/></button><ExportMenu rows={panelSegments} names={panelNames} filename={panelFilename} onError={e=>setError(prettyError(e))}/></div></div>
               {historyOpen&&viewed&&(viewed.has_audio
                 ? <div className="saved-audio"><AudioPlayer player={savedPlayer} name={viewedName}/><button type="button" className="icon-button" onClick={()=>setAudioConfirm(true)} aria-label="Delete the kept audio" title="Delete the kept audio"><Trash2 size={16}/></button></div>

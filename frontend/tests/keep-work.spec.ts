@@ -434,3 +434,81 @@ test('recovered text whose transcript was deleted elsewhere can be saved with it
   await page.reload(); await openProject(page)
   await expect(line(page)).toHaveValue('later edit')
 })
+
+const savesFail = (page: Page) => page.route('**/api/jobs/job-1/segments', route => route.fulfill({ status: 503, json: { detail: 'down' } }))
+const leftover = (text: string, owner: string) => ({ owner, jobId: 'job-1', baseline: rows.map((row, i) => ({ ...row, id: String(i) })), segments: rows.map((row, i) => ({ ...row, id: String(i), text: i ? row.text : text })), savedAt: 1, editedAt: null })
+async function openWithLeftovers(page: Page, ...drafts: unknown[]) {
+  await page.goto('/')
+  await page.evaluate(list => localStorage.setItem('sttStudio.draft', JSON.stringify(list)), drafts)
+  await page.reload()
+  await expect(page.getByText('Recovered unsaved edits')).toBeVisible()
+}
+
+test('restoring a second recovered draft of a transcript keeps the first', async ({ page }) => {
+  await engine(page); await savesFail(page)
+  await openWithLeftovers(page, leftover('words one', 'gone-1/workspace'), leftover('words two', 'gone-2/workspace'))
+  const restore = page.getByRole('button', { name: 'Restore', exact: true })
+  await restore.click()
+  await expect(line(page)).toHaveValue(/^words /)
+  const first = await line(page).inputValue(), second = first === 'words one' ? 'words two' : 'words one'
+  await restore.click()
+  await expect(line(page)).toHaveValue(second)
+  await expect(restore).toBeVisible()
+  expect(await draftText(page)).toContain(first)
+  // Discarding the one on offer leaves the text being edited alone.
+  await page.getByRole('button', { name: 'Discard', exact: true }).click()
+  await expect.poll(() => draftText(page)).not.toContain(first)
+  expect(await draftText(page)).toContain(second)
+})
+
+test('a recovery notice goes away once another window discarded or restored the draft', async ({ page, context }) => {
+  await engine(page)
+  const other = await context.newPage()
+  await engine(other)
+  for (const answer of ['Discard', 'Restore']) {
+    await openWithLeftovers(page, leftover('left over', 'gone/workspace'))
+    await other.goto('/')
+    await expect(other.getByText('Recovered unsaved edits')).toBeVisible()
+    await page.getByRole('button', { name: answer, exact: true }).click()
+    await expect(other.getByText('Recovered unsaved edits')).toBeHidden()
+  }
+})
+
+test('a draft discarded while the engine is slow to answer stays discarded', async ({ page }) => {
+  const { job } = await engine(page)
+  await openWithLeftovers(page, leftover('left over', 'gone/workspace'))
+  let answered = false
+  await page.route(/\/api\/jobs\/job-1$/, async route => { await new Promise(done => setTimeout(done, 400)); await route.fulfill({ json: job }); answered = true })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.getByRole('button', { name: 'Discard', exact: true }).click()
+  await expect.poll(() => answered).toBe(true)
+  await page.waitForTimeout(200)
+  await expect(page.getByText('Recovered unsaved edits')).toBeHidden()
+})
+
+test('edits carried on in History while saves fail are not offered again as recovered', async ({ page }) => {
+  await engine(page); await transcribe(page); await savesFail(page)
+  await line(page).fill('typed in the workspace')
+  await expect.poll(() => draftText(page)).toContain('typed in the workspace')
+  await history(page); await openJob(page)
+  await line(page).fill('typed in History')
+  await workspace(page)
+  await expect(line(page)).toHaveValue('typed in History')
+  await expect.poll(() => draftText(page)).not.toContain('typed in the workspace')
+  await expect(page.getByText('Recovered unsaved edits')).toBeHidden()
+})
+
+test('deleting a transcript leaves the edits another open window is still making', async ({ page, context }) => {
+  await engine(page); await savesFail(page)
+  await page.goto('/'); await history(page); await openJob(page)
+  await line(page).fill('still being typed')
+  await expect.poll(() => draftText(page)).toContain('still being typed')
+  const other = await context.newPage()
+  await engine(other)
+  await other.goto('/'); await history(other)
+  await other.getByRole('button', { name: /^Delete/ }).first().click()
+  await other.getByRole('dialog').getByRole('button', { name: /^Delete/ }).click()
+  await expect(other.getByRole('dialog')).toBeHidden()
+  await other.waitForTimeout(300)
+  expect(await draftText(other)).toContain('still being typed')
+})
