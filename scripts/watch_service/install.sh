@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
     cat <<'EOF'
-Usage: install.sh WATCH_DIR OUTPUT_DIR [--format txt|srt|vtt|json] [--model NAME] [--language CODE]
+Usage: install.sh WATCH_DIR OUTPUT_DIR [--format txt|srt|vtt|json|md|docx] [--model NAME] [--language CODE]
                   [--diarize] [--beam-size N] [--no-vad] [--prompt TEXT] [--compute-type TYPE]
                   [--chunk-seconds SECONDS] [--runtime NAME] [--interval SECONDS] [--url URL]
 

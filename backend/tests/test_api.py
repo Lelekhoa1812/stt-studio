@@ -310,7 +310,8 @@ def test_job_transcribes_upload_and_returns_segment_metadata(monkeypatch):
     audio, options = made[("tiny", "int8")].calls[0]
     assert len(audio) == 2
     assert type(audio).__name__ == "memmap"
-    assert options == {"language": "vi", "beam_size": 3, "vad_filter": True, "initial_prompt": "names"}
+    assert options == {"language": "vi", "beam_size": 3, "vad_filter": True, "initial_prompt": "names",
+                       "task": "transcribe"}
 
 
 def test_invalid_settings_empty_upload_unknown_job_and_remote_origin():

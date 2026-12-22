@@ -40,7 +40,7 @@
             "wordTimestamps": false,
             "diarization": true,
             "hotwords": false,
-            "translation": false
+            "translation": true
           },
           "emits": {
             "segments": true,
@@ -96,7 +96,7 @@
             "wordTimestamps": false,
             "diarization": true,
             "hotwords": false,
-            "translation": false
+            "translation": true
           },
           "emits": {
             "segments": true,
@@ -152,7 +152,7 @@
             "wordTimestamps": false,
             "diarization": true,
             "hotwords": false,
-            "translation": false
+            "translation": true
           },
           "emits": {
             "segments": true,
@@ -208,7 +208,7 @@
             "wordTimestamps": false,
             "diarization": true,
             "hotwords": false,
-            "translation": false
+            "translation": true
           },
           "emits": {
             "segments": true,
@@ -264,7 +264,7 @@
             "wordTimestamps": false,
             "diarization": true,
             "hotwords": false,
-            "translation": false
+            "translation": true
           },
           "emits": {
             "segments": true,
@@ -292,7 +292,7 @@
             "wordTimestamps": false,
             "diarization": true,
             "hotwords": false,
-            "translation": false
+            "translation": true
           },
           "emits": {
             "segments": true,
@@ -320,7 +320,7 @@
             "wordTimestamps": false,
             "diarization": true,
             "hotwords": false,
-            "translation": false
+            "translation": true
           },
           "emits": {
             "segments": true,

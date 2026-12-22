@@ -216,7 +216,7 @@ def test_accepts_loopback_url_and_passes_it_to_the_watcher(ctx, url):
 
 
 @requires_macos
-@pytest.mark.parametrize("extra", [["--format", "docx"], ["--interval", "0"], ["--interval", "nan"],
+@pytest.mark.parametrize("extra", [["--format", "pdf"], ["--interval", "0"], ["--interval", "nan"],
                                    ["--interval", "soon"]])
 def test_refuses_bad_format_or_interval(ctx, extra):
     result = run(ctx, "install.sh", str(ctx.watch), str(ctx.output), *extra)

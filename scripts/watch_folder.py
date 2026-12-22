@@ -154,19 +154,19 @@ def output_name(stem: str, number: int, fmt: str) -> str:
     return f"{stem}.{fmt}" if number == 1 else f"{stem}-{number}.{fmt}"
 
 
-def publish_exact(text: str, target: Path) -> bool:
+def publish_exact(body: bytes, target: Path) -> bool:
     """Write a transcript to exactly this name. Returns False if the name is already taken. Never overwrites."""
     staged = target.parent / f".{target.stem}.{uuid.uuid4().hex}.tmp"
     try:
-        staged.write_text(text, encoding="utf-8")
+        staged.write_bytes(body)
         try:
             os.link(staged, target)  # atomic, and fails if the name is already taken
         except FileExistsError:
             return False
         except OSError:  # volumes without hard links: claim the name exclusively instead
             try:
-                with target.open("x", encoding="utf-8") as handle:
-                    handle.write(text)
+                with target.open("xb") as handle:
+                    handle.write(body)
             except FileExistsError:
                 return False
             except BaseException:
@@ -202,6 +202,8 @@ def transcribe_args(args: argparse.Namespace) -> argparse.Namespace:
         argv += ["--language", args.language]
     if args.diarize:
         argv.append("--diarize")
+    if args.translate:
+        argv.append("--translate")
     if args.beam_size is not None:
         argv += ["--beam-size", str(args.beam_size)]
     if args.no_vad:
@@ -377,14 +379,14 @@ class Watcher:
         return json.loads(stdout.getvalue())["files"][0]
 
     def _complete(self, candidate: _Candidate, record: dict) -> None:
-        text = stt_cli.exporters.render(record["segments"], self.format)
-        digest = _sha256(text.encode("utf-8"))
-        target = self._publish(candidate, text, digest)
+        body = stt_cli.exporters.render_bytes(record["segments"], self.format, title=candidate.path.stem)
+        digest = _sha256(body)
+        target = self._publish(candidate, body, digest)
         self.state.record(candidate.key, "completed", output=str(target), digest=digest)
         self.failed.discard(candidate.key)
         log(f"completed: {candidate.name} -> {target.name} ({len(record['segments'])} segments)")
 
-    def _publish(self, candidate: _Candidate, text: str, digest: str) -> Path:
+    def _publish(self, candidate: _Candidate, body: bytes, digest: str) -> Path:
         """Record the chosen name as 'publishing' BEFORE writing, then write it. If the state save fails, nothing
         has been written yet, so the retry cannot create a second copy. Names that are taken are skipped."""
         number = 1
@@ -396,7 +398,7 @@ class Watcher:
             self.state.record(candidate.key, "publishing", output=str(target), digest=digest,
                               attempts=self._attempts_so_far(candidate.key))
             try:
-                if publish_exact(text, target):
+                if publish_exact(body, target):
                     return target
             except OSError as exc:
                 raise _PublishError(f"could not write {target.name}: {exc.strerror or exc}") from None
@@ -433,6 +435,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Label speakers (local pyannote). Needs HF_TOKEN on the server; files are not split")
     parser.add_argument("--beam-size", type=int, default=None, help="1-20 (default: 5)")
     parser.add_argument("--no-vad", action="store_true", help="Disable voice-activity filtering")
+    parser.add_argument("--translate", action="store_true",
+                        help="Write English text instead of the spoken language (multilingual Whisper models only)")
     parser.add_argument("--prompt", default=None, help="Vocabulary hint, e.g. names and jargon")
     parser.add_argument("--compute-type", default=None,
                         help="int8, int8_float16, float16 or float32 (default: int8)")

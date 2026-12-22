@@ -39,7 +39,7 @@ def test_jobs_list_passes_paging_and_prints_a_table(api, capsys):
     routes[("GET", "/api/jobs")] = {"jobs": [JOB], "total": 3, "limit": 5, "offset": 1}
     assert cli.main(["jobs", "list", "--limit", "5", "--offset", "1"]) == 0
     out = capsys.readouterr().out
-    assert sent[0]["params"] == {"limit": 5, "offset": 1}
+    assert sent[0]["params"] == {"limit": 5, "offset": 1, "q": None}
     assert JOB["id"] in out and "completed" in out and "meeting.wav" in out
     assert "Showing 2-2 of 3 job(s)." in out
     assert "{" not in out  # human output, not JSON
@@ -49,7 +49,7 @@ def test_jobs_list_defaults_to_fifty_from_the_start(api, capsys):
     routes, sent = api
     routes[("GET", "/api/jobs")] = {"jobs": [], "total": 0, "limit": 50, "offset": 0}
     assert cli.main(["jobs", "list"]) == 0
-    assert sent[0]["params"] == {"limit": 50, "offset": 0}
+    assert sent[0]["params"] == {"limit": 50, "offset": 0, "q": None}
     assert "No jobs stored." in capsys.readouterr().out
 
 
@@ -372,13 +372,14 @@ def test_batch_status_done_batch_returns_immediately_with_wait(api, capsys):
     done = {**BATCH, "done": True}
     routes[("GET", f"/api/batches/{BATCH['id']}")] = done
     assert cli.main(["batch", "status", BATCH["id"], "--wait", "30"]) == 0
-    assert len(sent) == 1
+    # Every poll is light; the transcripts are read once, at the end.
+    assert [request["params"] for request in sent] == [{"segments": "false"}] * 1 + [None]
     assert json.loads(capsys.readouterr().out)["done"] is True
 
 
 def test_batch_status_wait_exits_0_when_done_on_the_second_poll(api, capsys, monkeypatch):
     routes, sent = api
-    responses = [{**BATCH, "done": False}, {**BATCH, "done": True}]
+    responses = [{**BATCH, "done": False}, {**BATCH, "done": True}, {**BATCH, "done": True}]
     routes[("GET", f"/api/batches/{BATCH['id']}")] = lambda: responses.pop(0)
     clock = {"t": 0.0}
 
@@ -388,7 +389,8 @@ def test_batch_status_wait_exits_0_when_done_on_the_second_poll(api, capsys, mon
     monkeypatch.setattr(cli.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(cli.time, "sleep", advance_sleep)
     assert cli.main(["batch", "status", BATCH["id"], "--wait", "10"]) == 0
-    assert len(sent) == 2
+    # Every poll is light; the transcripts are read once, at the end.
+    assert [request["params"] for request in sent] == [{"segments": "false"}] * 2 + [None]
     assert json.loads(capsys.readouterr().out)["done"] is True
 
 
@@ -403,7 +405,8 @@ def test_batch_status_wait_exits_1_when_the_batch_stays_running(api, capsys, mon
     monkeypatch.setattr(cli.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(cli.time, "sleep", advance_sleep)
     assert cli.main(["batch", "status", BATCH["id"], "--wait", "2"]) == 1
-    assert len(sent) == 3
+    # Every poll is light; the transcripts are read once, at the end.
+    assert [request["params"] for request in sent] == [{"segments": "false"}] * 3 + [None]
     assert json.loads(capsys.readouterr().out)["done"] is False
 
 
@@ -467,3 +470,16 @@ def test_ai_items_that_are_not_a_list_fall_back_to_the_text(api, capsys):
     routes[("POST", "/api/jobs/job-1/ai")] = {"mode": "summary_cited", "text": "fallback text", "items": "abc"}
     assert cli.main(["ai", "summary-cited", "job-1"]) == 0
     assert capsys.readouterr().out == "fallback text\n"
+
+
+def test_job_and_transcribe_options_reach_the_server_fields(api, tmp_path, capsys):
+    routes, sent = api
+    routes[("GET", "/api/jobs")] = {"jobs": [{**JOB, "match": {"start": 65.0, "text": "the budget"}}], "total": 1}
+    assert cli.main(["jobs", "list", "--search", "budget"]) == 0
+    assert sent[0]["params"]["q"] == "budget" and "00:01:05  the budget" in capsys.readouterr().out
+
+    args = cli.build_parser().parse_args(["transcribe", "a.wav", "--translate", "--keep-audio"])
+    fields = cli._model_fields(args)
+    assert fields["task"] == "translate" and fields["keep_audio"] is True
+    plain = cli._model_fields(cli.build_parser().parse_args(["transcribe", "a.wav"]))
+    assert plain["task"] == "transcribe" and plain["keep_audio"] is False

@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import app as app_module
+from backend import job_store
 from backend.app import FasterWhisperAdapter, MlxAudioAdapter, ModelManager, create_app
 
 
@@ -190,7 +191,7 @@ def test_version_two_database_is_rebuilt_and_keeps_its_jobs(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(data_dir / "stt-studio.sqlite")
     db.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
-    for statement in app_module.SCHEMA_STATEMENTS + app_module.SCHEMA_MIGRATIONS[2]:
+    for statement in job_store.SCHEMA_STATEMENTS + job_store.SCHEMA_MIGRATIONS[2]:
         db.execute(statement)
     db.execute("INSERT INTO schema_version (version) VALUES (2)")
     segments = json.dumps([{"start": 0.0, "end": 1.0, "text": "kept", "avg_logprob": None, "no_speech_prob": None}])
@@ -208,7 +209,7 @@ def test_version_two_database_is_rebuilt_and_keeps_its_jobs(data_dir):
 
     db = sqlite3.connect(data_dir / "stt-studio.sqlite")
     try:
-        assert db.execute("SELECT version FROM schema_version").fetchall() == [(4,)]
+        assert db.execute("SELECT version FROM schema_version").fetchall() == [(5,)]
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
         assert db.execute("SELECT name FROM sqlite_master WHERE name = 'jobs_created_at'").fetchone() is not None
         # NULL controls must be accepted once the table has been rebuilt.
@@ -253,9 +254,12 @@ def test_runtime_flags_match_what_each_adapter_applies():
     qwen = entries["qwen3-asr-0.6b-mlx-8bit"]
     assert qwen["controls"]["language"] and not qwen["controls"]["vad"] and not qwen["controls"]["initialPrompt"]
     assert not qwen["cancellation"]
-    # Nothing in this catalog asks the runtimes for word timestamps, hotwords or translation.
+    # Nothing in this catalog asks the runtimes for word timestamps or hotwords.
     assert not any(model["controls"]["wordTimestamps"] or model["controls"]["hotwords"]
-                   or model["controls"]["translation"] for _family, model in _catalog_entries())
+                   for _family, model in _catalog_entries())
+    # Whisper's turbo, distilled and English-only checkpoints were not trained to translate.
+    assert {id for id, model in entries.items() if model["controls"]["translation"]} == {
+        "tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3"}
 
 
 def test_models_endpoint_exposes_controls_and_emits_as_additive_fields():

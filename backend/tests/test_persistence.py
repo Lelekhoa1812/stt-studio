@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from backend import app as app_module
+from backend import job_store
 from backend.app import JobStore, ModelManager, create_app
 from test_api import PausingModel, _wait_for, mock_audio_tools
 
@@ -213,7 +214,7 @@ def test_storage_and_error_bodies_never_contain_absolute_paths(monkeypatch, data
 
     storage = client.get("/api/storage")
     assert storage.json()["data_dir"] == "persist-store"
-    assert set(storage.json()) == {"data_dir", "jobs", "batches", "bytes"}
+    assert set(storage.json()) == {"data_dir", "jobs", "batches", "bytes", "audio_files", "audio_bytes"}
     assert storage.json()["jobs"] == 1 and storage.json()["bytes"] > 0
     bodies = [storage.text,
               client.get("/api/jobs/missing").text,
@@ -251,7 +252,7 @@ def test_store_uses_wal_and_records_its_schema_version(data_dir):
     db = sqlite3.connect(data_dir / "stt-studio.sqlite")
     try:
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert db.execute("SELECT version FROM schema_version").fetchall() == [(4,)]
+        assert db.execute("SELECT version FROM schema_version").fetchall() == [(5,)]
     finally:
         db.close()
 
@@ -286,8 +287,8 @@ def test_restart_recovery_runs_once_per_startup_and_never_during_a_run(monkeypat
 
 def test_default_data_directory_is_the_repository_data_folder(monkeypatch):
     monkeypatch.delenv("WHISPER_DATA_DIR")
-    assert app_module._data_dir() == app_module.DEFAULT_DATA_DIR == app_module.REPO_ROOT / "data"
-    assert app_module._data_dir_label(app_module.DEFAULT_DATA_DIR) == "data"
+    assert app_module._data_dir() == job_store.DEFAULT_DATA_DIR == job_store.REPO_ROOT / "data"
+    assert app_module._data_dir_label(job_store.DEFAULT_DATA_DIR) == "data"
 
 
 def test_wal_and_shm_files_are_private_like_the_database_after_the_first_save(monkeypatch, data_dir):

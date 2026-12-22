@@ -24,10 +24,10 @@ class BatchDeps:
     """What the batch routes need from app.py: its job type, its checks, and its job runner."""
     job_type: type
     find_job: Callable[[str], Any]
-    run_job: Callable[[Any, Path], None]
+    start_job: Callable[[Any, Path], None]
     cancel_queued: Callable[[Any], None]
     store_upload: Callable[[UploadFile], Awaitable[Path]]
-    track_upload: Callable[[Path], None]
+    normalize_task: Callable[[str, str, str], str]
     require_audio: Callable[[list[Path]], None]
     validate_model_settings: Callable[..., tuple[str, str]]
     normalize_language: Callable[[str | None], str | None]
@@ -41,29 +41,40 @@ class BatchDeps:
 
 
 def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
-    def batch_view(batch: dict[str, Any]) -> dict[str, Any]:
-        """A stored batch with its files' current state. The caller must hold jobs_lock."""
-        found = [deps.find_job(job_id) for job_id in batch["job_ids"]]
+    def batch_view(batch: dict[str, Any], *, transcripts: bool = True) -> dict[str, Any]:
+        """A stored batch with its files' current state. The caller must hold jobs_lock.
+
+        Without transcripts the stored text is not read at all, which keeps lists and polling cheap.
+        """
+        if transcripts:
+            found = [deps.find_job(job_id) for job_id in batch["job_ids"]]
+        else:
+            stored = api.state.store.batch_jobs(batch["id"])
+            found = [api.state.jobs.get(job_id) or stored.get(job_id) for job_id in batch["job_ids"]]
         jobs = [job.as_dict() for job in found if job is not None]
+        if not transcripts:
+            for job in jobs:
+                del job["segments"], job["ai_results"]
         counts = {status: 0 for status in ("queued", "running", "completed", "failed", "cancelled")}
         for job in jobs:
             counts[job["status"]] = counts.get(job["status"], 0) + 1
         return {"id": batch["id"], "created_at": batch["created_at"], "total": len(jobs), "counts": counts,
                 "done": all(job["status"] in deps.terminal_statuses for job in jobs), "jobs": jobs}
 
-    def batch_summary(batch_id: str) -> dict[str, Any]:
+    def batch_summary(batch_id: str, *, transcripts: bool = True) -> dict[str, Any]:
         with api.state.jobs_lock:
             batch = api.state.store.load_batch(batch_id)
             if batch is None:
                 raise HTTPException(404, "Batch not found")
-            return batch_view(batch)
+            return batch_view(batch, transcripts=transcripts)
 
     @api.post("/api/batches", status_code=202)
     async def create_batch(files: list[UploadFile] = File(...),
                            model: str = Form(deps.default_model), compute_type: str = Form("int8"),
                            runtime: str | None = Form(None), language: str | None = Form(None),
                            beam_size: int = Form(5), vad_filter: bool = Form(True),
-                           initial_prompt: str | None = Form(None), diarize: bool = Form(False)):
+                           initial_prompt: str | None = Form(None), diarize: bool = Form(False),
+                         task: str = Form("transcribe"), keep_audio: bool = Form(False)):
         if not files:
             raise HTTPException(422, "Choose at least one audio file")
         if len(files) > deps.max_batch_files:
@@ -73,6 +84,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
                                                              available_runtimes=runtimes)
         language = deps.normalize_language(language)
         deps.require_model_language(model, runtime, language)
+        task = deps.normalize_task(task, model, runtime)
         deps.check_initial_prompt(initial_prompt)
         deps.require_diarization(diarize, runtime)
 
@@ -96,7 +108,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         jobs = [deps.job_type(id=str(uuid.uuid4()), model=model, runtime=runtime, compute_type=compute_type,
                               language=language, beam_size=accepted.beam_size, vad_filter=accepted.vad_filter,
                               initial_prompt=accepted.initial_prompt, ignored_controls=accepted.ignored,
-                              filename=name, batch_id=batch_id, diarize=diarize) for name, _ in stored]
+                              filename=name, batch_id=batch_id, diarize=diarize, task=task, keep_audio=keep_audio) for name, _ in stored]
         try:
             with api.state.jobs_lock:
                 if another_job_active():
@@ -110,8 +122,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
             raise
         # One worker runs the batch in submission order; each file keeps its own job status.
         for job, (_, stored_path) in zip(jobs, stored):
-            deps.track_upload(stored_path)
-            api.state.executor.submit(deps.run_job, job, stored_path)
+            deps.start_job(job, stored_path)
         return batch_summary(batch_id)
 
     @api.get("/api/batches")
@@ -119,17 +130,13 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         """Stored batches, newest first, each with its files' metadata but no segments. Read GET /api/batches/{id} for transcripts."""
         with api.state.jobs_lock:
             stored, total = api.state.store.list_batches(limit, offset)
-            summaries = []
-            for batch in stored:
-                summary = batch_view(batch)
-                for job in summary["jobs"]:
-                    del job["segments"], job["ai_results"]
-                summaries.append(summary)
+            summaries = [batch_view(batch, transcripts=False) for batch in stored]
         return {"batches": summaries, "total": total, "limit": limit, "offset": offset}
 
     @api.get("/api/batches/{batch_id}")
-    def get_batch(batch_id: str):
-        return batch_summary(batch_id)
+    def get_batch(batch_id: str, segments: bool = Query(True)):
+        """Counts and per-file state. Poll with ?segments=false, then read the transcripts once."""
+        return batch_summary(batch_id, transcripts=segments)
 
     @api.post("/api/batches/{batch_id}/cancel")
     def cancel_batch(batch_id: str):
@@ -158,9 +165,10 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
             found = [deps.find_job(job_id) for job_id in batch["job_ids"]]
             if any(job is not None and job.status not in deps.terminal_statuses for job in found):
                 raise HTTPException(409, "A file in this batch is queued or running; cancel the batch and wait before deleting it")
-            api.state.store.delete_batch(batch_id)
+            kept = api.state.store.delete_batch(batch_id)
             for job_id in batch["job_ids"]:
                 api.state.jobs.pop(job_id, None)
+        api.state.audio.delete(*kept)
         api.state.store.reclaim()
         return {"id": batch_id, "deleted": True, "jobs_deleted": len(batch["job_ids"])}
 
@@ -172,9 +180,6 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         summary = batch_summary(batch_id)
         if not summary["done"]:
             raise HTTPException(409, "The batch is still running; export once every file has finished")
-        files = summary["jobs"]
-        if fmt == "txt":
-            body = exporters.batch_text(files)
-        else:
-            body = exporters.batch_json(batch_id, datetime.now(timezone.utc).isoformat(), files)
+        body = exporters.render_batch(summary["jobs"], fmt, batch_id=batch_id,
+                                      exported_at=datetime.now(timezone.utc).isoformat())
         return download_response(body, exporters.MEDIA_TYPES[fmt], f"batch-results-{batch_id[:8]}", fmt)

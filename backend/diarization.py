@@ -168,6 +168,13 @@ def stop_diarizer() -> None:
 atexit.register(stop_diarizer)
 
 
+def stop_for_shutdown() -> None:
+    """Stop the resident diarizer without waiting for a request in progress. Its reader then fails and the job ends."""
+    worker = _worker
+    if worker is not None:
+        _kill_group(worker.process)
+
+
 GATED_MESSAGE = (
     "Speaker labelling failed: the Hugging Face token cannot access the gated pyannote models. Accept the terms of "
     "pyannote/speaker-diarization-3.1 and pyannote/segmentation-3.0 on Hugging Face with the account that owns "

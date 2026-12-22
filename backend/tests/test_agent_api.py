@@ -76,8 +76,8 @@ def test_capabilities_lists_limits_formats_and_only_real_routes(monkeypatch):
     client, _ = make_client()
     body = client.get("/api/capabilities").json()
     assert body["service"] == "stt-studio"
-    assert body["export_formats"] == ["txt", "srt", "vtt", "json"]
-    assert body["batch_export_formats"] == ["txt", "json"]
+    assert body["export_formats"] == ["txt", "srt", "vtt", "json", "md", "docx"]
+    assert body["batch_export_formats"] == ["txt", "json", "md", "docx"]
     assert "mp4" in body["accepted_extensions"] and "wav" in body["accepted_extensions"]
     assert body["limits"]["max_audio_seconds"] > 0 and body["limits"]["max_batch_files"] >= 1
     notes = " ".join(body["notes"])
@@ -99,7 +99,7 @@ def test_exporters_use_browser_timestamp_rules():
         {"start": 3723.5, "end": 3725.0, "text": "hello"}, {"start": 4.0, "end": 5.25, "text": "world"}]
     assert exporters.to_srt([]) == "" and exporters.to_vtt([]) == "WEBVTT\n"
     with pytest.raises(ValueError):
-        exporters.render([], "docx")
+        exporters.render([], "pdf")
 
 
 def test_job_export_serves_srt_and_vtt_as_attachments(monkeypatch):

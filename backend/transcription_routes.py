@@ -23,11 +23,11 @@ class TranscriptionDeps:
     """What the job lifecycle routes need from app.py: its job type, its checks, and its job runner."""
     job_type: type
     find_job: Callable[[str], Any]
-    run_job: Callable[[Any, Path], None]
+    start_job: Callable[[Any, Path], None]
     cancel_queued: Callable[[Any], None]
     ensure_job_slot: Callable[[], None]
     store_upload: Callable[[UploadFile], Awaitable[Path]]
-    track_upload: Callable[[Path], None]
+    normalize_task: Callable[[str, str, str], str]
     require_audio: Callable[[list[Path]], None]
     validate_model_settings: Callable[..., tuple[str, str]]
     normalize_language: Callable[[str | None], str | None]
@@ -47,12 +47,14 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                          runtime: str | None = Form(None),
                          language: str | None = Form(None), beam_size: int = Form(5),
                          vad_filter: bool = Form(True), initial_prompt: str | None = Form(None),
-                         diarize: bool = Form(False)):
+                         diarize: bool = Form(False),
+                         task: str = Form("transcribe"), keep_audio: bool = Form(False)):
         runtimes = set(getattr(api.state.models, "adapters", {"faster-whisper": None}))
         runtime, compute_type = deps.validate_model_settings(model, compute_type, beam_size, runtime,
                                                              available_runtimes=runtimes)
         language = deps.normalize_language(language)
         deps.require_model_language(model, runtime, language)
+        task = deps.normalize_task(task, model, runtime)
         deps.check_initial_prompt(initial_prompt)
         deps.require_diarization(diarize, runtime)
         deps.ensure_job_slot()  # refuse before the upload is written to disk
@@ -62,7 +64,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         job = deps.job_type(id=str(uuid.uuid4()), model=model, runtime=runtime, compute_type=compute_type,
                             language=language, beam_size=accepted.beam_size, vad_filter=accepted.vad_filter,
                             initial_prompt=accepted.initial_prompt, ignored_controls=accepted.ignored,
-                            filename=Path(file.filename or "audio").name[:255], diarize=diarize)
+                            filename=Path(file.filename or "audio").name[:255], diarize=diarize, task=task, keep_audio=keep_audio)
         try:
             with api.state.jobs_lock:
                 active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
@@ -73,8 +75,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-        deps.track_upload(path)
-        api.state.executor.submit(deps.run_job, job, path)
+        deps.start_job(job, path)
         return {"id": job.id, "status": "queued", "ignored_controls": list(job.ignored_controls)}
 
     @api.post("/api/jobs/{job_id}/cancel")
@@ -94,15 +95,22 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
             return job.as_dict()
 
     @api.get("/api/jobs")
-    def list_jobs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
-        """Stored jobs, newest first, without segments. Read GET /api/jobs/{id} for a transcript."""
+    def list_jobs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                  q: str = Query("", max_length=200)):
+        """Stored jobs, newest first, without segments. Read GET /api/jobs/{id} for a transcript.
+
+        `q` keeps jobs whose file name, speaker names or text contain it, ignoring case and accents. Each then has
+        `match`: the first segment that contains it, or null when only the file name or a speaker name does.
+        """
         with api.state.jobs_lock:
-            stored, total = api.state.store.list_jobs(limit, offset)
+            stored, total = api.state.store.list_jobs(limit, offset, q)
             items = [api.state.jobs.get(job.id, job) for job in stored]
             summaries = []
             for job in items:
                 summary = job.as_dict()
                 del summary["segments"], summary["ai_results"]
+                if q.strip():
+                    summary["match"] = api.state.store.find_in_transcript(job.id, q)
                 summaries.append(summary)
         return {"jobs": summaries, "total": total, "limit": limit, "offset": offset}
 
@@ -130,13 +138,14 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                 raise HTTPException(404, "Job not found")
             if job.status not in deps.terminal_statuses:
                 raise HTTPException(409, f"The job is {job.status}; cancel it and wait for it to finish before deleting it")
-            api.state.store.delete_job(job_id)
+            kept = api.state.store.delete_job(job_id)
             api.state.jobs.pop(job_id, None)
+        api.state.audio.delete(kept)
         api.state.store.reclaim()
         return {"id": job_id, "deleted": True}
 
     @api.get("/api/jobs/{job_id}/export")
-    def export_job(job_id: str, format: str = Query("txt")):
+    def export_job(job_id: str, format: str = Query("txt"), speaker_names: bool = Query(True)):
         fmt = format.lower()
         if fmt not in exporters.EXPORT_FORMATS:
             raise HTTPException(422, f"format must be one of: {', '.join(exporters.EXPORT_FORMATS)}")
@@ -145,9 +154,11 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
             if job is None:
                 raise HTTPException(404, "Job not found")
             status, segments, filename = job.status, list(job.segments or []), job.filename
+            names = dict(job.speaker_names) if speaker_names else {}
         if status == "failed":
             raise HTTPException(409, "The job failed, so there is no transcript to export")
         if status not in ("completed", "cancelled"):
             raise HTTPException(409, f"The job is {status}; export is available once it completes or is cancelled")
-        return download_response(exporters.render(segments, fmt), exporters.MEDIA_TYPES[fmt],
-                                 Path(filename or "transcript").stem, fmt)
+        stem = Path(filename or "transcript").stem
+        body = exporters.render(exporters.with_speaker_names(segments, names), fmt, title=stem)
+        return download_response(body, exporters.MEDIA_TYPES[fmt], stem, fmt)

@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import app as app_module
+from backend import job_store
 from backend.app import ModelManager, create_app
 from test_api import FakeModel, PausingModel, _wait_for, mock_audio_tools
 
@@ -63,7 +64,7 @@ def test_final_save_is_retried_once_and_completed_job_is_durable(monkeypatch, da
     def flaky_save(self, job):
         if job.status == "completed" and failures["left"] > 0:
             failures["left"] -= 1
-            raise app_module.StorageError(app_module.STORAGE_UNAVAILABLE)
+            raise app_module.StorageError(job_store.STORAGE_UNAVAILABLE)
         return real_save(self, job)
 
     monkeypatch.setattr(app_module.JobStore, "save_job", flaky_save)
@@ -80,7 +81,7 @@ def test_job_is_failed_not_completed_when_the_final_save_keeps_failing(monkeypat
 
     def broken_final_save(self, job):
         if job.status == "completed":
-            raise app_module.StorageError(app_module.STORAGE_UNAVAILABLE)
+            raise app_module.StorageError(job_store.STORAGE_UNAVAILABLE)
         return real_save(self, job)
 
     monkeypatch.setattr(app_module.JobStore, "save_job", broken_final_save)
@@ -166,7 +167,7 @@ def test_failed_cancel_save_keeps_queued_job_consistent_in_memory_and_database(m
 
     def failing_cancel_save(self, job):
         if broken["on"] and job.status == "cancelled":
-            raise app_module.StorageError(app_module.STORAGE_UNAVAILABLE)
+            raise app_module.StorageError(job_store.STORAGE_UNAVAILABLE)
         return real_save(self, job)
 
     monkeypatch.setattr(app_module.JobStore, "save_job", failing_cancel_save)

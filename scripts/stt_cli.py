@@ -432,6 +432,8 @@ def _model_fields(args) -> dict[str, object]:
         "vad_filter": not args.no_vad,
         "initial_prompt": args.prompt or "",
         "diarize": bool(getattr(args, "diarize", False)),
+        "task": "translate" if args.translate else "transcribe",
+        "keep_audio": args.keep_audio,
     }
 
 
@@ -452,19 +454,20 @@ def wait_for_batch(batch_id: str, total: int, deadline: float, quiet: bool) -> t
     last_done = -1
     cancel_grace: float | None = None
     while True:
-        state = get_json(f"/api/batches/{batch_id}")
+        # Transcripts are read once at the end; polling asks for the states only.
+        state = get_json(f"/api/batches/{batch_id}", params={"segments": "false"})
         done = sum(job["status"] in TERMINAL for job in state["jobs"])
         if done != last_done and not quiet:
             print(f"[stt] {done}/{total} files finished", file=sys.stderr)
             last_done = done
         if state["done"]:
-            return state, cancel_grace is not None
+            return get_json(f"/api/batches/{batch_id}"), cancel_grace is not None
         now = time.monotonic()
         if cancel_grace is None and now >= deadline:
             call("POST", f"/api/batches/{batch_id}/cancel")
             cancel_grace = now + CANCEL_GRACE_SECONDS
         if cancel_grace is not None and now >= cancel_grace:
-            return state, True
+            return get_json(f"/api/batches/{batch_id}"), True
         time.sleep(POLL_SECONDS)
 
 
@@ -530,7 +533,7 @@ def cmd_transcribe(args) -> int:
                 if not info["has_audio"]:
                     raise CliError("The file has no audio track to transcribe.")
                 duration = info["duration"] or 0.0
-                if duration > args.chunk_seconds and not args.diarize:
+                if duration > args.chunk_seconds and not (args.diarize or args.keep_audio):
                     cuts = find_cut_points(source, duration, args.chunk_seconds)
                     bounds = [0.0, *cuts, duration]
                     # A sliver at the end (encoder padding) is folded into the previous chunk.
@@ -599,22 +602,24 @@ def cmd_transcribe(args) -> int:
         if record["status"] != "completed":
             exit_code = 1
             continue
-        text = exporters.render(record["segments"], args.format)
+        source_stem = Path(record["source"]).stem
+        body = exporters.render_bytes(record["segments"], args.format, title=source_stem)
         if args.output:
-            Path(args.output).write_text(text, encoding="utf-8")
+            Path(args.output).write_bytes(body)
             record["output"] = str(Path(args.output).resolve())
         elif args.output_dir:
             out_dir = Path(args.output_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
-            stem = Path(record["source"]).stem
+            stem = source_stem
             target = _unique_output_path(out_dir, stem, args.format, taken_names)
             if target.name != f"{stem}.{args.format}" and not args.json:
                 print(f"[stt] {record['source']} is written as {target.name}; {stem}.{args.format} was already used",
                       file=sys.stderr)
-            target.write_text(text, encoding="utf-8")
+            target.write_bytes(body)
             record["output"] = str(target.resolve())
         elif not args.json:
-            sys.stdout.write(text)
+            sys.stdout.flush()
+            sys.stdout.buffer.write(body)
         if args.json:
             record["text"] = exporters.to_txt(record["segments"]).rstrip("\n")
 
@@ -731,13 +736,10 @@ def cmd_batch_status(args) -> int:
     deadline = time.monotonic() + args.wait
     state = None
     while True:
-        state = get_json(path)
-        if state.get("done"):
-            emit(state)
-            return 0
-        if time.monotonic() >= deadline:
-            emit(state)
-            return 1
+        state = get_json(path, params={"segments": "false"})
+        if state.get("done") or time.monotonic() >= deadline:
+            emit(get_json(path))
+            return 0 if state.get("done") else 1
         time.sleep(1)
 
 
@@ -772,7 +774,8 @@ def cmd_job_cancel(args) -> int:
 
 
 def cmd_job_export(args) -> int:
-    body = call("GET", f"/api/jobs/{args.job_id}/export", params={"format": args.format})
+    body = call("GET", f"/api/jobs/{args.job_id}/export", params={
+        "format": args.format, "speaker_names": "false" if args.raw_labels else None})
     _write_export(body, args.output)
     return 0
 
@@ -799,19 +802,21 @@ def _human_size(count: object) -> str:
 
 
 def cmd_jobs_list(args) -> int:
-    data = get_json("/api/jobs", params={"limit": args.limit, "offset": args.offset})
+    data = get_json("/api/jobs", params={"limit": args.limit, "offset": args.offset, "q": args.search})
     if args.json:
         emit(data)
         return 0
     jobs = data.get("jobs") or []
     total = data.get("total", len(jobs))
     if not jobs:
-        print("No jobs stored." if not total else f"No jobs at offset {args.offset}; {total} job(s) in total.")
+        print("No matching jobs." if args.search and not total else "No jobs stored." if not total else f"No jobs at offset {args.offset}; {total} job(s) in total.")
         return 0
     print(f"{'ID':<36}  {'STATUS':<10}  {'CREATED':<16}  FILE")
     for job in jobs:
         print(f"{job.get('id', '-'):<36}  {job.get('status', '-'):<10}  {_when(job.get('created_at')):<16}  "
               f"{job.get('filename') or '-'}")
+        if job.get("match"):
+            print(f"{'':<36}  {exporters.short_clock(job['match'].get('start') or 0)}  {job['match'].get('text')}")
     print(f"Showing {args.offset + 1}-{args.offset + len(jobs)} of {total} job(s).")
     return 0
 
@@ -913,6 +918,7 @@ def cmd_storage(args) -> int:
     print(f"Jobs:        {data.get('jobs', 0)}")
     print(f"Batches:     {data.get('batches', 0)}")
     print(f"Disk used:   {_human_size(data.get('bytes'))}")
+    print(f"Kept audio:  {data.get('audio_files', 0)} file(s), {_human_size(data.get('audio_bytes'))}")
     return 0
 
 
@@ -926,6 +932,10 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--beam-size", type=int, default=5, help="1-20 (default: 5)")
     parser.add_argument("--no-vad", action="store_true", help="Disable voice-activity filtering")
     parser.add_argument("--prompt", default=None, help="Vocabulary hint, e.g. names and jargon")
+    parser.add_argument("--translate", action="store_true",
+                        help="Return English text instead of the spoken language (multilingual Whisper models only)")
+    parser.add_argument("--keep-audio", action="store_true",
+                        help="Also store the recording on the server until the job is deleted (default: audio is deleted)")
 
 
 def _positive_seconds(value: str) -> float:
@@ -1052,6 +1062,7 @@ def build_parser() -> argparse.ArgumentParser:
     job_export.add_argument("job_id")
     _format_option(job_export)
     job_export.add_argument("--output", "-o")
+    job_export.add_argument("--raw-labels", action="store_true", help="Keep Speaker 1, Speaker 2 instead of saved names")
     job_export.set_defaults(func=cmd_job_export)
 
     jobs = sub.add_parser("jobs", help="List or delete stored jobs")
@@ -1060,6 +1071,8 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_list.add_argument("--limit", type=_int_in_range(1, 200), default=50,
                            help="Jobs per page, 1-200 (default: 50)")
     jobs_list.add_argument("--offset", type=_int_in_range(0), default=0, help="Jobs to skip (default: 0)")
+    jobs_list.add_argument("--search", default=None, metavar="TEXT",
+                           help="Only jobs whose file name, speaker names or transcript contain TEXT")
     jobs_list.add_argument("--json", action="store_true", help="Print the JSON response instead of a table")
     jobs_list.set_defaults(func=cmd_jobs_list)
     jobs_delete = jobs_sub.add_parser("delete", help="Delete a finished job and its transcript")

@@ -15,15 +15,13 @@ import platform
 import re
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -31,15 +29,17 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
 from backend import diarization, exporters, nim
+from backend.audio_store import AudioStore
+from backend.worker import SerialWorker
+from backend.job_store import (DEFAULT_BEAM_SIZE, DEFAULT_MODEL, INTERRUPTED_MESSAGE, TERMINAL_STATUSES, Job, JobCancelled,
+                               JobControl, JobStore, StorageError, _data_dir, _data_dir_label, _file_size)
 from backend.transcription_routes import TranscriptionDeps, register_transcription_routes
 from backend.model_routes import ModelDeps, register_model_routes
 from backend.batch_routes import BatchDeps, register_batch_routes
 from backend.job_routes import register_job_routes
+from backend.transcript_routes import register_transcript_routes
 
 logger = logging.getLogger(__name__)
-DEFAULT_MODEL = "small"
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DATA_DIR = REPO_ROOT / "data"
 MODEL_CATALOG_PATH = Path(__file__).resolve().parent.parent / "models" / "catalog.json"
 # What each runtime can accept. Family-level catalog entries may override only what differs
 # (for example, Qwen3-ASR takes language names while Parakeet v3 is auto-detect only).
@@ -119,7 +119,6 @@ WHISPER_LANGUAGE_CODES = frozenset({
     "yi", "yo", "zh", "yue",
 })
 MAX_INITIAL_PROMPT_CHARS = 1000
-DEFAULT_BEAM_SIZE = 5
 # The data protocol can smuggle another input. Allow only local files.
 _MEDIA_PROTOCOL_WHITELIST = "file,crypto"
 # ffprobe stdout is stopped at this size. A longer stream is refused and is not kept.
@@ -152,7 +151,6 @@ MAX_MULTIPART_OVERHEAD_BYTES = _env_int("WHISPER_MULTIPART_OVERHEAD_BYTES", str(
 MAX_ACTIVE_JOBS = _env_int("WHISPER_MAX_ACTIVE_JOBS", "1")
 MAX_BATCH_FILES = _env_int("WHISPER_MAX_BATCH_FILES", "25")
 MAX_BATCH_UPLOAD_BYTES = _env_int("WHISPER_MAX_BATCH_UPLOAD_BYTES", str(8 * 1024**3))
-TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 MAX_AUDIO_SECONDS = _env_seconds("WHISPER_MAX_AUDIO_SECONDS", "7200")
 MODEL_CACHE = Path(os.environ.get("WHISPER_MODEL_CACHE", str(Path(__file__).parent.parent / "models")))
 
@@ -216,43 +214,6 @@ def _model_factory(model: str, compute_type: str):
                         download_root=str(MODEL_CACHE))
 
 
-class JobCancelled(Exception):
-    """Raised inside a running transcription when the user cancels the job."""
-
-
-class JobControl:
-    """Cooperative cancellation and segment reporting for one job.
-
-    Adapters call check() between units of work and report() for each finished segment.
-    Cancellation takes effect at the next check, so a segment already being decoded finishes first.
-    finish_part() runs after each transcribed part so the partial transcript can be saved.
-    """
-
-    def __init__(self) -> None:
-        self._cancelled = threading.Event()
-        self.on_segment: Callable[[dict[str, Any], float], None] | None = None
-        self.on_part: Callable[[], None] | None = None
-
-    def cancel(self) -> None:
-        self._cancelled.set()
-
-    @property
-    def cancelled(self) -> bool:
-        return self._cancelled.is_set()
-
-    def check(self) -> None:
-        if self._cancelled.is_set():
-            raise JobCancelled("Transcription was cancelled")
-
-    def report(self, row: dict[str, Any], duration: float) -> None:
-        if self.on_segment is not None:
-            self.on_segment(row, duration)
-
-    def finish_part(self) -> None:
-        if self.on_part is not None:
-            self.on_part()
-
-
 def _note_transcribed_part(control: JobControl | None) -> None:
     if control is not None:
         control.finish_part()
@@ -295,7 +256,7 @@ class InferenceAdapter(Protocol):
     def load(self, model: str, compute_type: str) -> Any: ...
     def warmup(self, instance: Any) -> None: ...
     def transcribe(self, instance: Any, audio: Any, *, language: str | None, beam_size: int,
-                   vad_filter: bool, initial_prompt: str | None,
+                   vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    control: JobControl | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
 
 
@@ -315,10 +276,10 @@ class FasterWhisperAdapter:
         list(segments)
 
     def transcribe(self, instance: Any, audio: Any, *, language: str | None, beam_size: int,
-                   vad_filter: bool, initial_prompt: str | None,
+                   vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    control: JobControl | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         segments, info = instance.transcribe(audio, language=language, beam_size=beam_size,
-                                             vad_filter=vad_filter, initial_prompt=initial_prompt)
+                                             vad_filter=vad_filter, initial_prompt=initial_prompt, task=task)
         duration = float(getattr(info, "duration", 0) or 0)
         rows: list[dict[str, Any]] = []
         for s in segments:
@@ -438,9 +399,9 @@ class MlxAudioAdapter:
         return name
 
     def transcribe(self, instance: Any, audio: Any, *, language: str | None, beam_size: int,
-                   vad_filter: bool, initial_prompt: str | None,
+                   vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    control: JobControl | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        del beam_size, vad_filter, initial_prompt  # Whisper-only controls do not apply to MLX models.
+        del beam_size, vad_filter, initial_prompt, task  # Whisper-only controls do not apply to MLX models.
         kwargs = {}
         language_name = self._language_argument(instance, language)
         if language_name:
@@ -467,279 +428,6 @@ def _default_adapters(factory: Callable[[str, str], Any]) -> dict[str, Inference
     if _mlx_audio_available():
         adapters[MlxAudioAdapter.runtime_id] = MlxAudioAdapter()
     return adapters
-
-
-@dataclass
-class Job:
-    id: str
-    status: str = "queued"
-    created_at: float = field(default_factory=time.time)
-    model: str = DEFAULT_MODEL
-    runtime: str = "faster-whisper"
-    compute_type: str = "int8"
-    language: str | None = None
-    # None when the runtime ignores the control; the job row stores NULL in that case.
-    beam_size: int | None = DEFAULT_BEAM_SIZE
-    vad_filter: bool | None = True
-    initial_prompt: str | None = None
-    # Whisper-only controls the runtime accepted but ignored, by request field name.
-    ignored_controls: list[str] = field(default_factory=list)
-    segments: list[dict[str, Any]] | None = None
-    info: dict[str, Any] | None = None
-    error: str | None = None
-    # Measured percent (0-100) when the runtime reports segment timings; None means indeterminate.
-    progress: float | None = None
-    cancel_requested: bool = False
-    filename: str | None = None
-    batch_id: str | None = None
-    diarize: bool = False
-    ai_results: list[dict[str, Any]] = field(default_factory=list)
-    # Display names the user gave to speaker labels, e.g. {"Speaker 1": "Priya"}. Merging two voices maps both to one name.
-    speaker_names: dict[str, str] = field(default_factory=dict)
-    control: JobControl = field(default_factory=JobControl, repr=False)
-
-    def as_dict(self) -> dict[str, Any]:
-        keys = ("id", "status", "created_at", "model", "runtime", "compute_type", "language", "beam_size",
-                "vad_filter", "segments", "info", "error", "progress", "cancel_requested", "filename", "batch_id",
-                "diarize", "ai_results", "ignored_controls", "speaker_names")
-        data = {k: getattr(self, k) for k in keys}
-        # Copy partial segments so the response never shares a list the worker is still appending to.
-        data["segments"] = list(data["segments"] or [])
-        data["ai_results"] = list(data["ai_results"] or [])
-        data["ignored_controls"] = list(data["ignored_controls"] or [])
-        data["speaker_names"] = dict(data["speaker_names"] or {})
-        return data
-
-
-STORAGE_UNAVAILABLE = "Local job storage is unavailable; check disk space and file permissions"
-INTERRUPTED_MESSAGE = "Interrupted by a server restart"
-DATABASE_NAME = "stt-studio.sqlite"
-SCHEMA_VERSION = 4
-SCHEMA_STATEMENTS = (
-    "CREATE TABLE batches (id TEXT PRIMARY KEY, created_at REAL NOT NULL, job_ids TEXT NOT NULL)",
-    "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at REAL NOT NULL, model TEXT NOT NULL, "
-    "runtime TEXT NOT NULL, compute_type TEXT NOT NULL, language TEXT, beam_size INTEGER NOT NULL, "
-    "vad_filter INTEGER NOT NULL, segments TEXT NOT NULL, info TEXT NOT NULL, error TEXT, progress REAL, "
-    "cancel_requested INTEGER NOT NULL, filename TEXT, batch_id TEXT, diarize INTEGER NOT NULL)",
-    "CREATE INDEX jobs_created_at ON jobs (created_at)",
-)
-# Version 1 is SCHEMA_STATEMENTS. Each later version lists the statements that move the previous version forward.
-SCHEMA_MIGRATIONS = {
-    2: ("ALTER TABLE jobs ADD COLUMN ai_results TEXT NOT NULL DEFAULT '[]'",),
-    # Runtimes that ignore beam size or VAD store NULL there, which the version 1 NOT NULL columns refuse.
-    # SQLite cannot drop NOT NULL in place, so the table is rebuilt and its rows copied across.
-    3: (
-        "CREATE TABLE jobs_v3 (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at REAL NOT NULL, "
-        "model TEXT NOT NULL, runtime TEXT NOT NULL, compute_type TEXT NOT NULL, language TEXT, "
-        "beam_size INTEGER, vad_filter INTEGER, segments TEXT NOT NULL, info TEXT NOT NULL, error TEXT, "
-        "progress REAL, cancel_requested INTEGER NOT NULL, filename TEXT, batch_id TEXT, diarize INTEGER NOT NULL, "
-        "ai_results TEXT NOT NULL DEFAULT '[]', ignored_controls TEXT NOT NULL DEFAULT '[]')",
-        "INSERT INTO jobs_v3 (id, status, created_at, model, runtime, compute_type, language, beam_size, vad_filter, "
-        "segments, info, error, progress, cancel_requested, filename, batch_id, diarize, ai_results) "
-        "SELECT id, status, created_at, model, runtime, compute_type, language, beam_size, vad_filter, "
-        "segments, info, error, progress, cancel_requested, filename, batch_id, diarize, ai_results FROM jobs",
-        "DROP TABLE jobs",
-        "ALTER TABLE jobs_v3 RENAME TO jobs",
-        "CREATE INDEX jobs_created_at ON jobs (created_at)",
-    ),
-    4: ("ALTER TABLE jobs ADD COLUMN speaker_names TEXT NOT NULL DEFAULT '{}'",),
-}
-JOB_UPSERT = ("INSERT OR REPLACE INTO jobs (id, status, created_at, model, runtime, compute_type, language, "
-              "beam_size, vad_filter, segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
-              "ai_results, ignored_controls, speaker_names) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-SUMMARY_SELECT = ("SELECT id, status, created_at, model, runtime, compute_type, language, beam_size, vad_filter, "
-                  "'[]' AS segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
-                  "'[]' AS ai_results, ignored_controls, speaker_names FROM jobs")
-
-
-class StorageError(Exception):
-    """Local job storage failed. The message never includes a filesystem path."""
-
-
-def _data_dir() -> Path:
-    return Path(os.environ.get("WHISPER_DATA_DIR") or DEFAULT_DATA_DIR).expanduser().resolve()
-
-
-def _data_dir_label(data_dir: Path) -> str:
-    try:
-        return data_dir.relative_to(REPO_ROOT).as_posix()
-    except ValueError:
-        return data_dir.name
-
-
-def _file_size(path: Path) -> int:
-    try:
-        return path.stat().st_size
-    except OSError:
-        return 0
-
-
-def _job_row(job: Job) -> tuple:
-    return (job.id, job.status, job.created_at, job.model, job.runtime, job.compute_type, job.language,
-            job.beam_size, None if job.vad_filter is None else int(job.vad_filter),
-            json.dumps(list(job.segments or [])), json.dumps(job.info),
-            job.error, job.progress, int(job.cancel_requested), job.filename, job.batch_id, int(job.diarize),
-            json.dumps(list(job.ai_results or [])), json.dumps(list(job.ignored_controls or [])),
-            json.dumps(dict(job.speaker_names or {})))
-
-
-def _batch_from_row(row: sqlite3.Row) -> dict[str, Any]:
-    return {"id": row["id"], "created_at": row["created_at"], "job_ids": json.loads(row["job_ids"])}
-
-
-def _job_from_row(row: sqlite3.Row) -> Job:
-    vad_filter = row["vad_filter"]
-    return Job(id=row["id"], status=row["status"], created_at=row["created_at"], model=row["model"],
-               runtime=row["runtime"], compute_type=row["compute_type"], language=row["language"],
-               beam_size=row["beam_size"], vad_filter=None if vad_filter is None else bool(vad_filter),
-               segments=json.loads(row["segments"]), info=json.loads(row["info"]), error=row["error"],
-               progress=row["progress"], cancel_requested=bool(row["cancel_requested"]),
-               filename=row["filename"], batch_id=row["batch_id"], diarize=bool(row["diarize"]),
-               ai_results=json.loads(row["ai_results"]), ignored_controls=json.loads(row["ignored_controls"]),
-               speaker_names=json.loads(row["speaker_names"]))
-
-
-class JobStore:
-    """SQLite record of jobs and batches in the data directory. Audio is never written here."""
-
-    def __init__(self, data_dir: Path):
-        self.data_dir = data_dir
-        self.path = data_dir / DATABASE_NAME
-        self._lock = threading.Lock()
-        try:
-            data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self._conn = sqlite3.connect(self.path, check_same_thread=False)
-            self._conn.row_factory = sqlite3.Row
-            # Incremental auto-vacuum lets deletions return space to the filesystem; it only applies to new files.
-            self._conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
-            self._conn.execute("PRAGMA journal_mode = WAL")
-            self._migrate()
-            self._restrict_files()
-        except (OSError, sqlite3.Error):
-            raise StorageError(STORAGE_UNAVAILABLE) from None
-
-    def _restrict_files(self) -> None:
-        """Keep the database and its WAL and shared-memory files readable only by this user."""
-        for path in (self.path, Path(f"{self.path}-wal"), Path(f"{self.path}-shm")):
-            try:
-                path.chmod(0o600)
-            except FileNotFoundError:
-                continue
-
-    def _migrate(self) -> None:
-        conn = self._conn
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
-        version = conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_version").fetchone()[0]
-        if version > SCHEMA_VERSION:
-            raise StorageError("The local job database was written by a newer STT Studio; upgrade the server")
-        if version < SCHEMA_VERSION:
-            conn.execute("BEGIN IMMEDIATE")
-            if version == 0:
-                for statement in SCHEMA_STATEMENTS:
-                    conn.execute(statement)
-            for target in range(max(version, 1) + 1, SCHEMA_VERSION + 1):
-                for statement in SCHEMA_MIGRATIONS[target]:
-                    conn.execute(statement)
-            conn.execute("DELETE FROM schema_version")
-            conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
-            conn.execute("COMMIT")
-
-    @contextmanager
-    def _db(self):
-        with self._lock:
-            try:
-                yield self._conn
-            except sqlite3.Error:
-                raise StorageError(STORAGE_UNAVAILABLE) from None
-            finally:
-                # SQLite creates -wal and -shm with the process umask, so tighten them after each use.
-                try:
-                    self._restrict_files()
-                except OSError:
-                    logger.warning("Could not restrict the permissions of the local job database")
-
-    def _reclaim(self) -> None:
-        with self._db() as conn:
-            conn.execute("PRAGMA incremental_vacuum").fetchall()
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-
-    def mark_interrupted(self) -> int:
-        """Fail every job that was queued or running when the previous server process stopped.
-
-        Segments already stored for the job stay in the row. The audio is not resumed.
-        """
-        with self._db() as conn, conn:
-            cursor = conn.execute("UPDATE jobs SET status = 'failed', error = ? WHERE status IN ('queued', 'running')",
-                                  (INTERRUPTED_MESSAGE,))
-            return cursor.rowcount
-
-    def save_job(self, job: Job) -> None:
-        with self._db() as conn, conn:
-            conn.execute(JOB_UPSERT, _job_row(job))
-
-    def create_batch(self, batch_id: str, created_at: float, jobs: list[Job]) -> None:
-        with self._db() as conn, conn:
-            conn.execute("INSERT INTO batches (id, created_at, job_ids) VALUES (?, ?, ?)",
-                         (batch_id, created_at, json.dumps([job.id for job in jobs])))
-            conn.executemany(JOB_UPSERT, [_job_row(job) for job in jobs])
-
-    def load_job(self, job_id: str) -> Job | None:
-        with self._db() as conn:
-            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
-        return _job_from_row(row) if row is not None else None
-
-    def list_jobs(self, limit: int, offset: int) -> tuple[list[Job], int]:
-        with self._db() as conn:
-            total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-            rows = conn.execute(f"{SUMMARY_SELECT} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
-                                (limit, offset)).fetchall()
-        return [_job_from_row(row) for row in rows], total
-
-    def load_batch(self, batch_id: str) -> dict[str, Any] | None:
-        with self._db() as conn:
-            row = conn.execute("SELECT id, created_at, job_ids FROM batches WHERE id = ?", (batch_id,)).fetchone()
-        if row is None:
-            return None
-        return _batch_from_row(row)
-
-    def list_batches(self, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
-        with self._db() as conn:
-            total = conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0]
-            rows = conn.execute("SELECT id, created_at, job_ids FROM batches ORDER BY created_at DESC, rowid DESC "
-                                "LIMIT ? OFFSET ?", (limit, offset)).fetchall()
-        return [_batch_from_row(row) for row in rows], total
-
-    def delete_job(self, job_id: str) -> None:
-        with self._db() as conn:
-            with conn:
-                row = conn.execute("SELECT batch_id FROM jobs WHERE id = ?", (job_id,)).fetchone()
-                conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
-                if row is not None and row["batch_id"]:
-                    batch = conn.execute("SELECT job_ids FROM batches WHERE id = ?", (row["batch_id"],)).fetchone()
-                    if batch is not None:
-                        remaining = [item for item in json.loads(batch["job_ids"]) if item != job_id]
-                        conn.execute("UPDATE batches SET job_ids = ? WHERE id = ?",
-                                     (json.dumps(remaining), row["batch_id"]))
-
-    def delete_batch(self, batch_id: str) -> None:
-        with self._db() as conn:
-            with conn:
-                conn.execute("DELETE FROM jobs WHERE batch_id = ?", (batch_id,))
-                conn.execute("DELETE FROM batches WHERE id = ?", (batch_id,))
-
-    def reclaim(self) -> None:
-        """Return freed pages to the disk after a delete. Failing here only wastes space, so it is logged, not raised."""
-        try:
-            self._reclaim()
-        except (OSError, sqlite3.Error, StorageError):
-            logger.exception("Could not reclaim disk space after deleting from the job database")
-
-    def stats(self) -> dict[str, int]:
-        with self._db() as conn:
-            jobs = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-            batches = conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0]
-        files = (self.path, Path(f"{self.path}-wal"), Path(f"{self.path}-shm"))
-        return {"jobs": jobs, "batches": batches, "bytes": sum(_file_size(path) for path in files)}
 
 
 class ModelBusy(Exception):
@@ -924,7 +612,7 @@ def _read_available_silence_stderr(stderr) -> bytes:
             break
         if not ready:
             break
-        chunk = stderr.read(4096)
+        chunk = stderr.read1(4096)  # read() would wait for 4096 bytes and hold up a cancel
         if not chunk:
             break
         collected.extend(chunk)
@@ -1136,13 +824,14 @@ class ModelManager:
                     "device": getattr(adapter, "device", None) or os.environ.get("WHISPER_DEVICE", "cpu")}
 
     def transcribe(self, path: Path, *, model: str, compute_type: str, language: str | None,
-                   beam_size: int, vad_filter: bool, initial_prompt: str | None,
+                   beam_size: int, vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    runtime: str = "faster-whisper", control: JobControl | None = None):
         if control is not None:
             control.check()
         duration = _probe_audio_duration(path, control)
-        kwargs = dict(model=model, compute_type=compute_type, language=language, beam_size=beam_size,
-                      vad_filter=vad_filter, initial_prompt=initial_prompt, runtime=runtime, control=control)
+        kwargs = dict(model=model, compute_type=compute_type, runtime=runtime, control=control,
+                      options=dict(language=language, beam_size=beam_size, vad_filter=vad_filter,
+                                   initial_prompt=initial_prompt, task=task))
         if duration <= MAX_AUDIO_SECONDS:
             return self._transcribe_within_limit(path, duration=duration, **kwargs)
         return self._transcribe_in_parts(path, duration=duration, **kwargs)
@@ -1153,18 +842,15 @@ class ModelManager:
             raise ValueError(f"Inference runtime is unavailable: {runtime}")
         return adapter, self.get(model, compute_type, runtime)
 
-    def _infer(self, adapter, instance, audio, *, language, beam_size, vad_filter, initial_prompt, control):
+    def _infer(self, adapter, instance, audio, *, options: dict[str, Any], control):
+        """Run one decoded part. `options` holds the request's language, beam_size, vad_filter, initial_prompt and task."""
         if control is not None:
             control.check()
-        return adapter.transcribe(
-            instance, audio, language=language, beam_size=beam_size,
-            vad_filter=vad_filter, initial_prompt=initial_prompt,
-            **({"control": control} if control is not None else {}),
-        )
+        return adapter.transcribe(instance, audio, **options,
+                                  **({"control": control} if control is not None else {}))
 
     def _transcribe_within_limit(self, path: Path, *, duration: float, model: str, compute_type: str,
-                                 language: str | None, beam_size: int, vad_filter: bool,
-                                 initial_prompt: str | None, runtime: str, control: JobControl | None):
+                                 options: dict[str, Any], runtime: str, control: JobControl | None):
         # One decode, one inference. The -t cap stays so a wrong probe cannot fill the disk.
         decode_limit_seconds = MAX_AUDIO_SECONDS + 5
         _require_decode_space(min(duration, decode_limit_seconds))
@@ -1178,14 +864,12 @@ class ModelManager:
                     with self._operation_lock:
                         adapter, instance = self._open_runtime(runtime, model, compute_type)
                         rows, meta = self._infer(
-                            adapter, instance, audio, language=language, beam_size=beam_size,
-                            vad_filter=vad_filter, initial_prompt=initial_prompt, control=control)
+                            adapter, instance, audio, options=options, control=control)
                     _note_transcribed_part(control)
                     return rows, {**meta, "chunk_count": 1}
                 collected, language_state, parts = self._transcribe_slices(
                     audio, total_duration=decoded_seconds, model=model, compute_type=compute_type,
-                    language=language, beam_size=beam_size, vad_filter=vad_filter,
-                    initial_prompt=initial_prompt, runtime=runtime, control=control)
+                    options=options, runtime=runtime, control=control)
             finally:
                 audio._mmap.close()
             if decoded_seconds + 0.05 < decode_limit_seconds:
@@ -1194,13 +878,11 @@ class ModelManager:
             pcm_path.unlink(missing_ok=True)
             tail, language_state, tail_parts, covered = self._transcribe_until_end(
                 path, pcm_path, start=decoded_seconds, language_state=language_state,
-                model=model, compute_type=compute_type, language=language, beam_size=beam_size,
-                vad_filter=vad_filter, initial_prompt=initial_prompt, runtime=runtime, control=control)
+                model=model, compute_type=compute_type, options=options, runtime=runtime, control=control)
             return collected + tail, _chunk_meta(language_state, covered, parts + tail_parts)
 
     def _transcribe_slices(self, audio, *, total_duration: float, model: str, compute_type: str,
-                           language: str | None, beam_size: int, vad_filter: bool,
-                           initial_prompt: str | None, runtime: str, control: JobControl | None):
+                                 options: dict[str, Any], runtime: str, control: JobControl | None):
         max_samples = max(1, int(MAX_AUDIO_SECONDS * _PCM_RATE))
         collected: list[dict[str, Any]] = []
         language_state: tuple[Any, Any] = (None, None)
@@ -1216,8 +898,7 @@ class ModelManager:
                 timeline = _TimelineControl(control, offset, total_duration)
                 rows, meta = self._infer(
                     adapter, instance, audio[offset_samples:offset_samples + max_samples],
-                    language=language, beam_size=beam_size, vad_filter=vad_filter,
-                    initial_prompt=initial_prompt, control=timeline)
+                    options=options, control=timeline)
                 collected.extend(_with_offset(rows, offset))
                 language_state = _take_language(language_state, meta)
                 parts += 1
@@ -1226,8 +907,7 @@ class ModelManager:
         return collected, language_state, parts
 
     def _transcribe_in_parts(self, path: Path, *, duration: float, model: str, compute_type: str,
-                             language: str | None, beam_size: int, vad_filter: bool,
-                             initial_prompt: str | None, runtime: str, control: JobControl | None):
+                                 options: dict[str, Any], runtime: str, control: JobControl | None):
         spans = _part_spans(_find_cut_points(path, duration, MAX_AUDIO_SECONDS, control),
                             duration, MAX_AUDIO_SECONDS)
         if not spans:
@@ -1248,8 +928,7 @@ class ModelManager:
                     try:
                         timeline = _TimelineControl(control, start, duration)
                         rows, meta = self._infer(
-                            adapter, instance, audio, language=language, beam_size=beam_size,
-                            vad_filter=vad_filter, initial_prompt=initial_prompt, control=timeline)
+                            adapter, instance, audio, options=options, control=timeline)
                     finally:
                         audio._mmap.close()
                         pcm_path.unlink(missing_ok=True)
@@ -1260,8 +939,7 @@ class ModelManager:
 
     def _transcribe_until_end(self, path: Path, pcm_path: Path, *, start: float,
                               language_state: tuple[Any, Any], model: str, compute_type: str,
-                              language: str | None, beam_size: int, vad_filter: bool,
-                              initial_prompt: str | None, runtime: str, control: JobControl | None):
+                                 options: dict[str, Any], runtime: str, control: JobControl | None):
         """Decode the rest of a file whose probe was too short, one limited part at a time."""
         collected: list[dict[str, Any]] = []
         parts = 0
@@ -1293,8 +971,7 @@ class ModelManager:
                         break
                     timeline = _TimelineControl(control, cursor, max(start, cursor + decoded))
                     rows, meta = self._infer(
-                        adapter, instance, audio, language=language, beam_size=beam_size,
-                        vad_filter=vad_filter, initial_prompt=initial_prompt, control=timeline)
+                        adapter, instance, audio, options=options, control=timeline)
                 finally:
                     audio._mmap.close()
                     pcm_path.unlink(missing_ok=True)
@@ -1391,6 +1068,18 @@ def _require_model_language(model: str, runtime: str, language: str | None) -> N
     if runtime == "mlx-audio" and language not in MLX_LANGUAGE_NAMES:
         raise HTTPException(422, f"Language '{language}' is not supported by this model. "
                                   "Use a supported code, or auto to detect the language.")
+
+
+def _normalize_task(task: str, model: str, runtime: str) -> str:
+    """"transcribe", or "translate" for English text. Refused for a model that would ignore it and return the original."""
+    if task not in ("transcribe", "translate"):
+        raise HTTPException(422, "task must be transcribe or translate")
+    catalog_model = MODEL_CATALOG_BY_ID.get(MODEL_ALIASES.get(model, model))
+    known = (catalog_model.get("controls") or {}).get("translation", False) if catalog_model else True
+    if task == "translate" and (runtime != "faster-whisper" or not known):
+        raise HTTPException(422, "This model cannot translate. Use a multilingual Whisper model such as small, "
+                                 "medium or large-v3.")
+    return task
 
 
 def _check_initial_prompt(initial_prompt: str | None) -> None:
@@ -1548,6 +1237,20 @@ def _run_ffprobe(command: list[str], timeout: float, control: JobControl | None 
     return subprocess.CompletedProcess(command, returncode, stdout, stderr)
 
 
+def _packet_duration(path: Path, control: JobControl | None = None) -> float:
+    """Length in seconds from the audio packets, without decoding them. Raises ValueError when it stays unknown."""
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST, "-i", str(path),
+               "-map", "0:a:0", "-c", "copy", "-f", "null", "-stats_period", "60", "-progress", "pipe:1", "-"]
+    try:
+        report = _run_ffprobe(command, 120, control).stdout
+    except (FileNotFoundError, subprocess.SubprocessError) as exc:
+        raise ValueError("The audio packets could not be read") from exc
+    times = re.findall(rb"^out_time_us=(\d+)\s*$", report, re.MULTILINE)
+    if not times:
+        raise ValueError("The audio packets carry no times")
+    return int(times[-1]) / 1_000_000
+
+
 def _probe_audio_duration(path: Path, control: JobControl | None = None) -> float:
     """Read container duration before decoding the full waveform."""
     try:
@@ -1571,7 +1274,8 @@ def _probe_audio_duration(path: Path, control: JobControl | None = None) -> floa
         value = metadata.get("format", {}).get("duration")
         if value in (None, "N/A") and metadata.get("streams"):
             value = metadata["streams"][0].get("duration")
-        duration = float(value)
+        # A browser recording has no duration in its header, so its packets are read instead.
+        duration = _packet_duration(path, control) if value in (None, "N/A") else float(value)
     except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
         raise RuntimeError("Could not determine audio duration; use a valid audio file") from exc
     if not (duration > 0):
@@ -1623,6 +1327,11 @@ def _ffprobe_media(path: Path) -> dict[str, Any]:
     if duration is None:
         durations = [s["duration_seconds"] for s in streams if s["duration_seconds"]]
         duration = max(durations) if durations else None
+        if duration is None and any(s["type"] == "audio" for s in streams):
+            try:
+                duration = _packet_duration(path)
+            except (ValueError, RuntimeError):
+                duration = None
     return {
         "container": fmt.get("format_name"),
         "duration_seconds": duration,
@@ -1642,25 +1351,31 @@ API_ENDPOINTS = (
     {"method": "DELETE", "path": "/api/models/cache/{model_id:path}", "purpose": "Delete one model's cached files (404 unknown id, 409 while in use)"},
     {"method": "POST", "path": "/api/probe", "purpose": "Inspect a media file's streams and duration (no transcription)"},
     {"method": "POST", "path": "/api/jobs", "purpose": "Queue one transcription from an uploaded file"},
-    {"method": "GET", "path": "/api/jobs", "purpose": "Stored jobs, newest first, metadata only without segments (?limit=&offset=)"},
+    {"method": "GET", "path": "/api/jobs", "purpose": "Stored jobs, newest first, metadata only without segments (?limit=&offset=&q=); q searches file names, speaker names and transcript text and adds a match preview"},
     {"method": "GET", "path": "/api/jobs/{job_id}", "purpose": "Job state, progress and segments; ?wait=SECONDS long-polls until finished"},
-    {"method": "DELETE", "path": "/api/jobs/{job_id}", "purpose": "Delete a finished job and its transcript (409 while queued or running)"},
+    {"method": "DELETE", "path": "/api/jobs/{job_id}", "purpose": "Delete a finished job, its transcript and any kept audio (409 while queued or running)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/cancel", "purpose": "Cancel a queued or running job (partial text is kept)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/ai", "purpose": "Summary or action items for a finished job via NVIDIA NIM; sends transcript text only (503 without a key). Modes summary, action_items, and the quote-checked summary_cited, action_items_cited and speaker_names (items carry a quote, start time and segment_id; unverifiable items are dropped and counted)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/speaker-log", "purpose": "Suggest speaker names from a meeting bot speaking log, e.g. {\"events\": [{\"t\": 1.5, \"name\": \"Priya\", \"active\": true}]}; returns {\"suggestions\": {\"Speaker 1\": \"Priya\"}} and saves nothing"},
     {"method": "PUT", "path": "/api/jobs/{job_id}/speaker-names", "purpose": "Save the names given to speaker labels, e.g. {\"names\": {\"Speaker 1\": \"Priya\"}}; History and the job JSON then carry speaker_names"},
-    {"method": "GET", "path": "/api/jobs/{job_id}/export", "purpose": "Download a finished job as txt, srt, vtt or json (?format=)"},
+    {"method": "GET", "path": "/api/jobs/{job_id}/export", "purpose": "Download a finished job as txt, srt, vtt, json, md or docx (?format=). Saved speaker names replace the labels; ?speaker_names=false keeps Speaker 1, Speaker 2"},
+    {"method": "PUT", "path": "/api/jobs/{job_id}/segments", "purpose": "Save an edited transcript, e.g. {\"segments\": [{\"start\": 0, \"end\": 2, \"text\": \"Hello\"}]}. The first save keeps the original; send base_edited_at to get 409 instead of overwriting a newer edit"},
+    {"method": "POST", "path": "/api/jobs/{job_id}/restore", "purpose": "Discard saved edits and return to the original transcript (409 when there are none)"},
+    {"method": "GET", "path": "/api/jobs/{job_id}/audio", "purpose": "The recording, only for a job started with keep_audio=true (404 otherwise)"},
+    {"method": "DELETE", "path": "/api/jobs/{job_id}/audio", "purpose": "Delete the kept recording and leave the transcript"},
+    {"method": "POST", "path": "/api/render", "purpose": "Render segments sent in the request as txt, srt, vtt, json, md or docx; saves nothing"},
     {"method": "POST", "path": "/api/batches", "purpose": "Queue up to N files that run one after another"},
     {"method": "GET", "path": "/api/batches", "purpose": "Stored batches, newest first, paginated like GET /api/jobs (limit, offset)"},
-    {"method": "GET", "path": "/api/batches/{batch_id}", "purpose": "Batch counts and per-file status"},
-    {"method": "DELETE", "path": "/api/batches/{batch_id}", "purpose": "Delete a finished batch and its jobs (409 while any file is queued or running)"},
+    {"method": "GET", "path": "/api/batches/{batch_id}", "purpose": "Batch counts, per-file status and transcripts; ?segments=false leaves the transcripts out, for polling"},
+    {"method": "DELETE", "path": "/api/batches/{batch_id}", "purpose": "Delete a finished batch, its jobs and any kept audio (409 while any file is queued or running)"},
     {"method": "POST", "path": "/api/batches/{batch_id}/cancel", "purpose": "Cancel remaining files in a batch"},
-    {"method": "GET", "path": "/api/batches/{batch_id}/export", "purpose": "Download a finished batch as txt or json (?format=)"},
-    {"method": "GET", "path": "/api/storage", "purpose": "Where jobs and transcripts are stored, with counts and bytes (audio is never stored)"},
+    {"method": "GET", "path": "/api/batches/{batch_id}/export", "purpose": "Download a finished batch as txt, json, md or docx (?format=)"},
+    {"method": "GET", "path": "/api/storage", "purpose": "Where jobs, transcripts and kept recordings are stored, with counts and bytes"},
 )
 MAX_JSON_BODY_BYTES = 1024 * 1024
-MAX_AI_BODY_BYTES = 4 * 1024 * 1024
-AI_ROUTE = re.compile(r"/api/jobs/[^/]+/ai")
+MAX_TRANSCRIPT_BODY_BYTES = 4 * 1024 * 1024
+# These carry a whole transcript, so they get the larger limit.
+TRANSCRIPT_ROUTES = re.compile(r"POST /api/jobs/[^/]+/ai|PUT /api/jobs/[^/]+/segments|POST /api/render")
 ACCEPTED_EXTENSIONS = ("wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "wma", "mp4", "m4v", "mov", "mkv", "webm")
 
 
@@ -1721,9 +1436,9 @@ class LocalAndBoundedUploadMiddleware:
             request_limit = total_limit + MAX_MULTIPART_OVERHEAD_BYTES
             label = "Multipart request"
         else:
-            # Every other request is small JSON or an empty GET. The AI route carries transcript text, so it gets more room.
-            is_ai = scope.get("method") == "POST" and AI_ROUTE.fullmatch(scope.get("path") or "") is not None
-            request_limit = MAX_AI_BODY_BYTES if is_ai else MAX_JSON_BODY_BYTES
+            # Every other request is small JSON or an empty GET.
+            carries_transcript = TRANSCRIPT_ROUTES.fullmatch(f"{scope.get('method')} {scope.get('path')}") is not None
+            request_limit = MAX_TRANSCRIPT_BODY_BYTES if carries_transcript else MAX_JSON_BODY_BYTES
             label = "Request body"
         declared = headers.get(b"content-length")
         if declared is not None:
@@ -1910,13 +1625,18 @@ def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:
                 continue
 
 
+SHUTDOWN_GRACE_SECONDS = 5.0
+
+
 def create_app(manager: ModelManager | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         # Restart recovery and temp cleanup run when the server starts, never when this module is imported.
         api.state.store.mark_interrupted()
         _sweep_stale_temp_files()
+        api.state.audio.sweep(api.state.store.audio_files())
         yield
+        await asyncio.to_thread(stop_work)
 
     api = FastAPI(title="STT Studio Local API", version="1.0.0", lifespan=lifespan)
     api.add_middleware(LocalAndBoundedUploadMiddleware)
@@ -1924,9 +1644,12 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     # Jobs still queued or running live here; finished jobs are read back from the store.
     api.state.jobs = {}
     api.state.store = JobStore(_data_dir())
+    api.state.audio = AudioStore(api.state.store.data_dir)
     api.state.jobs_lock = threading.Lock()
     api.state.ai_in_flight = set()  # (job id, mode) pairs with a NIM call running
-    api.state.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whisper-job")
+    api.state.executor = SerialWorker("whisper-job")
+    api.state.stopping = False
+    uploads: dict[str, Path] = {}  # temporary recording of each queued or running job
     data_label = _data_dir_label(api.state.store.data_dir)
 
     @api.exception_handler(StorageError)
@@ -1996,6 +1719,26 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         job.status = "cancelled"
         api.state.jobs.pop(job.id, None)
 
+    def start_job(job: Job, path: Path) -> None:
+        _track_upload(path)
+        uploads[job.id] = path
+        api.state.executor.submit(run_job, job, path)
+
+    def stop_work() -> None:
+        """Server shutdown: ask the running job to stop, wait briefly, and leave no recording behind.
+
+        A model that is still decoding cannot be interrupted. Its thread is a daemon, so the process exits anyway and
+        the next start marks the job as interrupted.
+        """
+        api.state.stopping = True
+        with api.state.jobs_lock:
+            for job in api.state.jobs.values():
+                job.control.cancel()
+        diarization.stop_for_shutdown()
+        if not api.state.executor.shutdown(timeout=SHUTDOWN_GRACE_SECONDS):
+            for path in list(uploads.values()):
+                path.unlink(missing_ok=True)
+
     @api.get("/api/capabilities")
     def capabilities():
         """Everything an agent needs to plan a call: limits, formats, runtimes and endpoints."""
@@ -2009,6 +1752,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             "runtime_capabilities": {name: model_capabilities(name) for name in runtimes},
             "diarization": diarization.availability(),
             "ai": nim.availability(),
+            "languages": sorted(WHISPER_LANGUAGE_CODES),
+            "tasks": ["transcribe", "translate"],
             "accepted_extensions": list(ACCEPTED_EXTENSIONS),
             "accepts_any_ffmpeg_decodable_media": True,
             "export_formats": list(exporters.EXPORT_FORMATS),
@@ -2024,6 +1769,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             },
             "notes": [
                 "The server processes a long recording in parts when it is longer than max_audio_seconds.",
+                "task=translate returns English text from a multilingual Whisper model, on this machine. The turbo, distil "
+                "and English-only models cannot translate and are refused.",
                 "Video files are accepted directly; ffmpeg extracts the audio track.",
                 "The supported MLX model (Qwen3-ASR) returns one untimed segment, so srt and vtt exports "
                 "contain a single caption.",
@@ -2031,7 +1778,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 "environment, runs after transcription, and a failure keeps the transcript with a reason in "
                 "info.diarization. Speaker numbering is per job, so do not split a file when diarizing.",
                 "Jobs, batches and transcripts persist in the local data directory until they are deleted, and ids "
-                "stay valid across restarts. Audio is never stored. A job still queued or running at a restart is "
+                "stay valid across restarts. Audio is deleted after transcription unless the request sets "
+                "keep_audio=true, which stores the file in the data directory until the job is deleted. A job still queued or running at a restart is "
                 "marked failed with 'Interrupted by a server restart'.",
                 "POST /api/jobs/{id}/ai (summary, action_items, summary_cited, action_items_cited or speaker_names) sends transcript text to NVIDIA NIM, never audio, "
                 "and only when called. It needs NVIDIA_NIM_API_KEY_1 to _9 in .env or the environment; see capabilities.ai.",
@@ -2080,6 +1828,15 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             job.progress = round(min(99.9, 100.0 * float(row["end"]) / duration), 1)
         checkpoint_segments(job)
 
+    def keep_recording(job: Job, path: Path) -> None:
+        try:
+            job.audio_file = api.state.audio.keep(job.id, path)
+        except OSError:
+            # The transcript matters more than the copy, so the job still completes and says what happened.
+            logger.exception("Could not keep the recording of job %s", job.id)
+            job.info = {**(job.info or {}), "audio": {"kept": False, "reason": "The recording could not be saved; "
+                                                                              "check disk space."}}
+
     def run_job(job: Job, path: Path):
         outcome: tuple[str, str | None, float | None] = ("failed", "Transcription did not finish", None)
         cancelled_in_queue = False
@@ -2087,6 +1844,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             with api.state.jobs_lock:
                 if job.cancel_requested:
                     cancelled_in_queue = True  # cancel_queued already saved the cancelled state
+                elif api.state.stopping:
+                    raise JobCancelled()
                 else:
                     api.state.store.save_job(replace(job, status="running"))
                     job.status = "running"
@@ -2097,7 +1856,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 rows, info = api.state.models.transcribe(
                     path, model=job.model, compute_type=job.compute_type, language=job.language,
                     beam_size=job.beam_size, vad_filter=job.vad_filter, initial_prompt=job.initial_prompt,
-                    runtime=job.runtime, control=job.control)
+                    task=job.task, runtime=job.runtime, control=job.control)
                 # Returned rows are the transcript of record. Earlier checkpoints already saved segments.
                 job.segments, job.info = rows, info
                 if job.diarize:
@@ -2105,13 +1864,16 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 outcome = ("cancelled" if job.cancel_requested else "completed", None, 100.0)
         except JobCancelled:
             # Keep whatever was transcribed so far so the user can review or copy it.
-            outcome = ("cancelled", None, None)
+            outcome = ("failed", INTERRUPTED_MESSAGE, None) if api.state.stopping else ("cancelled", None, None)
         except Exception as exc:
             logger.exception("Transcription failed for job %s", job.id)
             outcome = ("failed", f"Transcription failed: {_public_error(exc)}", None)
         finally:
+            if job.keep_audio and outcome[0] in ("completed", "cancelled") and not cancelled_in_queue:
+                keep_recording(job, path)
             path.unlink(missing_ok=True)
             _untrack_upload(path)
+            uploads.pop(job.id, None)
             if not cancelled_in_queue:
                 finish(job, *outcome)
 
@@ -2122,18 +1884,19 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             raise HTTPException(429, f"At most {MAX_ACTIVE_JOBS} transcription job(s) may be active")
 
     register_transcription_routes(api, TranscriptionDeps(
-        job_type=Job, find_job=find_job, run_job=run_job, cancel_queued=cancel_queued,
-        ensure_job_slot=ensure_job_slot, store_upload=_store_upload, track_upload=_track_upload,
+        job_type=Job, find_job=find_job, start_job=start_job, cancel_queued=cancel_queued,
+        ensure_job_slot=ensure_job_slot, store_upload=_store_upload, normalize_task=_normalize_task,
         require_audio=_require_audio, validate_model_settings=_validate_model_settings,
         normalize_language=_normalize_language, require_model_language=_require_model_language,
         check_initial_prompt=_check_initial_prompt, require_diarization=_require_diarization,
         accept_controls=_accept_controls, default_model=DEFAULT_MODEL, max_active_jobs=MAX_ACTIVE_JOBS,
         terminal_statuses=TERMINAL_STATUSES))
     register_job_routes(api, find_job)
+    register_transcript_routes(api, find_job)
 
     register_batch_routes(api, BatchDeps(
-        job_type=Job, find_job=find_job, run_job=run_job, cancel_queued=cancel_queued,
-        store_upload=_store_upload, track_upload=_track_upload, require_audio=_require_audio,
+        job_type=Job, find_job=find_job, start_job=start_job, cancel_queued=cancel_queued,
+        store_upload=_store_upload, normalize_task=_normalize_task, require_audio=_require_audio,
         validate_model_settings=_validate_model_settings, normalize_language=_normalize_language,
         require_model_language=_require_model_language, check_initial_prompt=_check_initial_prompt,
         require_diarization=_require_diarization, accept_controls=_accept_controls,
@@ -2142,7 +1905,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     @api.get("/api/storage")
     def storage():
         """Where results are kept and how much space they use. The path is reported as a name, never absolute."""
-        return {"data_dir": data_label, **api.state.store.stats()}
+        return {"data_dir": data_label, **api.state.store.stats(), "audio_files": len(api.state.store.audio_files()),
+                "audio_bytes": api.state.audio.total_bytes()}
 
     return api
 
