@@ -30,7 +30,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from backend import audio_timeline, diarization, exporters, nim
+from backend import audio_timeline, diarization, exporters, media_scan, nim
 from backend.audio_store import AudioStore
 from backend.worker import SerialWorker
 from backend.job_store import (DEFAULT_BEAM_SIZE, DEFAULT_MODEL, INTERRUPTED_MESSAGE, TERMINAL_STATUSES, Job, JobCancelled,
@@ -532,7 +532,7 @@ def _decode(command: list[str], path: Path, pcm_path: Path, timeout: float, cont
             raise strict_error from None
     written = pcm_path.stat().st_size / (_PCM_RATE * _PCM_BYTES) if pcm_path.is_file() else 0.0
     # Some formats hide damage: ffmpeg skips it and reports success.
-    if damaged or audio_timeline.lost_audio(log, written, start=start, limit=limit):
+    if damaged or media_scan.scan(path).damaged or audio_timeline.lost_audio(log, written, start=start, limit=limit):
         logger.warning("Decoded a damaged recording past its errors")
         if control is not None:
             control.audio_damaged = True
@@ -1355,7 +1355,7 @@ def _probe_audio_duration(path: Path, control: JobControl | None = None) -> floa
         value = metadata.get("format", {}).get("duration")
         if value in (None, "N/A") and metadata.get("streams"):
             value = metadata["streams"][0].get("duration")
-        if audio_timeline.duration_is_estimate((result.stderr or b"").decode("utf-8", errors="replace")):
+        if media_scan.scan(path).joined or audio_timeline.duration_is_estimate((result.stderr or b"").decode("utf-8", errors="replace")):
             value = None
         # A browser recording has no duration in its header, so its packets are read instead.
         duration = _packet_duration(path, control) if value in (None, "N/A") else float(value)
@@ -1406,7 +1406,8 @@ def _ffprobe_media(path: Path) -> dict[str, Any]:
         item["duration_seconds"] = number(raw.get("duration"))
         streams.append(item)
     fmt = metadata.get("format") or {}
-    estimated = audio_timeline.duration_is_estimate((result.stderr or b"").decode("utf-8", errors="replace"))
+    estimated = media_scan.scan(path).joined or audio_timeline.duration_is_estimate(
+        (result.stderr or b"").decode("utf-8", errors="replace"))
     duration = None if estimated else number(fmt.get("duration"))
     if duration is None:
         durations = [] if estimated else [s["duration_seconds"] for s in streams if s["duration_seconds"]]
@@ -1776,6 +1777,23 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
 
     # Last time a partial transcript was written, per job. Saves stay about a second apart.
     _segment_checkpoint_at: dict[str, float] = {}
+    # A save that is due for lines that came too soon after the last one. Speech models return lines in bursts, and the
+    # next burst can be a minute away.
+    _segment_save_due: dict[str, threading.Timer] = {}
+
+    def save_later(job: Job, delay: float) -> None:
+        def save() -> None:
+            with api.state.jobs_lock:
+                if _segment_save_due.pop(job.id, None) is None or job.status != "running":
+                    return
+                if save_with_retry(job):
+                    _segment_checkpoint_at[job.id] = time.monotonic()
+
+        with api.state.jobs_lock:
+            if job.id not in _segment_save_due:
+                timer = _segment_save_due[job.id] = threading.Timer(delay, save)
+                timer.daemon = True
+                timer.start()
 
     def checkpoint_segments(job: Job, *, force: bool = False) -> None:
         """Write the segments produced so far. A crash then leaves those rows in SQLite.
@@ -1785,6 +1803,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         now = time.monotonic()
         previous = _segment_checkpoint_at.get(job.id)
         if not force and previous is not None and now - previous < 1.0:
+            save_later(job, 1.0 - (now - previous))
             return
         with api.state.jobs_lock:
             if not save_with_retry(job):
@@ -1799,6 +1818,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         if progress is not None:
             changes["progress"] = progress
         with api.state.jobs_lock:
+            if (timer := _segment_save_due.pop(job.id, None)) is not None:
+                timer.cancel()
             if save_with_retry(replace(job, **changes)):
                 job.status, job.error = status, error
                 if progress is not None:

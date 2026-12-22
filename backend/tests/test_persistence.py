@@ -2,6 +2,8 @@
 import io
 from pathlib import Path
 import sqlite3
+import threading
+import time
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -328,3 +330,32 @@ def test_failing_reclaim_after_a_delete_is_logged_and_the_job_stays_deleted(monk
     assert client.get(f"/api/jobs/{job_id}").status_code == 404
     assert client.get(f"/api/batches/{batch_id}").status_code == 404
     assert "reclaim disk space" in caplog.text
+
+
+def test_the_last_lines_of_a_burst_are_saved_while_the_model_works_on_the_next_one(monkeypatch, data_dir):
+    """Lines come in bursts. A forced quit before the next one must not cost them."""
+    release = threading.Event()
+
+    class Bursts:
+        def transcribe(self, source, **kwargs):
+            def segments():
+                for index in range(4):
+                    yield SimpleNamespace(start=float(index), end=index + 1.0, text=f"line {index}", avg_logprob=-0.1,
+                                          no_speech_prob=0.0)
+                release.wait(timeout=20)
+            return segments(), SimpleNamespace(language="en", language_probability=1.0, duration=60.0)
+
+    mock_audio_tools(monkeypatch, duration=60.0)
+    app = create_app(ModelManager(lambda *_: Bursts()))
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
+    job_id = client.post("/api/jobs", files={"file": ("a.wav", b"audio", "audio/wav")}, data={"model": "tiny"}).json()["id"]
+    try:
+        deadline, saved = time.time() + 6, []
+        while time.time() < deadline and len(saved) < 4:
+            time.sleep(0.05)
+            saved = app.state.store.load_job(job_id).segments
+        assert [row["text"] for row in saved] == [f"line {index}" for index in range(4)]
+        assert app.state.store.load_job(job_id).status == "running"
+    finally:
+        release.set()
+    assert client.get(f"/api/jobs/{job_id}?wait=10").json()["status"] == "completed"

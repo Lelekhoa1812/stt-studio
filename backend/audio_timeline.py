@@ -9,6 +9,8 @@ import os
 import re
 from pathlib import Path
 
+from backend import media_scan
+
 RATE = 16000
 # A gap in the recording (a pause, or a stretch that cannot be read) becomes silence instead of pulling later speech
 # forward. Jumps over ten minutes are clock faults in joined broadcast files, not gaps.
@@ -76,6 +78,9 @@ def seek_args(path: Path, start: float, length: float | None) -> tuple[list[str]
         return [], limit
     jump = ["-ss", f"{start:.3f}"]
     layout = _wav_layout(path)
+    # Files put end to end each start their clock again, so a jump cannot find a time in the later ones.
+    if media_scan.scan(path).joined:
+        return [], [*jump, *limit]
     # Plain, float, A-law, mu-law and extensible WAV have samples of one size, so a jump lands where it should.
     if layout and layout[0] not in (1, 3, 6, 7, 0xFFFE):
         return [], [*jump, *limit]
@@ -85,7 +90,13 @@ def seek_args(path: Path, start: float, length: float | None) -> tuple[list[str]
 def probe_args(path: Path) -> list[str]:
     """For an MPEG stream: look further for the sound. ffmpeg otherwise misses one that starts seconds after the picture,
     or states a length that is too short."""
-    return ["-analyzeduration", "120M", "-probesize", "100M"] if _is_stream(path) else []
+    if not _is_stream(path):
+        return []
+    sound_at = media_scan.scan(path).sound_at
+    if sound_at < 20_000_000:
+        # The sound can still be minutes in, when little happens in the picture.
+        return ["-analyzeduration", "36000M" if sound_at > 1_000_000 else "120M", "-probesize", "100M"]
+    return ["-analyzeduration", "36000M", "-probesize", str(sound_at + 50_000_000)]
 
 
 def video_clock_args(path: Path) -> list[str]:
@@ -95,8 +106,8 @@ def video_clock_args(path: Path) -> list[str]:
     return ["-map", "0:v:0?", "-t", "1", "-c", "copy", "-f", "ffmetadata", "-y", os.devnull] if _is_stream(path) else []
 
 
-DAMAGED_MESSAGE = ("Part of this recording is damaged or missing, so the transcript may have gaps, and times after "
-                   "the damage may be a little early.")
+DAMAGED_MESSAGE = ("Part of this recording is damaged or missing, so the transcript may have gaps. Times match this file as "
+                   "a player shows it, which can be a little earlier than the original recording.")
 
 _ERROR = re.compile(r"\[(?:error|fatal)\] ?")
 _DURATION = re.compile(r"^(?:\[info\] )?  Duration: (\d+):(\d+):(\d+(?:\.\d+)?)(?:, start: (\d+(?:\.\d+)?))?", re.M)
@@ -123,6 +134,9 @@ def harmless(log: str, path: Path, *, start: float = 0.0) -> bool:
     # Written to a pipe, so its length was never filled in or is a stand-in.
     if "Ignoring maximum wav data size" in log or layout and 0x7FFFF000 <= layout[1] <= 0x7FFFFFFF:
         return "Error submitting packet to decoder" not in log
+    if media_scan.scan(path).joined and set(errors(log).splitlines()) and all(
+            line.endswith("Header missing") or "Error submitting packet to decoder" in line for line in errors(log).splitlines()):
+        return True  # the title block of the next MP3 is not sound
     # A part of an MPEG program stream begins in the middle of a frame. lost_audio still notices any sound that is missing.
     return bool(start) and "Input #0, mpeg, from" in log
 

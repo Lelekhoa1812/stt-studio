@@ -40,7 +40,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
-from backend import audio_timeline, exporters  # noqa: E402  (one formatter shared with the HTTP API)
+from backend import audio_timeline, exporters, media_scan  # noqa: E402  (one formatter shared with the HTTP API)
 
 DEFAULT_URL = "http://127.0.0.1:8765"
 DEFAULT_CHUNK_SECONDS = 1200     # 20 minutes: bounded memory per job and cheap retries
@@ -324,7 +324,7 @@ def probe_local(path: Path) -> dict:
     except (TypeError, ValueError):
         durations = [float(s["duration"]) for s in streams if s.get("duration") not in (None, "N/A")]
         duration = max(durations) if durations else None
-    if audio_timeline.duration_is_estimate(result.stderr):
+    if media_scan.scan(path).joined or audio_timeline.duration_is_estimate(result.stderr):
         duration = _packet_duration(path) or duration
     return {
         "duration": duration if duration and duration > 0 else None,
@@ -422,7 +422,7 @@ def extract_chunk(source: Path, start: float, length: float | None, target: Path
         with wave.open(str(target), "wb") as trimmed:
             trimmed.setparams((1, 2, 16000, 0, "NONE", ""))
             trimmed.writeframes(kept)
-    return hurt or audio_timeline.lost_audio(result.stderr, seconds, start=start, limit=length)
+    return hurt or media_scan.scan(source).damaged or audio_timeline.lost_audio(result.stderr, seconds, start=start, limit=length)
 
 
 # ---------------------------------------------------------------- batch orchestration
