@@ -8,7 +8,7 @@ The runnable catalog includes Whisper size/language variants, compatible Distil-
 
 ## Run locally
 
-Requirements: Python 3.12 (pinned in `.python-version`), Node.js 22, npm, and `ffmpeg` and `ffprobe` available on `PATH`. The first model use downloads weights from Hugging Face.
+Requirements: Python 3.12 (pinned in `.python-version`), Node.js 22.12 or later, npm, and `ffmpeg` and `ffprobe` available on `PATH`. The first model use downloads weights from Hugging Face.
 
 The simplest way to run both local services on macOS is:
 
