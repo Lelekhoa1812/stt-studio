@@ -330,7 +330,9 @@ def test_a_video_whose_sound_starts_late_keeps_its_times(tmp_path, name):
 
 
 @needs_ffmpeg
-def test_intact_files_that_ffmpeg_grumbles_about_are_not_called_damaged(tmp_path):
+def test_intact_files_that_ffmpeg_grumbles_about_are_not_called_damaged(monkeypatch, tmp_path):
+    said, run = [], cli._run_tool
+    monkeypatch.setattr(cli, "_run_tool", lambda *args, **options: said.append(run(*args, **options)) or said[-1])
     late = tmp_path / "late.mka"
     subprocess.run(["ffmpeg", "-v", "error", "-itsoffset", "7", "-f", "lavfi", "-i", "sine=duration=20", "-c:a", "libopus",
                     "-y", str(late)], check=True)
@@ -340,7 +342,7 @@ def test_intact_files_that_ffmpeg_grumbles_about_are_not_called_damaged(tmp_path
     for path in (late, piped):
         pcm, damaged = _decoded(path, tmp_path)
         assert not damaged and len(pcm) / 16000 >= 19.9
-        assert not cli.extract_chunk(path, 0.0, None, tmp_path / "out.wav")
+        assert not cli.extract_chunk(path, 0.0, None, tmp_path / "out.wav"), said[-1].stderr
         parts, damaged = _in_parts(path, tmp_path, 20, part=10)
         assert not damaged, [len(part) / 16000 for part in parts]
     disc = tmp_path / "disc.mpg"
