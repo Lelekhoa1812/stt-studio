@@ -8,12 +8,14 @@ import subprocess
 import threading
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from backend import app as app_module
 from backend import audio_timeline, diarization
 from backend.tests.test_api import mock_audio_tools
 from backend.tests.test_transcript_features import Model, make, seed, upload, wait_done
+from scripts import stt_cli as cli
 
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is not installed")
 
@@ -202,8 +204,6 @@ def _beeps(path, *options, seconds=60, keep="1"):
 
 
 def _starts(pcm):
-    import numpy as np
-
     loud = np.abs(pcm[:len(pcm) // 1600 * 1600]).reshape(-1, 1600).max(1) > 0.02
     return [n / 10 for n in range(1, len(loud)) if loud[n] and not loud[n - 1]]
 
@@ -217,8 +217,6 @@ def _damage(path, share=0.06):
 
 
 def _decoded(path, tmp_path):
-    import numpy as np
-
     control, pcm = app_module.JobControl(), tmp_path / "out.f32"
     app_module._decode(app_module._bounded_decode_command(path, pcm, 7200), path, pcm, 60, control, limit=7200)
     return np.fromfile(pcm, "f4"), control.audio_damaged
@@ -249,22 +247,23 @@ def test_a_paused_recording_is_not_called_damaged_and_keeps_its_times(tmp_path, 
 
 
 @needs_ffmpeg
-def test_a_recording_that_was_cut_off_says_so(tmp_path):
-    path = _beeps(tmp_path / "a.mp3")
+@pytest.mark.parametrize(("name", "stated_seconds"), [("a.mp3", 60), ("a.wav", 30)])  # as the length probe reads them
+def test_a_recording_that_was_cut_off_says_so(tmp_path, name, stated_seconds):
+    path = _beeps(tmp_path / name)
     data = path.read_bytes()
-    path.write_bytes(data[:len(data) // 2])
+    path.write_bytes(data[:len(data) // 2 + 101])
     assert _decoded(path, tmp_path)[1]
+    assert _in_parts(path, tmp_path, stated_seconds)[1]
+    assert cli.extract_chunk(path, 0.0, None, tmp_path / "out.wav")
 
 
 @needs_ffmpeg
 @pytest.mark.parametrize("options", [["a.aac"], ["a.mp3", "-q:a", "6", "-write_xing", "0"]])
 def test_a_file_without_a_length_is_read_to_its_end(tmp_path, options):
-    from scripts import stt_cli
-
     path = _beeps(tmp_path / options[0], *options[1:])
     assert abs(app_module._probe_audio_duration(path) - 60) < 0.5
     assert abs(app_module._ffprobe_media(path)["duration_seconds"] - 60) < 0.5
-    assert abs(stt_cli.probe_local(path)["duration"] - 60) < 0.5
+    assert abs(cli.probe_local(path)["duration"] - 60) < 0.5
 
 
 @needs_ffmpeg
@@ -292,3 +291,60 @@ def test_a_queued_file_has_its_recording_on_disk_before_its_turn(monkeypatch, da
     model.go.set()
     for job in batch["jobs"]:
         assert wait_done(client, job["id"])["has_audio"]
+
+
+def _in_parts(path, tmp_path, seconds, part=20):
+    pcm, sound, control = tmp_path / "part.f32", [], app_module.JobControl()
+    for start in range(0, seconds, part):
+        length = min(part, seconds - start)
+        app_module._decode(app_module._part_decode_command(path, pcm, start, length), path, pcm, 60, control,
+                           start=start, limit=length)
+        sound.append(np.fromfile(pcm, "f4"))
+    return sound, control.audio_damaged
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("codec", ["adpcm_ima_wav", "adpcm_ms"])
+def test_a_compressed_wav_is_read_to_its_end_in_parts(tmp_path, codec):
+    path = _beeps(tmp_path / "talk.wav", "-c:a", codec)
+    whole, _ = _decoded(path, tmp_path)
+    parts, damaged = _in_parts(path, tmp_path, 60)
+    assert not damaged
+    assert [round(len(part) / 16000) for part in parts] == [20, 20, 20]
+    assert _starts(np.concatenate(parts)) == pytest.approx(_starts(whole), abs=0.1)
+    cli_part = tmp_path / "part.wav"
+    assert not cli.extract_chunk(path, 40.0, 20.0, cli_part)
+    assert cli_part.stat().st_size / 32000 == pytest.approx(20, abs=0.1)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("name", ["late.ts", "late.mkv"])
+def test_a_video_whose_sound_starts_late_keeps_its_times(tmp_path, name):
+    path = tmp_path / name
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=5:duration=30", "-itsoffset", "7",
+                    "-f", "lavfi", "-i", "sine=sample_rate=16000:duration=20", "-c:v", "mpeg4", "-c:a", "aac", "-y", str(path)],
+                   check=True)
+    pcm, damaged = _decoded(path, tmp_path)
+    assert not damaged
+    assert np.argmax(np.abs(pcm) > 0.02) / 16000 == pytest.approx(7, abs=0.15)
+
+
+@needs_ffmpeg
+def test_intact_files_that_ffmpeg_grumbles_about_are_not_called_damaged(tmp_path):
+    late = tmp_path / "late.mka"
+    subprocess.run(["ffmpeg", "-v", "error", "-itsoffset", "7", "-f", "lavfi", "-i", "sine=duration=20", "-c:a", "libopus",
+                    "-y", str(late)], check=True)
+    piped = tmp_path / "piped.wav"
+    piped.write_bytes(subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=20", "-f", "wav", "-"],
+                                     check=True, capture_output=True).stdout)
+    for path in (late, piped):
+        pcm, damaged = _decoded(path, tmp_path)
+        assert not damaged and len(pcm) / 16000 >= 19.9
+        assert not cli.extract_chunk(path, 0.0, None, tmp_path / "out.wav")
+    disc = tmp_path / "disc.mpg"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=60", "-f", "lavfi", "-i",
+                    "sine=duration=60", "-c:v", "mpeg2video", "-c:a", "mp2", "-y", str(disc)], check=True)
+    parts, damaged = _in_parts(disc, tmp_path, 60)
+    assert not damaged and sum(map(len, parts)) / 16000 == pytest.approx(60, abs=0.3)
+    broken = _damage(disc, 0.3)
+    assert _in_parts(broken, tmp_path, 60)[1], "real damage in the same format is still reported"

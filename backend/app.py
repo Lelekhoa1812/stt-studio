@@ -521,13 +521,13 @@ def _decode(command: list[str], path: Path, pcm_path: Path, timeout: float, cont
     try:
         log = _run_ffmpeg(command, path, timeout, control)
     except DecodeFailed as strict_error:
-        damaged = True
         log = ""
         pcm_path.unlink(missing_ok=True)
         try:
-            _run_ffmpeg([part for part in command if part != "-xerror"], path, timeout, control)
+            log = _run_ffmpeg([part for part in command if part != "-xerror"], path, timeout, control)
+            damaged = not audio_timeline.harmless(log, start=start)
         except DecodeFailed:
-            pass  # whatever it could read is in the file
+            damaged = True  # whatever it could read is in the file
         if not pcm_path.is_file() or not pcm_path.stat().st_size:
             raise strict_error from None
     written = pcm_path.stat().st_size / (_PCM_RATE * _PCM_BYTES) if pcm_path.is_file() else 0.0
@@ -600,16 +600,17 @@ def _run_ffmpeg(command: list[str], path: Path, timeout: float, control: JobCont
 def _bounded_decode_command(path: Path, pcm_path: Path, decode_limit_seconds: float) -> list[str]:
     return ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, "-xerror", *audio_timeline.INPUT_ARGS,
             "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST, "-i", str(path),
-            "-vn", *audio_timeline.FILTER_ARGS, "-f", "f32le", "-ac", "1", "-ar", "16000",
+            *audio_timeline.video_clock_args(path), "-vn", *audio_timeline.FILTER_ARGS, "-f", "f32le", "-ac", "1", "-ar", "16000",
             "-t", str(decode_limit_seconds), "-y", str(pcm_path)]
 
 
 def _part_decode_command(path: Path, pcm_path: Path, start: float, length: float) -> list[str]:
-    # -ss and -t are input options so ffmpeg does not decode the rest of the file into this part.
+    # -ss and -t are input options so ffmpeg does not decode the rest of the file into this part, where that is exact.
+    seek, cut = audio_timeline.seek_args(path, start, length)
     return ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, "-xerror", *audio_timeline.INPUT_ARGS,
             "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST,
-            "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(path),
-            "-vn", *audio_timeline.FILTER_ARGS, "-f", "f32le", "-ac", "1", "-ar", "16000",
+            *seek, "-i", str(path),
+            *audio_timeline.video_clock_args(path), "-vn", *audio_timeline.FILTER_ARGS, *cut, "-f", "f32le", "-ac", "1", "-ar", "16000",
             "-y", str(pcm_path)]
 
 

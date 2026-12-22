@@ -400,17 +400,19 @@ def _check_output_dir(directory: Path) -> None:
 def extract_chunk(source: Path, start: float, length: float | None, target: Path) -> bool:
     """Write mono 16 kHz WAV audio from source. A length of None means 'to the end of the file'.
     Returns whether some of the audio could not be read."""
-    command = ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, *audio_timeline.INPUT_ARGS, "-ss", f"{start:.3f}"]
-    if length is not None:
-        command += ["-t", f"{length:.3f}"]
-    command += [*_protocol_whitelist_args(), "-i", str(source), "-vn", *audio_timeline.FILTER_ARGS,
+    command = ["ffmpeg", "-nostdin", *audio_timeline.LOG_ARGS, *audio_timeline.INPUT_ARGS]
+    seek, cut = audio_timeline.seek_args(source, start, length)
+    command += [*seek, *_protocol_whitelist_args(), "-i", str(source), *audio_timeline.video_clock_args(source),
+                "-vn", *audio_timeline.FILTER_ARGS, *cut,
                 "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-y", str(target)]
     result = _run_tool(command)
     reason = audio_timeline.errors(result.stderr)
     if result.returncode != 0 or not target.exists():
         raise CliError(f"{source.name}: could not extract audio from {start:.0f}s ({(reason or result.stderr).strip()[:200]})")
     # A video can log errors about its picture, which do not matter here.
-    hurt = "Error submitting packet to decoder" in reason if " Video: " in result.stderr else bool(reason)
+    hurt = "Error submitting packet to decoder" in reason if " Video: " in result.stderr else (
+        bool(reason) or "corrupt input packet" in result.stderr)  # the last packet of a file that was cut off
+    hurt = hurt and not audio_timeline.harmless(result.stderr, start=start)
     return (hurt or audio_timeline.lost_audio(result.stderr, target.stat().st_size / 32000, start=start, limit=length))
 
 
