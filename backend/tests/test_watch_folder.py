@@ -752,6 +752,46 @@ def test_a_recording_that_really_is_cut_off_is_written_once_it_has_stayed_the_sa
     assert scan(5) == texts
 
 
+@pytest.mark.parametrize("change, names", [
+    (None, ["talk.txt"]), ("transcript edited", ["talk-2.txt", "talk.txt"]), ("other recording", ["talk-2.txt", "talk.txt"])])
+def test_the_full_transcript_replaces_only_an_untouched_partial_one_of_the_same_recording(tmp_path, monkeypatch, change, names):
+    watcher, source, scan = _cut_off_recording(tmp_path, monkeypatch)
+    scan(0), scan(5)
+    assert len(scan(200)) == 1  # the copy paused for longer than the hold, so the first part was written
+    partial = watcher.out_dir / "talk.txt"
+    if change == "transcript edited":
+        partial.write_text("half, corrected by hand")
+    kept = partial.read_text()
+    source.write_text("another meeting" if change == "other recording" else "half and the rest")
+    scan(5), scan(5)
+    assert sorted(path.name for path in watcher.out_dir.glob("*.txt")) == names
+    if change:
+        assert partial.read_text() == kept
+    else:
+        assert "half and the rest" in partial.read_text()
+
+
+def test_a_stop_while_replacing_a_partial_transcript_is_finished_by_the_next_run(tmp_path, monkeypatch):
+    watcher, source, scan = _cut_off_recording(tmp_path, monkeypatch)
+    scan(0), scan(5), scan(200)
+    source.write_text("half and the rest")
+    real = watch.publish_exact
+
+    def stop(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch, "publish_exact", stop)
+    scan(5)
+    with pytest.raises(KeyboardInterrupt):
+        scan(5)
+    monkeypatch.setattr(watch, "publish_exact", real)
+    again = _watcher(watcher.watch_dir, watcher.out_dir)
+    monkeypatch.setattr(again, "_transcribe", watcher._transcribe)
+    again.cycle(), again.cycle()
+    assert [path.name for path in watcher.out_dir.glob("*.txt")] == ["talk.txt"]
+    assert "half and the rest" in (watcher.out_dir / "talk.txt").read_text()
+
+
 def test_a_held_transcript_waits_for_an_output_folder_that_cannot_be_written(tmp_path, monkeypatch):
     watcher, _, scan = _cut_off_recording(tmp_path, monkeypatch)
     scan(0), scan(5)

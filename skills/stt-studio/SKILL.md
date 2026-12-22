@@ -222,7 +222,9 @@ What it does:
 - Runs the same work as `transcribe`: a file with no audio track fails without being sent. Long files
   are split at pauses unless `--diarize` is set (then one job, as for `transcribe`). Output is
   `<stem>.<format>` in the output
-  folder. If that name is taken, it writes `<stem>-2.<format>`, `-3`, and so on. It never overwrites.
+  folder. If that name is taken, it writes `<stem>-2.<format>`, `-3`, and so on. It never overwrites
+  a file, with one exception: if a copy paused for longer than the two minutes and then went on, the full transcript
+  replaces the partial one this watcher wrote, provided nobody has edited it and the recording begins with the same bytes.
 - Records every source in `<output folder>/.watch-state.json`, keyed by name, size and modification
   time, with its status (`completed`, `retrying` or `failed`), output path or error, attempt count and
   time. A completed source is never transcribed again.

@@ -93,6 +93,22 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _sha256_start(path: Path, size: int) -> str | None:
+    """The digest of the first `size` bytes of a file, or None when it is shorter or cannot be read."""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            while size > 0:
+                block = handle.read(min(size, 1 << 20))
+                if not block:
+                    return None
+                digest.update(block)
+                size -= len(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 MAX_ATTEMPTS = 3  # failed attempts on one file before it is marked failed (until --retry-failed)
 SETTLE_SECONDS = 120.0  # how long a file that looks cut off must stay the same before its transcript is written
 ONCE_WAIT_SECONDS = 600.0  # how long --once waits for files that are still being copied
@@ -131,11 +147,12 @@ class WatchState:
         return self.sources.get(key)
 
     def record(self, key: SourceKey, status: str, output: str | None = None, error: str | None = None,
-               digest: str | None = None, attempts: int | None = None) -> None:
+               digest: str | None = None, attempts: int | None = None, cut_off: str | None = None) -> None:
+        """`cut_off` is the digest of a source that looked cut off, kept so that its longer version is recognised."""
         name, size, mtime_ns = key
         self.sources[key] = {"name": name, "size": size, "mtime_ns": mtime_ns, "status": status,
                              "output": output, "error": error, "digest": digest, "attempts": attempts,
-                             "time": now_iso()}
+                             "time": now_iso(), **({"cut_off": cut_off} if cut_off else {})}
         self.save()
 
     def save(self) -> None:
@@ -159,11 +176,15 @@ def output_name(stem: str, number: int, fmt: str) -> str:
     return f"{stem}.{fmt}" if number == 1 else f"{stem}-{number}.{fmt}"
 
 
-def publish_exact(body: bytes, target: Path) -> bool:
-    """Write a transcript to exactly this name. Returns False if the name is already taken. Never overwrites."""
+def publish_exact(body: bytes, target: Path, replace: bool = False) -> bool:
+    """Write a transcript to exactly this name. Returns False if the name is already taken. Overwrites only with
+    `replace`, for a transcript this watcher wrote from the first part of the same recording."""
     staged = target.parent / f".{target.stem}.{uuid.uuid4().hex}.tmp"
     try:
         staged.write_bytes(body)
+        if replace:
+            os.replace(staged, target)
+            return True
         try:
             os.link(staged, target)  # atomic, and fails if the name is already taken
         except FileExistsError:
@@ -260,7 +281,7 @@ class Watcher:
                 continue
             output = Path(row["output"]) if row.get("output") else None
             if output is not None and output.is_file() and _sha256(output.read_bytes()) == row.get("digest"):
-                self.state.record(key, "completed", output=row["output"], digest=row["digest"])
+                self.state.record(key, "completed", output=row["output"], digest=row["digest"], cut_off=row.get("cut_off"))
                 log(f"recovered: {row['name']} was published before the last stop")
             else:  # the row stays 'publishing', which _wanted treats as work still to do
                 log(f"will transcribe again: {row['name']} was not published before the last stop")
@@ -445,24 +466,45 @@ class Watcher:
     def _complete(self, candidate: _Candidate, record: dict) -> None:
         body = stt_cli.exporters.render_bytes(record["segments"], self.format, title=candidate.path.stem)
         digest = _sha256(body)
-        target = self._publish(candidate, body, digest)
-        self.state.record(candidate.key, "completed", output=str(target), digest=digest)
+        cut_off = _sha256_start(candidate.path, candidate.size) if record.get("warning") and self._unchanged(candidate) else None
+        target = self._publish(candidate, body, digest, cut_off)
+        self.state.record(candidate.key, "completed", output=str(target), digest=digest, cut_off=cut_off)
         self.failed.discard(candidate.key)
         log(f"completed: {candidate.name} -> {target.name} ({len(record['segments'])} segments)")
 
-    def _publish(self, candidate: _Candidate, body: bytes, digest: str) -> Path:
+    def _partial_transcript(self, candidate: _Candidate) -> Path | None:
+        """The transcript written earlier from the first part of this same recording, if nobody has changed it since.
+        The recording must begin with exactly the bytes read then, so another one with the same name never matches."""
+        for row in reversed(list(self.state.sources.values())):
+            if (row["name"] != candidate.name or row["status"] != "completed" or not row.get("cut_off")
+                    or row["size"] >= candidate.size or not row.get("output")):
+                continue
+            output = Path(row["output"])
+            try:
+                untouched = (output.parent == self.out_dir and output.suffix == f".{self.format}" and not output.is_symlink()
+                             and _sha256(output.read_bytes()) == row["digest"])
+            except OSError:
+                continue
+            if untouched and _sha256_start(candidate.path, row["size"]) == row["cut_off"]:
+                return output
+        return None
+
+    def _publish(self, candidate: _Candidate, body: bytes, digest: str, cut_off: str | None) -> Path:
         """Record the chosen name as 'publishing' BEFORE writing, then write it. If the state save fails, nothing
         has been written yet, so the retry cannot create a second copy. Names that are taken are skipped."""
         number = 1
+        partial = self._partial_transcript(candidate)
         while True:
-            target = self.out_dir / output_name(candidate.path.stem, number, self.format)
+            target = partial or self.out_dir / output_name(candidate.path.stem, number, self.format)
             number += 1
-            if os.path.lexists(target):
+            if not partial and os.path.lexists(target):
                 continue
             self.state.record(candidate.key, "publishing", output=str(target), digest=digest,
-                              attempts=self._attempts_so_far(candidate.key))
+                              attempts=self._attempts_so_far(candidate.key), cut_off=cut_off)
             try:
-                if publish_exact(body, target):
+                if publish_exact(body, target, replace=partial is not None):
+                    if partial:
+                        log(f"replaced: {target.name} held only the first part of {candidate.name}")
                     return target
             except OSError as exc:
                 raise _PublishError(f"could not write {target.name}: {exc.strerror or exc}") from None
