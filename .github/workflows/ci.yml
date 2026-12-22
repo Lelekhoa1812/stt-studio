@@ -24,7 +24,14 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install ffmpeg for media tests
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        # The runner's own package mirror is sometimes too slow to finish. Then the main Ubuntu one is used.
+        run: |
+          get() { sudo timeout "$1" apt-get update && sudo timeout "$1" apt-get install -y --no-install-recommends --download-only ffmpeg; }
+          if ! get 90; then
+            sudo grep -rl azure.archive.ubuntu.com /etc/apt | xargs -r sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g'
+            get 300
+          fi
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install backend development dependencies
         run: python -m pip install -r backend/requirements-dev.txt
       - name: Check installed dependencies are consistent
