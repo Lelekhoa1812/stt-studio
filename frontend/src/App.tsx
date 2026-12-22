@@ -100,7 +100,7 @@ export default function App() {
   const offerDraft = (draft: Draft) => setDrafts(list => [draft, ...list.filter(other => !sameDraft(other, draft))])
   const storeNames = (id: string, names: Record<string, string>) => updateJob(id, prev => ({ ...prev, speaker_names: names }))
   const workspaceNames = useSpeakerNames(job?.id, (id, names) => storeNames(id, names), true)
-  const workspace = useTranscript('workspace', (id, rows, editedAt) => { settleDraft(id, rows); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) }, offerDraft, workspaceNames.names)
+  const workspace = useTranscript('workspace', (id, rows, editedAt) => { settleDraft(id, rows); if (rows === handedOver.current) saved.continueFrom(id, rows, editedAt); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) }, offerDraft, workspaceNames.names)
   // The workspace lines as they were when History opened the same transcript with them.
   const handedOver = useRef<Segment[] | null>(null)
   // History continues from the workspace's unsaved edits, so its later version goes back there instead of competing with it.

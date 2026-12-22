@@ -512,3 +512,42 @@ test('deleting a transcript leaves the edits another open window is still making
   await other.waitForTimeout(300)
   expect(await draftText(other)).toContain('still being typed')
 })
+
+test('a save that fails after its transcript was left keeps the latest words, not the earlier ones', async ({ page }) => {
+  await engine(page); await transcribe(page)
+  await page.route('**/api/jobs/job-1/segments', async route => { await new Promise(done => setTimeout(done, 900)); await route.fulfill({ status: 503, json: { detail: 'down' } }) })
+  await history(page); await openJob(page)
+  const sent = page.waitForRequest('**/api/jobs/job-1/segments')
+  await line(page).fill('first words')
+  await sent  // that save is now on its way
+  await line(page).fill('first words and more')
+  await workspace(page)
+  await expect(line(page)).toHaveValue('first words and more')
+  await page.waitForTimeout(1200)
+  await expect(page.getByText('Recovered unsaved edits')).toBeHidden()
+  expect(await draftText(page)).toContain('first words and more')
+})
+
+test('one window never conflicts with itself when the engine comes back', async ({ page }) => {
+  test.setTimeout(60_000)
+  const { job } = await engine(page)
+  let down = true
+  await page.route('**/api/jobs/job-1/segments', route => {
+    const body = route.request().postDataJSON()
+    if (down) return route.fulfill({ status: 503, json: { detail: 'down' } })
+    if (body.base_edited_at !== undefined && body.base_edited_at !== job.edited_at) return route.fulfill({ status: 409, json: { detail: 'Changed in another window' } })
+    job.segments = body.segments; job.edited_at = (job.edited_at ?? 0) + 1
+    return route.fulfill({ json: { edited_at: job.edited_at } })
+  })
+  await transcribe(page)
+  const refused = page.waitForResponse(reply => reply.status() === 503)
+  await line(page).fill('typed in the workspace')
+  await refused
+  await history(page); await openJob(page)
+  await line(page).fill('typed in History')
+  await expect.poll(() => draftText(page)).toContain('typed in History')
+  await page.waitForTimeout(1500)
+  down = false
+  await expect.poll(() => job.segments[0].text, { timeout: 40_000 }).toBe('typed in History')
+  await expect(page.getByRole('button', { name: 'Keep my edits' })).toBeHidden()
+})
