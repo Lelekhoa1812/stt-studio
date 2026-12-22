@@ -120,7 +120,7 @@ export function HistoryPanel({ online, activeId, beforeRead, messages, onOpen, o
               <button className="history-open" onClick={() => void openItem(item)} disabled={Boolean(openingId)} aria-current={item.id === activeId || undefined}>
                 <span className="history-name" title={name(item)}>{name(item)}</span>
                 <span className="history-meta"><span className={`batch-pill pill-${item.status}`}>{STATUS_LABEL[item.status] ?? item.status}</span><span>{fmtDate(item.created_at)}</span><span>{item.model}</span><span>{code ? languageName(code) : 'Language not recorded'}</span>{item.batch_id && <span className="history-batch">In batch</span>}{item.task === 'translate' && <span className="history-batch">Translated</span>}{Boolean(item.edited_at) && <span className="history-batch">Edited</span>}{item.has_audio && <span className="history-batch">Audio kept</span>}{openingId === item.id && <LoaderCircle size={11} className="spin"/>}</span>
-                {item.match && <span className="history-match"><span>{timecode(item.match.start)}</span> {item.match.text}</span>}
+                {item.match && <span className="history-match"><span>{timecode(item.match.start)}</span> <bdi>{item.match.text}</bdi></span>}
               </button>
               <button className="icon-button" onClick={() => { setDeleteError(''); setTarget(item) }} disabled={/^(queued|running)$/.test(item.status)} aria-label={`Delete ${name(item)}`} title={/^(queued|running)$/.test(item.status) ? 'Wait until the transcript finishes before deleting.' : 'Delete transcript'}><Trash2 size={16}/></button>
             </li>

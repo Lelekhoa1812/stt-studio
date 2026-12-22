@@ -158,7 +158,7 @@ test('saves, restores after reload, and deletes a local project', async ({ page 
   const saveDialog = page.getByRole('dialog', { name: 'Save a local project' })
   await saveDialog.getByLabel('Project name').fill('Synthetic browser project')
   await saveDialog.getByRole('button', { name: 'Save project', exact: true }).click()
-  await expect(page.getByRole('status')).toContainText('Project saved in this browser on this Mac.')
+  await expect(page.locator('.success-alert[role=status]')).toContainText('Project saved in this browser on this Mac.')
 
   // Reload this isolated Playwright context to prove the record survives a page restart.
   await page.reload()

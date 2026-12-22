@@ -308,7 +308,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
                   )}
                   {open && job.status === 'completed' && (
                     <div className="batch-text">
-                      {(job.segments ?? []).map((s, i) => <p key={i}><span>{timecode(s.start)}</span>{s.speaker && <span className={`speaker-tag speaker-tone-${speakers.indexOf(s.speaker) % 4}`} title={s.speaker}>{s.speaker}</span>} {s.text}</p>)}
+                      {(job.segments ?? []).map((s, i) => <p key={i}><span>{timecode(s.start)}</span>{s.speaker && <span className={`speaker-tag speaker-tone-${speakers.indexOf(s.speaker) % 4}`} title={s.speaker}>{s.speaker}</span>} <bdi>{s.text}</bdi></p>)}
                       {!text && <p>No speech was detected in this file.</p>}
                     </div>
                   )}

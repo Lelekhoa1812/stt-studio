@@ -206,3 +206,26 @@ for (const colorScheme of ['dark', 'light'] as const) test.describe(`${colorSche
     await expect(trigger).toBeFocused()
   })
 })
+
+test('announces each stage of a run once, and shows right-to-left speech from the right', async ({ page }) => {
+  let state: Record<string, unknown> = { status: 'queued' }
+  await page.route('**/api/jobs', route => route.request().method() === 'POST' ? route.fulfill({ status: 202, json: { id: 'job-1', status: 'queued' } }) : route.fulfill({ json: { jobs: [], total: 0 } }))
+  await page.route('**/api/jobs/job-1', route => route.fulfill({ json: { id: 'job-1', ...state } }))
+  await page.goto('/')
+  await chooseSyntheticAudio(page)
+  await page.getByRole('button', { name: 'Transcribe audio' }).click()
+  const spoken = page.locator('.sr-only[role=status]')
+  await expect(spoken).toHaveText('The transcription is waiting in the queue.')
+  const rows = [{ start: 0, end: 2, text: 'الميزانية 2026.' }, { start: 2, end: 4, text: 'The budget.' }]
+  state = { status: 'running', segments: rows.slice(0, 1) }
+  await expect(spoken).toHaveText('The transcription is running.')
+  await expect(page.locator('.partial-row bdi')).toHaveCSS('direction', 'rtl')
+  state = { status: 'running', segments: rows }
+  await expect(page.locator('.partial-row')).toHaveCount(2)
+  await expect(spoken).toHaveText('The transcription is running.')
+  state = { status: 'completed', segments: rows, info: { language: 'ar', duration: 4 } }
+  await expect(page.locator('.segment-row textarea').first()).toHaveCSS('direction', 'rtl')
+  await expect(page.locator('.segment-row textarea').last()).toHaveCSS('direction', 'ltr')
+  await expect(spoken).toBeEmpty()
+  await page.locator('.transcript-panel').screenshot({ path: test.info().outputPath('rtl.png') })
+})

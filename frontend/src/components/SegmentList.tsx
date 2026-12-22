@@ -24,7 +24,7 @@ const SegmentRow = memo(function SegmentRow({ segment, tone, speakerName, isLast
     <button type="button" className="timestamp" onClick={() => actions.play(segment.start)} disabled={!playable} title={playable ? 'Play from this timestamp' : 'There is no audio to play for this transcript'}>{time}</button>
     <div className="segment-text">
       {segment.speaker && <span className={`speaker-tag speaker-tone-${tone}`} title={segment.speaker}>{speakerName}</span>}
-      <textarea ref={text} aria-label={`Transcript segment at ${time}`} value={segment.text} readOnly={!editable} onChange={e => actions.change(segment.id, e.target.value)} rows={1} style={{ '--rows': Math.max(1, Math.ceil(segment.text.length / 60)) } as CSSProperties}/>
+      <textarea ref={text} dir="auto" aria-label={`Transcript segment at ${time}`} value={segment.text} readOnly={!editable} onChange={e => actions.change(segment.id, e.target.value)} rows={1} style={{ '--rows': Math.max(1, Math.ceil(segment.text.length / 60)) } as CSSProperties}/>
     </div>
     {/* Pressing a button must not move focus out of the line, or the split position would be lost. */}
     {editable && <div className="segment-tools" onMouseDown={e => e.preventDefault()}>

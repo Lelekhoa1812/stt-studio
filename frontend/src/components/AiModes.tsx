@@ -66,7 +66,7 @@ function AiModesPanel({ support, ready, mode, result, stale, pending, error, sav
                       const taken = Boolean(item.label && namedLabels?.[item.label]?.trim())
                       return <li key={index}>
                         <div>{title}{(text(item.owner) || text(item.due)) && <span className="ai-item-meta"> · {text(item.owner) || 'Owner not named'}{text(item.due) ? ` · due ${text(item.due)}` : ''}</span>}</div>
-                        {text(item.quote) && <blockquote>“{text(item.quote)}”</blockquote>}
+                        {text(item.quote) && <blockquote dir="auto">“{text(item.quote)}”</blockquote>}
                         <div className="ai-result-actions">
                           {validStart(item.start) && onSeek && <button type="button" className="button-secondary" onClick={() => onSeek(item.start as number)}>Play from {Math.floor(item.start / 60)}:{String(Math.floor(item.start % 60)).padStart(2, '0')}</button>}
                           {text(item.label) && text(item.name) && onUseName && <button type="button" className="button-secondary" disabled={taken} onClick={() => onUseName(text(item.label), text(item.name))}>{taken ? 'Already named' : `Use “${shortName(text(item.name))}”`}</button>}
@@ -76,7 +76,7 @@ function AiModesPanel({ support, ready, mode, result, stale, pending, error, sav
                     {!safeItems(result.items)!.length && <div className="ai-text">Nothing could be confirmed from the transcript.</div>}
                     {Boolean(result.dropped) && <small>{result.dropped} item(s) were left out because their quote was not found in the transcript.</small>}
                   </>
-                : <div className="ai-text">{result.text}</div>}
+                : <div className="ai-text" dir="auto">{result.text}</div>}
               <small>Written by {result.model ?? 'NVIDIA NIM'}. {result.items ? 'Each quote was checked against the transcript.' : 'Check it against the transcript before you rely on it.'}</small>
             </section>
           : null)}
