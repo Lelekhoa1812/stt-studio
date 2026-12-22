@@ -180,6 +180,17 @@ test('plays kept audio in History and deletes it on request', async ({ page }) =
   await expect(page.locator('#transcript-heading')).toBeFocused()
 })
 
+test('deleting kept audio updates the space used even when a search hides the transcript', async ({ page }) => {
+  await mockEngine(page, { has_audio: true })
+  await openSaved(page)
+  await expect(page.getByLabel('Storage summary')).toContainText('kept audio')
+  await page.getByLabel('Search saved transcripts').fill('nothing matches this')
+  await expect(page.locator('.history-item')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Delete the kept audio' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete audio' }).click()
+  await expect(page.getByLabel('Storage summary')).not.toContainText('kept audio')
+})
+
 test('reconnects to a running transcription after a reload', async ({ page }) => {
   const { job } = await mockEngine(page, { status: 'running', progress: 40, segments: [original[0]] })
   await page.goto('/')

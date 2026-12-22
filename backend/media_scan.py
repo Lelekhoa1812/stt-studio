@@ -227,6 +227,15 @@ def _stated_frames(frame: bytes) -> int:
     return int.from_bytes(frame[50:54], "big") if frame[36:40] == b"VBRI" else 0
 
 
+def _more_mp3(data: mmap.mmap, at: int) -> bool:
+    """Whether whole frames follow somewhere after bytes that make no sense."""
+    for found in re.compile(rb"\xff[\xe0-\xff]").finditer(data, at):
+        step = _mp3_frame(data, found.start())
+        if step and _mp3_frame(data, found.start() + step):
+            return True
+    return False
+
+
 def _scan_mp3(data: mmap.mmap) -> Scan:
     """Joined when every byte is a whole frame or a tag, with a tag between frames. Cut off when the frames run out before
     the count in the header is reached. Other damage shows in what ffmpeg says."""
@@ -240,7 +249,9 @@ def _scan_mp3(data: mmap.mmap) -> Scan:
         else:
             step = _tag(data, at)
             if not step:
-                return Scan()
+                if _more_mp3(data, at):
+                    return Scan()
+                break  # padding, or the tag after a frame that was cut short
             joined = joined or bool(frames) and data[at:at + 3] == b"ID3"
         at += step
     # A tenth of a second of slack: encoders differ on whether the header frame counts.

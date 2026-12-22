@@ -168,9 +168,9 @@ export default function App() {
       const loaded: Array<{model:string;compute_type:string;runtime?:string}> = Array.isArray(data.loaded_models) ? data.loaded_models : []
       const available = modelList(data)
       setLoadedModels(loaded)
-      // The remembered model can be gone, for example when its runtime was removed. Then the usual default applies.
-      if (available.length && startModel && !startModel.custom && !available.some(item => item.id === startModel.id)) setSettings(current => current.model === startModel.id ? { ...current, model: 'small' } : current)
       if (!available.length) available.push(...presets.map(m=>({...m})))
+      // The remembered model can be gone, for example when its runtime was removed. Then the usual default applies.
+      if (startModel && !startModel.custom && !available.some(item => item.id === startModel.id)) setSettings(current => current.model === startModel.id ? { ...current, model: 'small' } : current)
       setModels([...available, ...customModelsRef.current.filter(custom => !available.some(item => item.id === custom.id))]); if (Array.isArray(data.compute_types) && data.compute_types.length) setComputeTypes(data.compute_types)
       setModelsError('')
     } catch (e) { setModelsError(prettyError(e)) }

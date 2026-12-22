@@ -75,10 +75,13 @@ export function HistoryPanel({ online, activeId, activeHasAudio, beforeRead, mes
 
   useEffect(() => { if (online) void loadFirstPage() }, [online])
   // The audio of the open transcript was deleted beside this list.
+  const withAudio = useRef<string>(undefined)
   useEffect(() => {
-    if (!activeId || activeHasAudio !== false || !items.some(item => item.id === activeId && item.has_audio)) return
-    setItems(current => current.map(item => item.id === activeId ? { ...item, has_audio: false } : item)); void loadStorage()
-  }, [activeId, activeHasAudio, items])
+    if (activeId && !activeHasAudio && withAudio.current === activeId) {
+      setItems(current => current.map(item => item.id === activeId ? { ...item, has_audio: false } : item)); void loadStorage()
+    }
+    withAudio.current = activeHasAudio ? activeId : undefined
+  }, [activeId, activeHasAudio])
   // Searches shortly after the last keystroke.
   useEffect(() => {
     if (!online || !loaded || term.trim() === searched) return

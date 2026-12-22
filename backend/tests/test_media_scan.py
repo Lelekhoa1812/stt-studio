@@ -90,8 +90,12 @@ def test_an_mp3_that_lost_only_its_last_second_is_reported(tmp_path, rate):
     assert not media_scan.scan(path).damaged and not _read(path, tmp_path)[2]
     path.write_bytes(whole[:int(len(whole) * 29.5 / 30)])
     assert media_scan.scan(path).damaged and _read(path, tmp_path)[2]
-    path.write_bytes(whole + b"TAG" + bytes(125))
-    assert not media_scan.scan(path).damaged
+    # Padding or a tag at the end hides nothing, and is no damage itself.
+    for number, end in enumerate((b"TAG" + bytes(125), bytes(5000), bytes(700) + b"TAG" + bytes(125))):
+        for kept, damaged in ((len(whole), False), (int(len(whole) * 29 / 30), True), (int(len(whole) * 29 / 30) - 300, True)):
+            other = tmp_path / f"{number}-{kept}.mp3"
+            other.write_bytes(whole[:kept] + end)
+            assert media_scan.scan(other).damaged is damaged
 
 
 def test_a_damaged_mp3_is_not_taken_for_a_joined_one(tmp_path):

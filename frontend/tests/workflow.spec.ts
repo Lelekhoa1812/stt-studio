@@ -354,6 +354,11 @@ test('remembers the chosen model after a reload, until the engine no longer offe
   await page.reload()
   await expect(choice).toHaveValue('small')
   await expect(choice.locator('option')).toHaveCount(1)
+  // An engine that lists no models at all gets the built-in list, which must not hide the old choice.
+  await page.evaluate(() => window.localStorage.setItem('sttStudio.model', '{"id":"turbo","custom":false}'))
+  models = []
+  await page.reload()
+  await expect(choice).toHaveValue('small')
 })
 
 test('remembers a custom model after a reload', async ({ page }) => {

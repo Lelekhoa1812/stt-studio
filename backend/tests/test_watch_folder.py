@@ -782,3 +782,25 @@ def test_once_waits_for_a_copy_to_finish_but_not_for_ever(tmp_path, monkeypatch)
     assert watch.main(arguments) == 1 and clock[0] < 800 and not list(out_dir.glob("*.txt"))
     grows[0] = False
     assert watch.main(arguments) == 0 and len(list(out_dir.glob("*.txt"))) == 1
+
+
+def test_once_waits_for_a_file_that_was_still_growing_at_the_second_scan(tmp_path, monkeypatch, capsys):
+    watch_dir, out_dir = _folders(tmp_path)
+    source, clock, copied = watch_dir / "talk.wav", [0.0], [4]
+    source.write_text("x")
+    monkeypatch.setattr(watch.stt_cli, "get_json", lambda *a, **k: {"accepted_extensions": ["wav"]})
+    monkeypatch.setattr(watch.Watcher, "_transcribe", lambda self, path: {
+        "status": "completed", "segments": [{"start": 0, "end": 1, "text": path.read_text()}]})
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if source.stat().st_size < copied[0]:
+            source.write_text(source.read_text() + "x")
+
+    monkeypatch.setattr(watch, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=sleep))
+    arguments = [str(watch_dir), "--output-dir", str(out_dir), "--once", "--interval", "50"]
+    assert watch.main(arguments) == 0
+    assert [path.read_text().strip() for path in out_dir.glob("*.txt")] == ["xxxx"]
+    copied[0] = 10 ** 6
+    assert watch.main(arguments) == 1
+    assert "talk.wav is still changing" in "".join(capsys.readouterr())

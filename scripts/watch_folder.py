@@ -244,6 +244,7 @@ class Watcher:
         # Results that say the file is cut off, kept back while it is so new that a paused copy may still go on.
         self.held: dict[SourceKey, tuple[_Candidate, dict]] = {}
         self.unfinished: set[str] = set()  # files that changed after they were read, to be read again
+        self.changing: set[str] = set()  # files that are new, or differ from the scan before
         self._since: dict[str, tuple[Signature, float]] = {}  # when each file was first seen in its present state
         self._last_pause: str | None = None
         self._announced: set[SourceKey] = set()
@@ -350,6 +351,7 @@ class Watcher:
                     continue
                 current[name] = _Candidate(name, self.watch_dir / name, info.st_size, info.st_mtime_ns)
         stable = [c for name, c in sorted(current.items()) if self.previous.get(name) == c.signature]
+        self.changing = set(current) - {c.name for c in stable}
         self.previous = {name: c.signature for name, c in current.items()}
         now = time.monotonic()
         self._since = {name: seen if (seen := self._since.get(name)) and seen[0] == signature else (signature, now)
@@ -550,12 +552,13 @@ def run(args: argparse.Namespace, watch_dir: Path) -> int:
             watcher.cycle()
             # A file that was still being copied gets time to finish. One that never stops changing is left for the next run.
             deadline = time.monotonic() + ONCE_WAIT_SECONDS
-            while (watcher.held or watcher.unfinished) and not watcher.blocked and time.monotonic() < deadline:
+            while (watcher.held or watcher.unfinished or watcher.changing) and not watcher.blocked and time.monotonic() < deadline:
                 time.sleep(args.interval)
                 watcher.cycle()
-            for name in sorted(watcher.unfinished):
+            still_changing = watcher.unfinished | watcher.changing
+            for name in sorted(still_changing):
                 log(f"skipped: {name} is still changing; run again once it is complete")
-            return 1 if watcher.blocked or watcher.run_failures or watcher.unfinished or watcher.held else 0
+            return 1 if watcher.blocked or watcher.run_failures or still_changing or watcher.held else 0
         while True:
             watcher.cycle()
             time.sleep(args.interval)
