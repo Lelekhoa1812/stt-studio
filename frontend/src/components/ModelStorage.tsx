@@ -73,6 +73,7 @@ export function ModelStorage({ models, online, busy, onChanged }: { models: Cata
     try {
       const result = await request<{ id: string; deleted: boolean; freedBytes: number }>(`/api/models/cache/${modelPath(target.id)}`, { method: 'DELETE' })
       setTarget(null)
+      setEntries(current => current.map(entry => entry.id === target.id ? { ...entry, cached: false } : entry))  // before the slower reload
       flash(`Freed ${fmtModelSize(result.freedBytes)}`)
       await loadEntries()
       onChanged()

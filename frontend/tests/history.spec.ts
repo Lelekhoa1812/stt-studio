@@ -194,6 +194,20 @@ test.describe('History (mocked backend)', () => {
     await expect(page.getByRole('heading', { name: 'Saved transcripts', exact: true })).toBeFocused()
   })
 
+  test('removes a deleted transcript at once, before a slow list reload answers', async ({ page }) => {
+    const state = freshState()
+    await mockHistoryApi(page, state)
+    await page.goto('/')
+    await openHistory(page)
+    await expect(page.locator('.history-item')).toHaveCount(2)
+    await page.route(/\/api\/jobs\?/, () => {})  // never answers
+    await page.getByRole('button', { name: 'Delete meeting-notes.wav' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete transcript' }).click()
+    await expect(page.locator('.history-item')).toHaveCount(1)
+    await expect(page.getByText('Showing 1 of 1')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Saved transcripts', exact: true })).toBeFocused()
+  })
+
   test('shows the 409 message when the job is still running and keeps the item', async ({ page }) => {
     const state = freshState()
     state.deleteStatus = 409

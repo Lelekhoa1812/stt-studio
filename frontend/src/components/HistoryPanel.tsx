@@ -84,15 +84,18 @@ export function HistoryPanel({ online, activeId, beforeRead, messages, onOpen, o
 
   const closeDelete = () => { if (!deleting) { setTarget(null); setDeleteError('') } }
 
+  // The row goes at once: until a slow reload answers, it would still look saved.
+  const drop = (id: string) => { setItems(current => current.filter(item => item.id !== id)); setTotal(count => Math.max(0, count - 1)) }
+
   const confirmDelete = async () => {
     if (!target) return
     const removed = target
     setDeleting(true); setDeleteError('')
     try {
       await request(`/api/jobs/${encodeURIComponent(removed.id)}`, { method: 'DELETE' })
-      setTarget(null); onDeleted(removed.id); flash('Saved transcript deleted from this Mac.'); void loadFirstPage()
+      setTarget(null); drop(removed.id); onDeleted(removed.id); flash('Saved transcript deleted from this Mac.'); void loadFirstPage()
     } catch (e) {
-      if (statusOf(e) === 404) { setTarget(null); onDeleted(removed.id); flash('That transcript was already deleted.'); void loadFirstPage() }
+      if (statusOf(e) === 404) { setTarget(null); drop(removed.id); onDeleted(removed.id); flash('That transcript was already deleted.'); void loadFirstPage() }
       else setDeleteError(readableError(e))
     } finally { setDeleting(false) }
   }
