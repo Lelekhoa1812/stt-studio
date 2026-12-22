@@ -558,7 +558,9 @@ def test_decode_error_is_actionable_and_removes_pcm_temp(monkeypatch):
         time.sleep(0.01)
     assert result["status"] == "failed"
     assert "Audio decoding failed: corrupt audio stream" in result["error"]
-    assert [command[0] for command in calls] == ["ffprobe", "ffprobe", "ffmpeg"]
+    # The second decode reads past errors; nothing came out of it either, so the job fails with the first reason.
+    assert [command[0] for command in calls] == ["ffprobe", "ffprobe", "ffmpeg", "ffmpeg"]
+    assert "-xerror" in calls[-2] and "-xerror" not in calls[-1]
     assert not Path(calls[-1][-1]).exists()
 
 

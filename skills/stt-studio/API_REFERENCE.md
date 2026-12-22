@@ -222,7 +222,7 @@ When `transcribable` is false, `reason` explains why:
 | `initial_prompt` | string | empty | Vocabulary hint (names, jargon) |
 | `diarize` | bool | `false` | Add anonymous speaker labels (local pyannote). Refused with `422` when unavailable, or when the runtime returns untimed segments (`mlx-audio`) |
 | `task` | string | `transcribe` | `translate` writes English text. Refused with `422` when the model cannot translate |
-| `keep_audio` | bool | `false` | Store the original file with the job until it is deleted |
+| `keep_audio` | bool | `false` | Store the original file with the job until it is deleted, whether the job completes, fails or is cancelled |
 
 `202` response: `{"id": "<uuid>", "status": "queued", "ignored_controls": []}`. A file with no audio track is refused with `422` and `The file has no audio track to transcribe.` before the job is queued.
 
@@ -289,7 +289,7 @@ No body. Drops the edits and returns the job with its original segments. `409` w
 
 ## GET and DELETE /api/jobs/{job_id}/audio
 
-`GET` returns the recording kept with `keep_audio=true` and supports `Range`. `DELETE` removes it and keeps the
+`GET` returns the recording kept with `keep_audio=true` and supports `Range`. `DELETE` (`409` while the job runs) removes it and keeps the
 transcript. Both answer `404` when nothing is kept.
 
 ## POST /api/render
@@ -373,7 +373,7 @@ Behaviour and limits:
 Query `format`: `txt` (default), `srt`, `vtt`, `json`, `md`, `docx`. Saved speaker names replace the labels; add
 `speaker_names=false` to keep `Speaker 1`.
 
-- `200` with `Content-Disposition: attachment; filename="<upload stem>.<format>"`.
+- `200` with `Content-Disposition: attachment`. `filename*` holds the upload's name in any script; `filename` is an ASCII version of it.
 - `409` while queued/running, or if the job failed.
 - `422` for an unknown format.
 - `404` for an unknown job.
@@ -631,7 +631,9 @@ Chunks from long files are always WAV.
 Environment: `STT_STUDIO_URL` (default `http://127.0.0.1:8765`). Exit codes: `0` success,
 `1` failure, `2` usage error, `130` interrupted (the CLI cancels batches it started). `job status --wait` must be between 0 and 60; a value outside that range exits `2` before any request. `job status` exits `1` when the job has `failed`. `transcribe` has a
 `--timeout` budget (default 3,600 s). On expiry the CLI cancels the remaining chunks, writes no `-o`
-file and exits 1. Chunks that finished stay on the server: the batch id is printed to stderr in every
+file and exits 1. A file the server refuses, or a server that stops part way, does not affect transcripts that already
+finished: they are still written. A damaged recording is transcribed as far as it can be read; the CLI prints a warning, adds
+`warning` to that file's `--json` entry, and the job's `info.audio_damaged` explains it. Chunks that finished stay on the server: the batch id is printed to stderr in every
 mode, so export them with `batch export <batch-id>`. `batch status --wait SECONDS` polls until
 `done` is true. Omit `--wait` to read the batch once.
 

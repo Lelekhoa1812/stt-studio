@@ -17,6 +17,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from backend import exporters
 from backend.downloads import download_response
 
+MAX_OFFSET = 2**53  # larger values do not fit a database integer
+
 
 @dataclass(frozen=True)
 class TranscriptionDeps:
@@ -95,7 +97,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
             return job.as_dict()
 
     @api.get("/api/jobs")
-    def list_jobs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+    def list_jobs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=MAX_OFFSET),
                   q: str = Query("", max_length=200)):
         """Stored jobs, newest first, without segments. Read GET /api/jobs/{id} for a transcript.
 

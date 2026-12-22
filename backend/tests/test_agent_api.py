@@ -112,7 +112,8 @@ def test_job_export_serves_srt_and_vtt_as_attachments(monkeypatch):
         time.sleep(0.01)
     srt = client.get(f"/api/jobs/{job_id}/export", params={"format": "srt"})
     assert srt.status_code == 200
-    assert srt.headers["content-disposition"] == 'attachment; filename="Board_call_Q3.srt"'
+    assert srt.headers["content-disposition"] == \
+        "attachment; filename=\"Board_call_Q3.srt\"; filename*=UTF-8''Board%20call%20Q3.srt"
     assert srt.text == "1\n00:00:00,250 --> 00:00:01,500\nhello\n"
     vtt = client.get(f"/api/jobs/{job_id}/export", params={"format": "vtt"})
     assert vtt.text.startswith("WEBVTT") and "00:00:00.250 --> 00:00:01.500" in vtt.text

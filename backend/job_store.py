@@ -39,6 +39,7 @@ class JobControl:
 
     def __init__(self) -> None:
         self._cancelled = threading.Event()
+        self.audio_damaged = False  # set when part of the recording could not be decoded
         self.on_segment: Callable[[dict[str, Any], float], None] | None = None
         self.on_part: Callable[[], None] | None = None
 

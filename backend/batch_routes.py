@@ -18,6 +18,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from backend import exporters
 from backend.downloads import download_response
 
+MAX_OFFSET = 2**53  # larger values do not fit a database integer
+
 
 @dataclass(frozen=True)
 class BatchDeps:
@@ -126,7 +128,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         return batch_summary(batch_id)
 
     @api.get("/api/batches")
-    def list_batches(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+    def list_batches(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=MAX_OFFSET)):
         """Stored batches, newest first, each with its files' metadata but no segments. Read GET /api/batches/{id} for transcripts."""
         with api.state.jobs_lock:
             stored, total = api.state.store.list_batches(limit, offset)

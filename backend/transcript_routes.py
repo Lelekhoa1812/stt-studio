@@ -108,6 +108,7 @@ def register_transcript_routes(api: FastAPI, find_job: Callable[[str], Any]) -> 
             "Cache-Control": "no-store"})
 
     @api.delete("/api/jobs/{job_id}/audio", responses={
+        409: {"description": "The job is still running"},
         404: {"description": "Job not found, or its recording was not kept"}})
     def delete_audio(job_id: str):
         """Delete the kept recording. The transcript stays."""
@@ -115,6 +116,8 @@ def register_transcript_routes(api: FastAPI, find_job: Callable[[str], Any]) -> 
             job = find_job(job_id)
             if job is None or not job.audio_file:
                 raise HTTPException(404, "No recording is kept for this job")
+            if job_id in api.state.jobs:
+                raise HTTPException(409, "This job is still using the recording; cancel it or wait for it to finish")
             name, job.audio_file = job.audio_file, None
             api.state.store.save_job(job)
         api.state.audio.delete(name)

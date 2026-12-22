@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from backend import diarization, exporters, nim
@@ -183,9 +185,17 @@ def _cache_folder(repository: str) -> Path:
     return folder
 
 
+def _shared_blobs(folder: Path) -> set[Path]:
+    """Weights this model keeps in the cache-wide `blobs` folder. Newer huggingface_hub versions store large files there
+    once and link to them from every repository that uses them."""
+    store = (MODEL_CACHE / "blobs").resolve()
+    links = (path for path in (folder / "blobs").glob("*") if path.is_symlink())
+    return {target for target in (link.resolve() for link in links) if target.is_file() and store in target.parents}
+
+
 def _folder_bytes(folder: Path) -> int:
-    """Bytes stored under a cache folder. Symlinks (snapshot entries) are skipped; the blobs they point to are counted."""
-    total = 0
+    """Bytes a model uses: the files in its cache folder and the shared weights it links to. Snapshot links are skipped."""
+    total = sum(_file_size(path) for path in _shared_blobs(folder))
     for root, _dirs, files in os.walk(folder):
         for name in files:
             path = Path(root, name)
@@ -198,9 +208,16 @@ def _remove_model_folder(folder: Path) -> tuple[int, bool]:
     """Delete one cache folder. Returns the bytes it held and whether anything was there."""
     if not folder.is_dir():
         return 0, False
+    shared = _shared_blobs(folder)
     freed = _folder_bytes(folder)
     try:
         shutil.rmtree(folder)
+        # A shared file goes only when no other repository still links to it.
+        kept = set().union(*(_shared_blobs(other) for other in MODEL_CACHE.glob("*--*") if other.is_dir()))
+        freed -= sum(_file_size(path) for path in shared & kept)
+        for path in shared - kept:
+            path.unlink(missing_ok=True)
+            path.with_name(f"{path.name}.refs").unlink(missing_ok=True)
     except OSError:
         logger.exception("Could not remove a cached model folder")
         raise HTTPException(500, "Could not remove the cached model files; check file permissions") from None
@@ -492,6 +509,31 @@ def _terminate_ffmpeg_group(process: subprocess.Popen) -> None:
             pass
 
 
+class DecodeFailed(RuntimeError):
+    """ffmpeg reported an error in the audio itself."""
+
+
+def _decode(command: list[str], path: Path, pcm_path: Path, timeout: float, control: JobControl | None = None) -> None:
+    """Decode audio to `pcm_path`. A damaged file is decoded again past its errors, so one bad spot does not cost the
+    whole recording; the job then says that text may be missing."""
+    try:
+        _run_ffmpeg(command, path, timeout, control)
+    except DecodeFailed as strict_error:
+        pcm_path.unlink(missing_ok=True)
+        try:
+            lenient = [part for part in command if part != "-xerror"]
+            # Unreadable stretches become silence, so the lines after them keep their right times.
+            lenient[lenient.index("-vn"):lenient.index("-vn")] = ["-af", "aresample=async=1"]
+            _run_ffmpeg(lenient, path, timeout, control)
+        except DecodeFailed:
+            pass  # whatever it could read is in the file
+        if not pcm_path.is_file() or not pcm_path.stat().st_size:
+            raise strict_error from None
+        logger.warning("Decoded a damaged recording past its errors")
+        if control is not None:
+            control.audio_damaged = True
+
+
 def _run_ffmpeg(command: list[str], path: Path, timeout: float, control: JobControl | None = None) -> None:
     """Run one ffmpeg argument list. Local paths in the decoder error are redacted."""
     try:
@@ -532,7 +574,7 @@ def _run_ffmpeg(command: list[str], path: Path, timeout: float, control: JobCont
                 error_log.seek(max(0, error_log.tell() - 8192))
                 detail = error_log.read(8192).decode("utf-8", errors="replace").strip()
                 detail = detail.replace(str(path), "uploaded audio")
-                raise RuntimeError(f"Audio decoding failed: {detail or 'ffmpeg could not decode this file'}") from exc
+                raise DecodeFailed(f"Audio decoding failed: {detail or 'ffmpeg could not decode this file'}") from exc
     except JobCancelled:
         raise
     except OSError as exc:
@@ -555,6 +597,10 @@ def _part_decode_command(path: Path, pcm_path: Path, start: float, length: float
             "-y", str(pcm_path)]
 
 
+class NoSamples(RuntimeError):
+    """ffmpeg ran but the audio held nothing to transcribe."""
+
+
 def _map_pcm(pcm_path: Path):
     import numpy as np
 
@@ -563,7 +609,7 @@ def _map_pcm(pcm_path: Path):
     except FileNotFoundError as exc:
         raise RuntimeError("ffmpeg did not produce decoded audio; check the input file") from exc
     if pcm_bytes == 0:
-        raise RuntimeError("Audio decoder produced no samples; check the input file")
+        raise NoSamples("Audio decoder produced no samples; check the input file")
     if pcm_bytes % _PCM_BYTES:
         raise RuntimeError("Audio decoder produced invalid PCM data")
     try:
@@ -859,7 +905,7 @@ class ModelManager:
         with _pcm_directory() as temp_name:
             pcm_path = Path(temp_name) / "audio.f32"
             timeout = max(120, min(duration, decode_limit_seconds) * 3)
-            _run_ffmpeg(_bounded_decode_command(path, pcm_path, decode_limit_seconds), path, timeout, control)
+            _decode(_bounded_decode_command(path, pcm_path, decode_limit_seconds), path, pcm_path, timeout, control)
             audio, decoded_seconds = _map_pcm(pcm_path)
             try:
                 if decoded_seconds <= MAX_AUDIO_SECONDS:
@@ -916,6 +962,8 @@ class ModelManager:
             raise RuntimeError("Audio duration must be greater than zero")
         collected: list[dict[str, Any]] = []
         language_state: tuple[Any, Any] = (None, None)
+        unreadable: Exception | None = None
+        decoded_parts = 0
         with _pcm_directory() as temp_name:
             pcm_path = Path(temp_name) / "audio.f32"
             with self._operation_lock:
@@ -924,9 +972,17 @@ class ModelManager:
                     if control is not None:
                         control.check()
                     _require_decode_space(length)
-                    _run_ffmpeg(_part_decode_command(path, pcm_path, start, length), path, max(120, length * 3),
-                                control)
-                    audio, _decoded = _map_pcm(pcm_path)
+                    try:
+                        _decode(_part_decode_command(path, pcm_path, start, length), path, pcm_path,
+                                max(120, length * 3), control)
+                        audio, _decoded = _map_pcm(pcm_path)
+                    except (DecodeFailed, NoSamples) as exc:
+                        # A cut-off or damaged part must not cost the parts that can be read.
+                        unreadable = unreadable or exc
+                        if control is not None:
+                            control.audio_damaged = True
+                        continue
+                    decoded_parts += 1
                     try:
                         timeline = _TimelineControl(control, start, duration)
                         rows, meta = self._infer(
@@ -937,7 +993,9 @@ class ModelManager:
                     collected.extend(_with_offset(rows, start))
                     language_state = _take_language(language_state, meta)
                     _note_transcribed_part(control)
-        return collected, _chunk_meta(language_state, duration, len(spans))
+        if not decoded_parts and unreadable is not None:
+            raise unreadable
+        return collected, _chunk_meta(language_state, duration, decoded_parts)
 
     def _transcribe_until_end(self, path: Path, pcm_path: Path, *, start: float,
                               language_state: tuple[Any, Any], model: str, compute_type: str,
@@ -954,8 +1012,8 @@ class ModelManager:
                     control.check()
                 _require_decode_space(length)
                 try:
-                    _run_ffmpeg(_part_decode_command(path, pcm_path, cursor, length), path, max(120, length * 3),
-                                control)
+                    _decode(_part_decode_command(path, pcm_path, cursor, length), path, pcm_path,
+                            max(120, length * 3), control)
                 except RuntimeError as exc:
                     # Seeking past the end can fail under -xerror. Keep the audio already transcribed.
                     message = str(exc).lower()
@@ -1629,6 +1687,7 @@ def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:
 
 
 SHUTDOWN_GRACE_SECONDS = 5.0
+DAMAGED_AUDIO_MESSAGE = "Part of this recording is damaged and could not be read, so the transcript may have gaps."
 
 
 def create_app(manager: ModelManager | None = None) -> FastAPI:
@@ -1655,6 +1714,23 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     api.state.stopping = False
     uploads: dict[str, Path] = {}  # temporary recording of each queued or running job
     data_label = _data_dir_label(api.state.store.data_dir)
+
+    @api.exception_handler(RequestValidationError)
+    def invalid_request(_request, exc: RequestValidationError):
+        errors = jsonable_encoder(exc.errors())
+        try:
+            return JSONResponse(status_code=422, content={"detail": errors})
+        except ValueError:
+            # The refused value itself (NaN, half a surrogate pair) cannot be sent back as JSON.
+            safe = [{"type": e["type"], "loc": [ascii(p) if isinstance(p, str) and not p.isascii() else p for p in e["loc"]],
+                     "msg": e["msg"]} for e in errors]
+            return JSONResponse(status_code=422, content={"detail": safe})
+
+    @api.exception_handler(UnicodeEncodeError)
+    def unwritable_text(_request, _exc: UnicodeEncodeError):
+        # JSON can carry half of a surrogate pair (a broken emoji), which no file or database can hold.
+        return JSONResponse(status_code=422, content={"detail": "The text contains a broken character that cannot be saved. "
+                                                                "Remove it and try again."})
 
     @api.exception_handler(StorageError)
     def storage_unavailable(_request, exc: StorageError):
@@ -1738,9 +1814,14 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         with api.state.jobs_lock:
             for job in api.state.jobs.values():
                 job.control.cancel()
+                if job.status == "running":
+                    save_with_retry(job)  # the lines shown so far; the process may end before the job's own thread does
         diarization.stop_for_shutdown()
         if not api.state.executor.shutdown(timeout=SHUTDOWN_GRACE_SECONDS):
-            for path in list(uploads.values()):
+            for job_id, path in list(uploads.items()):
+                job = api.state.jobs.get(job_id)
+                if job is not None and job.keep_audio and not job.audio_file:
+                    keep_unstarted(job_id, path)
                 path.unlink(missing_ok=True)
 
     @api.get("/api/capabilities")
@@ -1783,7 +1864,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 "info.diarization. Speaker numbering is per job, so do not split a file when diarizing.",
                 "Jobs, batches and transcripts persist in the local data directory until they are deleted, and ids "
                 "stay valid across restarts. Audio is deleted after transcription unless the request sets "
-                "keep_audio=true, which stores the file in the data directory until the job is deleted. A job still queued or running at a restart is "
+                "keep_audio=true, which stores the file in the data directory until the job is deleted, even if the job fails. A damaged recording is transcribed as far as it can be read, and info.audio_damaged says so. A job still queued or running at a restart is "
                 "marked failed with 'Interrupted by a server restart'.",
                 "POST /api/jobs/{id}/ai (summary, action_items, summary_cited, action_items_cited or speaker_names) sends transcript text to NVIDIA NIM, never audio, "
                 "and only when called. It needs NVIDIA_NIM_API_KEY_1 to _9 in .env or the environment; see capabilities.ai.",
@@ -1832,14 +1913,24 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             job.progress = round(min(99.9, 100.0 * float(row["end"]) / duration), 1)
         checkpoint_segments(job)
 
-    def keep_recording(job: Job, path: Path) -> None:
+    def keep_recording(job: Job, path: Path) -> Path:
+        """Move the upload into the audio folder before the work starts, so a failure or a stop cannot lose it.
+        Returns where the recording is now."""
         try:
             job.audio_file = api.state.audio.keep(job.id, path)
         except OSError:
-            # The transcript matters more than the copy, so the job still completes and says what happened.
+            # The transcript matters more than the copy, so the job still runs and says what happened.
             logger.exception("Could not keep the recording of job %s", job.id)
-            job.info = {**(job.info or {}), "audio": {"kept": False, "reason": "The recording could not be saved; "
-                                                                              "check disk space."}}
+            return path
+        return api.state.audio.locate(job.audio_file) or path
+
+    def keep_unstarted(job_id: str, path: Path) -> None:
+        """Keep the recording of a job that was cancelled or stopped before its turn."""
+        with api.state.jobs_lock:
+            job = find_job(job_id)
+            if job is not None and path.is_file():  # it may have been deleted since
+                keep_recording(job, path)
+                save_with_retry(job)
 
     def run_job(job: Job, path: Path):
         outcome: tuple[str, str | None, float | None] = ("failed", "Transcription did not finish", None)
@@ -1853,18 +1944,28 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 else:
                     api.state.store.save_job(replace(job, status="running"))
                     job.status = "running"
+            if job.keep_audio and cancelled_in_queue:
+                keep_unstarted(job.id, path)
             if not cancelled_in_queue:
+                source = path
+                if job.keep_audio:
+                    source = keep_recording(job, path)
+                    checkpoint_segments(job, force=True)  # the row now names the recording
                 job.segments = []
                 job.control.on_segment = lambda row, duration: record_segment(job, row, duration)
                 job.control.on_part = lambda: checkpoint_segments(job, force=True)
                 rows, info = api.state.models.transcribe(
-                    path, model=job.model, compute_type=job.compute_type, language=job.language,
+                    source, model=job.model, compute_type=job.compute_type, language=job.language,
                     beam_size=job.beam_size, vad_filter=job.vad_filter, initial_prompt=job.initial_prompt,
                     task=job.task, runtime=job.runtime, control=job.control)
                 # Returned rows are the transcript of record. Earlier checkpoints already saved segments.
+                if job.keep_audio and not job.audio_file:
+                    info = {**info, "audio": {"kept": False, "reason": "The recording could not be saved; check disk space."}}
+                if job.control.audio_damaged:
+                    info = {**info, "audio_damaged": DAMAGED_AUDIO_MESSAGE}
                 job.segments, job.info = rows, info
                 if job.diarize:
-                    job.info = {**info, "diarization": _run_diarization(job, path, info.get("duration"))}
+                    job.info = {**info, "diarization": _run_diarization(job, source, info.get("duration"))}
                 outcome = ("cancelled" if job.cancel_requested else "completed", None, 100.0)
         except JobCancelled:
             # Keep whatever was transcribed so far so the user can review or copy it.
@@ -1873,8 +1974,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             logger.exception("Transcription failed for job %s", job.id)
             outcome = ("failed", f"Transcription failed: {_public_error(exc)}", None)
         finally:
-            if job.keep_audio and outcome[0] in ("completed", "cancelled") and not cancelled_in_queue:
-                keep_recording(job, path)
+            if job.keep_audio and not job.audio_file and not cancelled_in_queue and api.state.stopping:
+                keep_recording(job, path)  # stopped before its turn
             path.unlink(missing_ok=True)
             _untrack_upload(path)
             uploads.pop(job.id, None)

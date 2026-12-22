@@ -57,9 +57,10 @@ TOOL_OUTPUT_BYTE_CAP = 1024 ** 2   # ffprobe stdout/stderr: refuse unbounded rea
 class CliError(Exception):
     """A failure to report to the caller. The message is safe to show directly."""
 
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, usage: bool = False):
         super().__init__(message)
         self.status = status
+        self.usage = usage  # the command was typed wrongly: exit 2, as argparse does
 
 
 class ServerUnreachable(CliError):
@@ -474,27 +475,48 @@ def wait_for_batch(batch_id: str, total: int, deadline: float, quiet: bool) -> t
 def run_work_items(items: list[WorkItem], args, deadline: float) -> dict[int, dict]:
     """Run items in order, in groups. Returns the job record for each item index that ran."""
     results: dict[int, dict] = {}
-    for start in range(0, len(items), BATCH_GROUP_SIZE):
-        group = items[start:start + BATCH_GROUP_SIZE]
-        batch = submit_batch(group, args, deadline)
-        ACTIVE_BATCHES.append(batch["id"])
-        # Always on stderr, so a --json run that times out still tells the caller which batch to export.
-        print(f"[stt] batch {batch['id']} started with {len(group)} file(s)", file=sys.stderr)
-        finished = False
+    groups = [(start, items[start:start + BATCH_GROUP_SIZE]) for start in range(0, len(items), BATCH_GROUP_SIZE)]
+    while groups:
+        start, group = groups.pop(0)
         try:
-            state, timed_out = wait_for_batch(batch["id"], len(group), deadline, quiet=args.json)
-            finished = True
-        finally:
-            if not finished:
-                # Any failure while waiting (not only Ctrl-C) must not leave the server busy for later runs.
-                _cancel_batch(batch["id"])
-        for offset, job in enumerate(state["jobs"]):
-            results[start + offset] = job
+            timed_out = _run_group(start, group, args, deadline, results)
+        except CliError as exc:
+            refused = exc.status is not None and 400 <= exc.status < 500 and exc.status != 429
+            if refused and len(group) > 1:
+                # One file the server will not take must not cost the others: send them one by one.
+                groups[:0] = [(start + offset, [item]) for offset, item in enumerate(group)]
+                continue
+            if not refused and not results:
+                raise  # nothing finished, and the server itself is the problem
+            for offset in range(len(group)):
+                results[start + offset] = {"status": "failed", "error": str(exc)}
+            if refused:
+                continue
+            break  # keep what finished; the server is gone or stays busy
         if timed_out:
             if not args.json:
                 print("[stt] time budget reached; remaining chunks were not run", file=sys.stderr)
             break
     return results
+
+
+def _run_group(start: int, group: list[WorkItem], args, deadline: float, results: dict[int, dict]) -> bool:
+    """Run one group and store its job records. Returns whether the time budget ran out."""
+    batch = submit_batch(group, args, deadline)
+    ACTIVE_BATCHES.append(batch["id"])
+    # Always on stderr, so a --json run that times out still tells the caller which batch to export.
+    print(f"[stt] batch {batch['id']} started with {len(group)} file(s)", file=sys.stderr)
+    finished = False
+    try:
+        state, timed_out = wait_for_batch(batch["id"], len(group), deadline, quiet=args.json)
+        finished = True
+    finally:
+        if not finished:
+            # Any failure while waiting (not only Ctrl-C) must not leave the server busy for later runs.
+            _cancel_batch(batch["id"])
+    for offset, job in enumerate(state["jobs"]):
+        results[start + offset] = job
+    return timed_out
 
 
 def cmd_transcribe(args) -> int:
@@ -503,9 +525,9 @@ def cmd_transcribe(args) -> int:
         if not source.is_file():
             raise CliError(f"No such file: {source}")
     if len(sources) > 1 and not (args.output_dir or args.json):
-        raise CliError("Several files need --output-dir (or --json). Use one of them.", status=None)
+        raise CliError("Several files need --output-dir (or --json). Use one of them.", usage=True)
     if args.output and len(sources) > 1:
-        raise CliError("--output applies to one file; use --output-dir for several.")
+        raise CliError("--output applies to one file; use --output-dir for several.", usage=True)
     _need_tools()  # a missing ffmpeg is a setup problem, not a per-file failure
     # Check destinations now, so a bad path fails before any upload rather than after a long transcription.
     if args.output:
@@ -572,6 +594,8 @@ def cmd_transcribe(args) -> int:
                     continue
                 job_info = job.get("info") or {}
                 record["language"] = record["language"] or job_info.get("language")
+                if job_info.get("audio_damaged"):
+                    record["warning"] = job_info["audio_damaged"]
                 if job_info.get("diarization") is not None:
                     record["diarization"] = job_info["diarization"]
                 for row in job.get("segments") or []:
@@ -592,6 +616,8 @@ def cmd_transcribe(args) -> int:
             record["error"] = "; ".join(problems) or None
 
     for record in per_source:
+        if record.get("warning"):
+            print(f"warning: {record['source']}: {record['warning']}", file=sys.stderr)
         report = record.get("diarization") or {}
         if report.get("status") == "failed":
             # The transcript is still valid; only the speaker labels are missing.
@@ -729,7 +755,7 @@ def cmd_batch_submit(args) -> int:
 
 
 def cmd_batch_status(args) -> int:
-    path = f"/api/batches/{args.batch_id}"
+    path = f"/api/batches/{_path_id(args.batch_id)}"
     if args.wait is None:
         emit(get_json(path))
         return 0
@@ -744,7 +770,7 @@ def cmd_batch_status(args) -> int:
 
 
 def cmd_batch_cancel(args) -> int:
-    emit(json.loads(call("POST", f"/api/batches/{args.batch_id}/cancel") or b"{}"))
+    emit(json.loads(call("POST", f"/api/batches/{_path_id(args.batch_id)}/cancel") or b"{}"))
     return 0
 
 
@@ -757,24 +783,24 @@ def _write_export(body: bytes, output: str | None) -> None:
 
 
 def cmd_batch_export(args) -> int:
-    body = call("GET", f"/api/batches/{args.batch_id}/export", params={"format": args.format})
+    body = call("GET", f"/api/batches/{_path_id(args.batch_id)}/export", params={"format": args.format})
     _write_export(body, args.output)
     return 0
 
 
 def cmd_job_status(args) -> int:
-    state = get_json(f"/api/jobs/{args.job_id}", params={"wait": args.wait}, timeout=args.wait + 30)
+    state = get_json(f"/api/jobs/{_path_id(args.job_id)}", params={"wait": args.wait}, timeout=args.wait + 30)
     emit(state)
     return 1 if state.get("status") == "failed" else 0
 
 
 def cmd_job_cancel(args) -> int:
-    emit(json.loads(call("POST", f"/api/jobs/{args.job_id}/cancel") or b"{}"))
+    emit(json.loads(call("POST", f"/api/jobs/{_path_id(args.job_id)}/cancel") or b"{}"))
     return 0
 
 
 def cmd_job_export(args) -> int:
-    body = call("GET", f"/api/jobs/{args.job_id}/export", params={
+    body = call("GET", f"/api/jobs/{_path_id(args.job_id)}/export", params={
         "format": args.format, "speaker_names": "false" if args.raw_labels else None})
     _write_export(body, args.output)
     return 0
@@ -782,6 +808,8 @@ def cmd_job_export(args) -> int:
 
 def _path_id(value: str) -> str:
     """Keep an id from changing the route it is sent to (a slash must not reach another endpoint)."""
+    if not value.strip():
+        raise CliError("The id is empty.", usage=True)
     return urllib.parse.quote(value, safe="")
 
 
@@ -1132,7 +1160,7 @@ def main(argv: list[str] | None = None) -> int:
         if wants_json:
             emit({"error": str(exc), "status": status})
         print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return 2 if getattr(exc, "usage", False) else 1
     except KeyboardInterrupt:
         # Ctrl-C must not leave the server working on files nobody will collect (it would block new work with 429).
         cancel_active_batches()

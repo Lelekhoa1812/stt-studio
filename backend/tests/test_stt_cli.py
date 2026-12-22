@@ -593,3 +593,57 @@ def test_batch_submit_uploads_a_video_as_wav(server, tmp_path, capsys, monkeypat
     # The uploaded bytes are a WAV file, and the server stored the job under the WAV name.
     assert uploads == [("clip.wav", b"RIFF")]
     assert cli.get_json(f"/api/batches/{batch_id}")["jobs"][0]["filename"] == "clip.wav"
+
+
+def test_a_refused_upload_does_not_cost_the_other_transcripts(server, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("backend.app.MAX_UPLOAD_BYTES", 200_000)
+    files = []
+    for name, seconds in (("a", 1), ("big", 30), ("c", 1)):
+        path = tmp_path / f"{name}.wav"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=16000", "-t",
+                        str(seconds), "-y", str(path)], check=True)
+        files.append(str(path))
+    out = tmp_path / "out"
+    assert cli.main(["transcribe", *files, "--model", "tiny", "--output-dir", str(out)]) == 1
+    assert sorted(path.name for path in out.iterdir()) == ["a.txt", "c.txt"]
+    err = capsys.readouterr().err
+    assert "big.wav" in err and "2 of 3 file(s) succeeded" in err
+
+
+def test_a_server_that_goes_away_does_not_cost_finished_transcripts(server, tmp_path, capsys, monkeypatch):
+    files = []
+    for name in ("a", "b"):
+        path = tmp_path / f"{name}.wav"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=16000", "-t", "1",
+                        "-y", str(path)], check=True)
+        files.append(str(path))
+    monkeypatch.setattr(cli, "BATCH_GROUP_SIZE", 1)
+    real_submit = cli.submit_batch
+
+    def submit_once(items, args, deadline):
+        if items[0].source_index:
+            raise cli.ServerUnreachable("the server is not running")
+        return real_submit(items, args, deadline)
+
+    monkeypatch.setattr(cli, "submit_batch", submit_once)
+    out = tmp_path / "out"
+    assert cli.main(["transcribe", *files, "--model", "tiny", "--output-dir", str(out)]) == 1
+    assert [path.name for path in out.iterdir()] == ["a.txt"]
+
+
+@pytest.mark.parametrize("argv", [["job", "status", ""], ["batch", "status", " "], ["job", "cancel", ""]])
+def test_an_empty_id_is_a_usage_error(argv, capsys):
+    assert cli.main(argv) == 2
+    assert "id is empty" in capsys.readouterr().err
+
+
+def test_an_id_with_a_space_is_not_found_rather_than_a_traceback(server, capsys):
+    assert cli.main(["job", "status", "a b"]) == 1
+    assert capsys.readouterr().err.startswith("error: ")
+
+
+def test_several_files_without_a_folder_is_a_usage_error(tmp_path):
+    files = [tmp_path / "a.wav", tmp_path / "b.wav"]
+    for path in files:
+        path.write_bytes(b"x")
+    assert cli.main(["transcribe", *map(str, files)]) == 2
