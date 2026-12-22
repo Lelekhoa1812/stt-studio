@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
@@ -28,12 +29,20 @@ def _text(value: str) -> str:
     return escape(_ILLEGAL.sub("", value))
 
 
+def _right_to_left(text: str) -> bool:
+    """Whether the first letter with a direction runs right to left, the rule browsers use for dir="auto"."""
+    return next((kind != "L" for kind in map(unicodedata.bidirectional, text) if kind in ("L", "R", "AL")), False)
+
+
 def _paragraph(item: Paragraph) -> str:
+    # Word orders numbers and full stops by the paragraph's direction, and marks each right-to-left run as well.
+    bidi = "<w:bidi/>" if _right_to_left("".join(text for text, _ in item.runs)) else ""
     runs = "".join(
-        f'<w:r>{f"<w:rPr><w:rStyle w:val={chr(34)}{style}{chr(34)}/></w:rPr>" if style else ""}'
+        f'<w:r><w:rPr>{f"<w:rStyle w:val={chr(34)}{style}{chr(34)}/>" if style else ""}'
+        f'{"<w:rtl/>" if _right_to_left(text) else ""}</w:rPr>'
         f'<w:t xml:space="preserve">{_text(text)}</w:t></w:r>'
         for text, style in item.runs)
-    return f'<w:p><w:pPr><w:pStyle w:val="{item.style}"/></w:pPr>{runs}</w:p>'
+    return f'<w:p><w:pPr><w:pStyle w:val="{item.style}"/>{bidi}</w:pPr>{runs}</w:p>'
 
 
 def _paragraph_style(style_id: str, name: str, properties: str = "", run: str = "", default: bool = False) -> str:
@@ -45,15 +54,15 @@ def _paragraph_style(style_id: str, name: str, properties: str = "", run: str = 
 _STYLES = (
     f'{_HEADER}<w:styles xmlns:w="{_WORD}">'
     '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>'
-    '<w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>'
+    '<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>'
     + _paragraph_style("Normal", "Normal", '<w:spacing w:after="160" w:line="276" w:lineRule="auto"/>', default=True)
-    + _paragraph_style("Title", "Title", '<w:spacing w:after="240"/>', '<w:b/><w:sz w:val="36"/>')
+    + _paragraph_style("Title", "Title", '<w:spacing w:after="240"/>', '<w:b/><w:bCs/><w:sz w:val="36"/><w:szCs w:val="36"/>')
     + _paragraph_style("Heading1", "heading 1",
                        '<w:keepNext/><w:spacing w:before="360" w:after="120"/><w:outlineLvl w:val="0"/>',
-                       '<w:b/><w:sz w:val="28"/>')
+                       '<w:b/><w:bCs/><w:sz w:val="28"/><w:szCs w:val="28"/>')
     + _paragraph_style("SpeakerLine", "Speaker Line", '<w:keepNext/><w:spacing w:before="120" w:after="20"/>')
-    + _paragraph_style("Note", "Note", run="<w:i/>")
-    + '<w:style w:type="character" w:styleId="SpeakerName"><w:name w:val="Speaker Name"/><w:rPr><w:b/></w:rPr></w:style>'
+    + _paragraph_style("Note", "Note", run="<w:i/><w:iCs/>")
+    + '<w:style w:type="character" w:styleId="SpeakerName"><w:name w:val="Speaker Name"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>'
       '<w:style w:type="character" w:styleId="Timestamp"><w:name w:val="Timestamp"/>'
       '<w:rPr><w:color w:val="595959"/><w:sz w:val="18"/></w:rPr></w:style></w:styles>')
 

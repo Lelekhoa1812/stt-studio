@@ -309,13 +309,18 @@ def _packet_duration(path: Path) -> float | None:
     return int(times[-1]) / 1_000_000 if times else None
 
 
+def _tool_reason(output: str, path: Path) -> str:
+    """What ffmpeg or ffprobe said, without the path: every caller already names the file."""
+    return output.replace(f"{path}: ", "").strip()[:200]
+
+
 def probe_local(path: Path) -> dict:
     _need_tools()
     result = _run_tool(["ffprobe", "-v", "warning", *audio_timeline.probe_args(path), "-show_format", "-show_streams", "-of", "json",
                         *_protocol_whitelist_args(), "-i", str(path)],
                        60, cap_output_bytes=TOOL_OUTPUT_BYTE_CAP)
     if result.returncode != 0:
-        raise CliError(f"ffprobe could not read this file ({result.stderr.strip()[:200]})")
+        raise CliError(f"ffprobe could not read this file ({_tool_reason(result.stderr, path)})")
     data = json.loads(result.stdout or "{}")
     streams = data.get("streams") or []
     duration = None
@@ -410,7 +415,7 @@ def extract_chunk(source: Path, start: float, length: float | None, target: Path
     result = _run_tool(command)
     reason = audio_timeline.errors(result.stderr)
     if result.returncode != 0 or not target.exists():
-        raise CliError(f"could not extract audio from {start:.0f}s ({(reason or result.stderr).strip()[:200]})")
+        raise CliError(f"could not extract audio from {start:.0f}s ({_tool_reason(reason or result.stderr, source)})")
     # A video can log errors about its picture, which do not matter here.
     hurt = "Error submitting packet to decoder" in reason if " Video: " in result.stderr else (
         bool(reason) or "corrupt input packet" in result.stderr)  # the last packet of a file that was cut off

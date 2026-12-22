@@ -661,3 +661,13 @@ def test_a_beam_size_the_server_would_refuse_is_a_usage_error(value, tmp_path):
         with pytest.raises(SystemExit) as stop:
             parse()
         assert stop.value.code == 2
+
+
+def test_an_unreadable_file_is_named_once(tmp_path):
+    source = tmp_path / "broken.wav"
+    source.write_text("garbage")
+    for read in (lambda: watch.stt_cli.probe_local(source),
+                 lambda: watch.stt_cli.extract_chunk(source, 0.0, None, tmp_path / "out.wav")):
+        with pytest.raises(watch.stt_cli.CliError) as error:
+            read()
+        assert "could not" in str(error.value) and "broken.wav" not in str(error.value)

@@ -519,3 +519,11 @@ def test_a_database_from_a_newer_version_is_left_alone(tmp_path):
         job_store.JobStore(tmp_path)
     with sqlite3.connect(tmp_path / job_store.DATABASE_NAME) as conn:
         assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == job_store.SCHEMA_VERSION + 1
+
+
+def test_right_to_left_speech_is_marked_so_in_word_and_only_there():
+    rows = [{"start": 0, "end": 2, "text": "الميزانية 2026.", "speaker": "ليلى"}, {"start": 2, "end": 4, "text": "The budget.", "speaker": "Tom"}]
+    document = zipfile.ZipFile(io.BytesIO(exporters.render(rows, "docx", title="2026 اجتماع"))).read("word/document.xml").decode()
+    paragraphs = {text: part for part in document.split("<w:p>")[1:] for text in ("اجتماع", "ليلى", "الميزانية", "Tom", "The budget.") if text in part}
+    assert {text for text, part in paragraphs.items() if "<w:bidi/>" in part and "<w:rtl/>" in part} == {"اجتماع", "ليلى", "الميزانية"}
+    ElementTree.fromstring(document)
