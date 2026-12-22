@@ -311,7 +311,9 @@ def _packet_duration(path: Path) -> float | None:
 
 def _tool_reason(output: str, path: Path) -> str:
     """What ffmpeg or ffprobe said, without the path: every caller already names the file."""
-    return output.replace(f"{path}: ", "").strip()[:200]
+    for named, plain in ((f"{path}: ", ""), (f" file {path}", " file"), (str(path), "this file")):  # wording varies by version
+        output = output.replace(named, plain)
+    return output.strip()[:200]
 
 
 def probe_local(path: Path) -> dict:

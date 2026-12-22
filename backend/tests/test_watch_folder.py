@@ -671,3 +671,12 @@ def test_an_unreadable_file_is_named_once(tmp_path):
         with pytest.raises(watch.stt_cli.CliError) as error:
             read()
         assert "could not" in str(error.value) and "broken.wav" not in str(error.value)
+
+
+@pytest.mark.parametrize("output, reason", [
+    ("/a/broken.wav: Invalid data found\n", "Invalid data found"),
+    ("Error opening input: Invalid data found\nError opening input file /a/broken.wav.\n",
+     "Error opening input: Invalid data found\nError opening input file."),
+    ("Failed to open '/a/broken.wav'", "Failed to open 'this file'")])
+def test_the_reason_leaves_out_the_path_in_every_ffmpeg_wording(output, reason):
+    assert watch.stt_cli._tool_reason(output, Path("/a/broken.wav")) == reason
