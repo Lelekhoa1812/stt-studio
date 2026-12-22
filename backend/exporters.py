@@ -8,16 +8,20 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
-EXPORT_FORMATS = ("txt", "srt", "vtt", "json")
-BATCH_EXPORT_FORMATS = ("txt", "json")
+from backend.docx_writer import Paragraph, build_docx
+
+EXPORT_FORMATS = ("txt", "srt", "vtt", "json", "md", "docx")
+BATCH_EXPORT_FORMATS = ("txt", "json", "md", "docx")
 
 MEDIA_TYPES = {
     "txt": "text/plain; charset=utf-8",
     "srt": "application/x-subrip; charset=utf-8",
     "vtt": "text/vtt; charset=utf-8",
     "json": "application/json; charset=utf-8",
+    "md": "text/markdown; charset=utf-8",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 
 BATCH_FORMAT_NAME = "stt-studio-batch-results"
@@ -118,14 +122,114 @@ def to_json(segments: Iterable[dict[str, Any]]) -> str:
     return json.dumps(rows, indent=2, ensure_ascii=False) + "\n"
 
 
+def with_speaker_names(segments: Iterable[dict[str, Any]], names: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The segments with the names a person gave to the speaker labels."""
+    return [{**row, "speaker": names[row["speaker"]]} if names.get(row.get("speaker") or "") else dict(row)
+            for row in segments]
+
+
+# A reading document joins a speaker's consecutive segments, with a new paragraph and time at least this often.
+PARAGRAPH_SECONDS = 60.0
+
+
+def _paragraphs(segments: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """{"start", "speaker", "text"} blocks for Markdown and Word."""
+    blocks: list[dict[str, Any]] = []
+    for row in _clean_rows(segments):
+        text, speaker = _one_line(row["text"]), _one_line(row.get("speaker") or "")
+        last = blocks[-1] if blocks else None
+        if last and last["speaker"] == speaker and row["start"] - last["start"] < PARAGRAPH_SECONDS:
+            last["text"] += f" {text}"
+        else:
+            blocks.append({"start": row["start"], "speaker": speaker, "text": text})
+    return blocks
+
+
+def short_clock(seconds: float) -> str:
+    return _clock(seconds, ".").split(".")[0]
+
+
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]<>#|~&])")
+_MD_LINE_START = re.compile(r"^(\d+)([.)])|^([-+=])")
+
+
+def _md(value: str) -> str:
+    """Escape Markdown and HTML so spoken text is shown as it was said."""
+    text = _MD_SPECIAL.sub(r"\\\1", value)
+    return _MD_LINE_START.sub(lambda m: f"{m[1]}\\{m[2]}" if m[1] else f"\\{m[3]}", text)
+
+
+def _document_blocks(title: str, files: list[tuple[str | None, list[dict[str, Any]], str | None]]) -> list[tuple[str, Any]]:
+    """The one outline both document formats write: ("title" | "heading" | "note" | "speech", content)."""
+    blocks: list[tuple[str, Any]] = [("title", _one_line(title) or "Transcript")]
+    for heading, segments, note in files:
+        if heading:
+            blocks.append(("heading", heading))
+        paragraphs = _paragraphs(segments)
+        if note or not paragraphs:
+            blocks.append(("note", note or "No speech was detected."))
+        blocks.extend(("speech", paragraph) for paragraph in paragraphs)
+    return blocks
+
+
+def _markdown(blocks: list[tuple[str, Any]]) -> str:
+    out = []
+    for kind, content in blocks:
+        if kind == "speech":
+            speaker = f"**{_md(content['speaker'])}** " if content["speaker"] else ""
+            out.append(f"{speaker}`{short_clock(content['start'])}`\n\n{_md(content['text'])}")
+        else:
+            out.append({"title": "# {}", "heading": "## {}", "note": "*{}*"}[kind].format(_md(content)))
+    return "\n\n".join(out) + "\n"
+
+
+def _word(blocks: list[tuple[str, Any]]) -> bytes:
+    paragraphs = []
+    for kind, content in blocks:
+        if kind == "speech":
+            label = [(content["speaker"] + "  ", "SpeakerName")] if content["speaker"] else []
+            paragraphs.append(Paragraph("SpeakerLine", [*label, (short_clock(content["start"]), "Timestamp")]))
+            paragraphs.append(Paragraph("Normal", [(content["text"], None)]))
+        else:
+            style = {"title": "Title", "heading": "Heading1", "note": "Note"}[kind]
+            paragraphs.append(Paragraph(style, [(content, None)]))
+    return build_docx(paragraphs, title=blocks[0][1])
+
+
+_DOCUMENTS = {"md": _markdown, "docx": _word}
 _RENDERERS = {"txt": to_txt, "srt": to_srt, "vtt": to_vtt, "json": to_json}
 
 
-def render(segments: Iterable[dict[str, Any]], fmt: str) -> str:
-    """Render one transcript. Raises ValueError for an unknown format."""
+def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript") -> str | bytes:
+    """Render one transcript: text, or bytes for docx. The title heads md and docx. Raises ValueError for an unknown format."""
+    if fmt in _DOCUMENTS:
+        return _DOCUMENTS[fmt](_document_blocks(title, [(None, list(segments), None)]))
     if fmt not in _RENDERERS:
         raise ValueError(f"format must be one of: {', '.join(EXPORT_FORMATS)}")
     return _RENDERERS[fmt](list(segments))
+
+
+def render_bytes(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript") -> bytes:
+    """render(), as the bytes of the file to write."""
+    body = render(segments, fmt, title=title)
+    return body if isinstance(body, bytes) else body.encode("utf-8")
+
+
+def render_batch(files: list[dict[str, Any]], fmt: str, *, batch_id: str, exported_at: str) -> str | bytes:
+    """Render a batch's job dictionaries, with the saved speaker names of each file applied."""
+    files = [{**item, "segments": with_speaker_names(item.get("segments") or [], item.get("speaker_names") or {})}
+             for item in files]
+    if fmt == "txt":
+        return batch_text(files)
+    if fmt == "json":
+        return batch_json(batch_id, exported_at, files)
+    if fmt not in _DOCUMENTS:
+        raise ValueError(f"format must be one of: {', '.join(BATCH_EXPORT_FORMATS)}")
+    sections = [(_one_line(item.get("filename") or "audio") or "audio", item["segments"],
+                 f"Error: {_one_line(item['error'])}" if item.get("error") else
+                 None if item.get("status") == "completed" else _one_line(item.get("status")).capitalize())
+                for item in files]
+    return _DOCUMENTS[fmt](_document_blocks("Batch transcripts", sections))
 
 
 def batch_text(files: list[dict[str, Any]]) -> str:
