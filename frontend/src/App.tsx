@@ -248,18 +248,19 @@ export default function App() {
   }, [done, job])
   // Offers edits left over from an earlier visit. A draft the engine already has (its save landed as the page closed) is dropped.
   // Checked again when this window gets the focus, for edits a window closed since then left behind.
+  const offerLeftovers = useRef(() => {})
   const engineKnown = health !== 'checking', online = health === 'online'
   useEffect(() => {
     if (!engineKnown) return
     const offer = async () => {
-      for (const draft of await abandonedDrafts()) {
+      for (const draft of await abandonedDrafts(() => offerLeftovers.current())) {
         const found = online && !projectOf(draft.jobId) ? await api<Job>(`/api/jobs/${encodeURIComponent(draft.jobId)}`).catch(() => null) : null
         if (found && sameTranscript(jobRows(found), draft.segments)) { dropDraft(draft); forgetDraft(draft) }
         else offerDraft(draft)
       }
     }
-    void offer()
     const again = () => void offer()
+    offerLeftovers.current = again; again()
     window.addEventListener('focus', again)
     return () => window.removeEventListener('focus', again)
   }, [engineKnown, online])

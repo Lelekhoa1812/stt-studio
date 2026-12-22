@@ -38,11 +38,19 @@ export const claimDraft = (draft: Draft, owner: string) => { dropDraft(draft); s
 const LOCK = 'sttStudio.window:', WINDOW = Math.random().toString(36).slice(2)
 export const editorId = (kind: string) => `${WINDOW}/${kind}`
 if (typeof navigator !== 'undefined' && navigator.locks) void navigator.locks.request(LOCK + WINDOW, () => new Promise(() => {})).catch(() => {})
-/** Drafts whose window has closed: nothing else will save them. */
-export async function abandonedDrafts(): Promise<Draft[]> {
+const awaited = new Set<string>()
+/** Drafts whose window has closed: nothing else will save them. `onClosed` runs when a window that still has one closes. */
+export async function abandonedDrafts(onClosed?: () => void): Promise<Draft[]> {
   const held = await navigator.locks?.query().catch(() => null)
   const open = new Set([WINDOW, ...(held?.held ?? []).flatMap(lock => lock.name?.startsWith(LOCK) ? [lock.name.slice(LOCK.length)] : [])])
-  return readDrafts().filter(draft => !draft.owner || !open.has(draft.owner.split('/')[0]))
+  const all = readDrafts(), windowOf = (draft: Draft) => draft.owner?.split('/')[0] ?? ''
+  // The next window gets the focus before a closed one has let go of its lock, so asking once would miss it.
+  if (onClosed) for (const id of new Set(all.map(windowOf))) {
+    if (id === WINDOW || !open.has(id) || awaited.has(id)) continue
+    awaited.add(id)
+    void navigator.locks.request(LOCK + id, () => { awaited.delete(id) }).then(onClosed, () => awaited.delete(id))
+  }
+  return all.filter(draft => !open.has(windowOf(draft)))
 }
 
 export const projectKey = (id: string) => `project:${id}`
