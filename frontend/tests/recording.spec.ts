@@ -54,3 +54,15 @@ test('a finished recording warns before it is lost, until it is transcribed', as
   await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello there')
   expect(await asks()).toBe(false)
 })
+
+test('a recording with no speech found still warns before it is lost', async ({ page }) => {
+  await mockHealthAndModels(page)
+  await page.route('**/api/jobs', route => route.fulfill({ status: 202, json: { id: 'job-1', status: 'completed', segments: [], info: {}, speaker_names: {} } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Record with the microphone' }).click()
+  await expect(page.locator('.record-time')).toHaveText('00:00:01')
+  await page.getByRole('button', { name: 'Stop recording' }).click()
+  await page.getByRole('button', { name: 'Transcribe audio' }).click()
+  await expect(page.getByText('No speech segments found')).toBeVisible()
+  expect(await page.evaluate(() => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented })).toBe(true)
+})

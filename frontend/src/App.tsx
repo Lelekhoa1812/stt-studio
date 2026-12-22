@@ -20,7 +20,7 @@ import { capabilitiesOf, customModel, modelList, presets, REPOSITORY_ID, type Mo
 import { MAX_SPEAKER_NAME, PROJECT_FILE_EXTENSION, ProjectFileError, decodeProjectFile, encodeProjectFile, projectFileName } from '@/lib/projectFile'
 import { readProjects, removeProject, writeProject, type Project } from '@/lib/projects'
 import { dropDraft, projectKey, projectOf, readDrafts, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, writeRunningJob, type Draft } from '@/lib/session'
-import { normalizeSegments, sameTranscript, timecode } from '@/lib/transcript'
+import { normalizeSegments, sameTranscript, timecode, type Segment } from '@/lib/transcript'
 import { transcriptDigest } from '@/lib/transcriptDigest'
 import { speakerDisplayName, toTxt } from '@/lib/transcriptExport'
 import { usePlayer } from '@/lib/usePlayer'
@@ -71,7 +71,8 @@ export default function App() {
   // The recording now in the workspace, until it is transcribed or saved. Like a held one, it exists nowhere else.
   const [unsavedRecording, setUnsavedRecording] = useState<File | null>(null)
   const recordings = useRef(new WeakSet<File>())
-  const [draftConfirm, setDraftConfirm] = useState(false)
+  const [draftConfirm, setDraftConfirm] = useState(false), [awaitingAudio, setAwaitingAudio] = useState(false), [saveClash, setSaveClash] = useState(false)
+  const openedSavedAt = useRef<number | undefined>(undefined)  // when the open project was last saved, as this window knows it
   const [pendingFile, setPendingFile] = useState<File | null>(null), [removeConfirm, setRemoveConfirm] = useState(false), [rerunConfirm, setRerunConfirm] = useState(false), [restoreConfirm, setRestoreConfirm] = useState(false), [audioConfirm, setAudioConfirm] = useState(false), [savingProject, setSavingProject] = useState(false)
   const savingRef = useRef(false)
   // Keyboard navigation: the segment moved to with the arrow keys, and the transcript search box for Cmd/Ctrl+F.
@@ -93,12 +94,21 @@ export default function App() {
   const updateJob = (id: string, change: (job: Job) => Job) => { setJob(prev => prev && prev.id === id ? change(prev) : prev); setViewed(prev => prev && prev.id === id ? change(prev) : prev) }
   // Edits from an earlier visit, or from a transcript that was left before its save failed.
   const [drafts, setDrafts] = useState<Draft[]>([])
+  // A saved version settles only a draft with the same text. A different one is still the person's to restore or discard.
+  const settleDraft = (id: string, rows: Segment[]) => setDrafts(list => list.filter(draft => draft.jobId !== id || !sameTranscript(draft.segments, rows)))
   const forgetDraft = (id: string) => setDrafts(list => list.filter(draft => draft.jobId !== id))
   const offerDraft = (draft: Draft) => setDrafts(list => [draft, ...list.filter(other => other.jobId !== draft.jobId)])
   const storeNames = (id: string, names: Record<string, string>) => updateJob(id, prev => ({ ...prev, speaker_names: names }))
   const workspaceNames = useSpeakerNames(job?.id, (id, names) => storeNames(id, names), true)
-  const workspace = useTranscript((id, rows, editedAt) => { forgetDraft(id); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) }, offerDraft, workspaceNames.names)
-  const saved = useTranscript((id, rows, editedAt) => { forgetDraft(id); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt, settled: true }) }, offerDraft)
+  const workspace = useTranscript((id, rows, editedAt) => { settleDraft(id, rows); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) }, offerDraft, workspaceNames.names)
+  // The workspace lines as they were when History opened the same transcript with them.
+  const handedOver = useRef<Segment[] | null>(null)
+  // History continues from the workspace's unsaved edits, so its later version goes back there instead of competing with it.
+  const returnEdits = (draft: Draft) => {
+    if (job?.id === draft.jobId && workspace.latest.current === handedOver.current) workspace.load(draft.baseline, { jobId: draft.jobId, editedAt: draft.editedAt ?? null, unsaved: draft.segments, settled: true })
+    else offerDraft(draft)
+  }
+  const saved = useTranscript((id, rows, editedAt) => { settleDraft(id, rows); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt, settled: true }) }, returnEdits)
   const savedNames = useSpeakerNames(viewed?.id, (id, names) => { storeNames(id, names); if (job?.id === id) workspaceNames.load(names) })
   const segments = workspace.rows, speakerNames = workspaceNames.names
 
@@ -230,9 +240,10 @@ export default function App() {
   useEffect(() => {
     if (!done || !job) return
     if (hydratedJobId.current === job.id) return
-    writeRunningJob(null); setBusy(false); setUnsavedRecording(null)
+    writeRunningJob(null); setBusy(false)
     hydratedJobId.current = job.id
     const rows = jobRows(job)
+    if (rows.length || job.has_audio) setUnsavedRecording(null)  // no speech found means the recording is still all there is
     if (rows.length) workspace.load(rows, { jobId: job.id, editedAt: job.edited_at ?? null })
   }, [done, job])
   // Offers edits left over from an earlier visit. A draft the engine already has (its save landed as the page closed) is dropped.
@@ -249,8 +260,9 @@ export default function App() {
   }, [health])
   const draft = drafts[0]
   const discardDraft = () => { if (draft) { dropDraft(draft.jobId); forgetDraft(draft.jobId) } }
+  const workspaceAtRisk = () => Boolean(unsavedRecording || (projectDirty && file) || workspace.pendingEdits()?.local)
   // Restoring replaces the workspace, so work that exists only there needs a yes first.
-  const requestRestoreDraft = () => { if (locked) return; if (unsavedRecording || (projectDirty && file) || workspace.pendingEdits()?.local) setDraftConfirm(true); else void restoreDraft() }
+  const requestRestoreDraft = () => { if (locked) return; if (workspaceAtRisk()) setDraftConfirm(true); else void restoreDraft() }
   const restoreDraft = async () => {
     setDraftConfirm(false)
     if (!draft || locked) return
@@ -259,8 +271,8 @@ export default function App() {
       const project = (await readProjects().catch(() => [])).find(item => item.id === fromProject)
       if (jobRef.current && isActive(jobRef.current.status)) return
       if (project) { await restoreProject(project, draft); return }
-      clearWorkspace(); workspace.load(draft.baseline, { projectId: fromProject, unsaved: draft.segments }); workspaceNames.load(draft.names); forgetDraft(draft.jobId)
-      flash('Restored the unsaved text. Its audio was not saved, so choose the file again to play it.', 7000); return
+      clearWorkspace(); workspace.load(draft.baseline, { projectId: fromProject, unsaved: draft.segments }); workspaceNames.load(draft.names); forgetDraft(draft.jobId); setAwaitingAudio(true)
+      flash('Restored the unsaved text. Its audio was not saved, so choose the file again to play it or save a project.', 7000); return
     }
     // The saved job brings its speaker names, file name and AI results. Without it only the text can be recovered.
     const found = await api<Job>(`/api/jobs/${encodeURIComponent(draft.jobId)}`).catch(() => null)
@@ -274,9 +286,11 @@ export default function App() {
     setProjectDirty(true); forgetDraft(draft.jobId); setDraftOnlyJob(!found)
     flash('Restored unsaved edits.')
   }
-  const emptyWorkspace = () => { setError(''); setJob(null); workspace.load([]); workspaceNames.load(); setProjectId(''); setProjectName(''); setDraftOnlyJob(false) }
+  const emptyWorkspace = () => { setError(''); setJob(null); workspace.load([]); workspaceNames.load(); setProjectId(''); setProjectName(''); setDraftOnlyJob(false); setAwaitingAudio(false); openedSavedAt.current = undefined }
   const applyFile = (f: File) => { emptyWorkspace(); setUnsavedRecording(recordings.current.has(f) ? f : null); setFile(f); setProjectDirty(true); setAudioUrl(URL.createObjectURL(f)); setPendingFile(null); setHeldRecording(held => held === f ? null : held) }
-  const selectFile = (f?: File) => { if (!f || isProcessing) return; if (!isAcceptedMediaFile(f, mediaCaps)) { setError(f.size === 0 ? 'This file is empty. Choose a recording that contains audio.' : 'Choose an audio or video file such as WAV, MP3, M4A, FLAC, OGG, or MOV.'); return }; if (file && projectDirty) { setPendingFile(f); return }; applyFile(f) }
+  // Recovered text without its audio keeps its place when the person picks the file it came from.
+  const addAudio = (f: File) => { setFile(f); setAudioUrl(URL.createObjectURL(f)); setProjectDirty(true); setAwaitingAudio(false); flash('Audio added to the recovered transcript.') }
+  const selectFile = (f?: File) => { if (!f || isProcessing) return; if (!isAcceptedMediaFile(f, mediaCaps)) { setError(f.size === 0 ? 'This file is empty. Choose a recording that contains audio.' : 'Choose an audio or video file such as WAV, MP3, M4A, FLAC, OGG, or MOV.'); return }; if (awaitingAudio && !recordings.current.has(f)) { addAudio(f); return }; if (workspaceAtRisk()) { setPendingFile(f); return }; applyFile(f) }
   // A recording exists nowhere else, so it is kept until it is used or discarded, and the page asks before closing.
   const addRecording = (recorded: File) => { recordings.current.add(recorded); setHeldRecording(recorded); selectFile(recorded) }
   useEffect(() => {
@@ -389,22 +403,24 @@ export default function App() {
   const beginSave = () => {
     if (!file) { setError('Choose an audio file before saving a project.'); return }
     if (running || busy || modelLoading) { setError('Wait for the current operation to finish before saving this project.'); return }
-    setError(''); setProjectError(''); setProjectNameInput(projectName || file.name.replace(/\.[^.]+$/, '')); setSaveOpen(true)
+    setError(''); setProjectError(''); setProjectNameInput(projectName || file.name.replace(/\.[^.]+$/, '')); setSaveClash(false); setSaveOpen(true)
   }
-  const commitSave = async () => {
+  const commitSave = async (choice?: 'replace' | 'copy') => {
     if (!file) return
     const name = projectNameInput.trim()
     if (!name) { setProjectError('Enter a name for this project.'); return }
     if (savingRef.current) return
     savingRef.current = true; setSavingProject(true)
     try {
-      const previous = projectId ? projectList.find(p=>p.id===projectId) : undefined
-      const project: Project = { id: projectId || (crypto.randomUUID?.() ?? `project-${Date.now()}-${Math.random().toString(36).slice(2)}`), schemaVersion: 1, name, audio: file.slice(0,file.size,file.type || 'application/octet-stream'), fileName: file.name, mimeType: file.type || 'application/octet-stream', settings: projectSettings, segments: segments.map(({id,start,end,text,speaker})=>({id,start,end,text,...(speaker?{speaker}:{})})), speakerNames: cleanSpeakerNames(speakerNames), createdAt: previous?.createdAt ?? Date.now(), savedAt: Date.now(), duration: workspacePlayer.duration || undefined }
-      await writeProject(project); workspace.savedAsProject(project.id); setUnsavedRecording(null); setProjectId(project.id); setProjectName(name); setProjectDirty(false); setSaveOpen(false); flash('Project saved in this browser on this Mac.'); await refreshProjects()
+      const previous = projectId ? (await readProjects()).find(p=>p.id===projectId) : undefined
+      if (!choice && previous && openedSavedAt.current !== undefined && previous.savedAt !== openedSavedAt.current) { setSaveClash(true); return }
+      const target = choice === 'copy' ? '' : projectId
+      const project: Project = { id: target || (crypto.randomUUID?.() ?? `project-${Date.now()}-${Math.random().toString(36).slice(2)}`), schemaVersion: 1, name: choice === 'copy' ? `${name.slice(0, 90)} (copy)` : name, audio: file.slice(0,file.size,file.type || 'application/octet-stream'), fileName: file.name, mimeType: file.type || 'application/octet-stream', settings: projectSettings, segments: segments.map(({id,start,end,text,speaker})=>({id,start,end,text,...(speaker?{speaker}:{})})), speakerNames: cleanSpeakerNames(speakerNames), createdAt: previous?.createdAt ?? Date.now(), savedAt: Date.now(), duration: workspacePlayer.duration || undefined }
+      await writeProject(project); workspace.savedAsProject(project.id); setUnsavedRecording(null); openedSavedAt.current = project.savedAt; setSaveClash(false); setProjectId(project.id); setProjectName(project.name); setProjectDirty(false); setSaveOpen(false); flash('Project saved in this browser on this Mac.'); await refreshProjects()
     } catch (e) { const message = e instanceof DOMException && e.name === 'QuotaExceededError' ? 'Browser storage is full. Delete an older project or free space, then try again.' : prettyError(e); setProjectError(message) } finally { savingRef.current = false; setSavingProject(false) }
   }
   const openLibrary = async () => { if (isProcessing) { setError('Wait for the current operation to finish before opening a project.'); return }; setLibraryOpen(true); setError(''); await refreshProjects() }
-  const activateProject = (project: Project) => { if (isProcessing) { setError('Wait for the current operation to finish before opening a project.'); return }; setLibraryOpen(false); if (projectDirty && file) setPendingOpen(project); else void restoreProject(project) }
+  const activateProject = (project: Project) => { if (isProcessing) { setError('Wait for the current operation to finish before opening a project.'); return }; setLibraryOpen(false); if (workspaceAtRisk()) setPendingOpen(project); else void restoreProject(project) }
   const restoreProject = async (project: Project, recovered = drafts.find(item => project.id && item.jobId === projectKey(project.id))) => {
     try {
       if (project.schemaVersion !== 1 || !(project.audio instanceof Blob) || !project.settings || !Array.isArray(project.segments)) throw new Error('This saved project uses an unsupported or incomplete format.')
@@ -413,6 +429,7 @@ export default function App() {
       if (!models.some(item=>item.id===project.settings.model) && REPOSITORY_ID.test(project.settings.model)) rememberCustomModel(project.settings.model)
       const { translate: savedTranslate, labelSpeakers: savedLabels, ...runSettings } = project.settings
       setSettings(runSettings); setTranslate(savedTranslate ?? false); setLabelSpeakers(savedLabels ?? false)
+      openedSavedAt.current = project.id ? project.savedAt : undefined
       setProjectId(project.id); setProjectName(project.name); setProjectDirty(Boolean(recovered)); setPendingOpen(null); setLibraryOpen(false); setError(''); if (recovered) forgetDraft(recovered.jobId); flash(recovered ? `Opened “${project.name}” with the unsaved edits from your last visit. Save changes to keep them.` : project.id ? `Opened “${project.name}” from local browser storage.` : `Imported “${project.name}” from a project file. Save it to keep a copy in this browser.`)
     } catch (e) { setError(prettyError(e)); setPendingOpen(null) }
   }
@@ -437,7 +454,7 @@ export default function App() {
       // An empty id marks an imported copy that is not in browser storage until the user saves it.
       const project: Project = { id: '', schemaVersion: 1, name: manifest.name, audio, fileName: manifest.audio.fileName, mimeType: manifest.audio.mimeType,
         settings: manifest.settings, segments: manifest.segments.map((s,i)=>({id:String(i), ...s})), speakerNames: manifest.speakerNames ?? {}, createdAt: manifest.createdAt, savedAt: manifest.savedAt, duration: manifest.duration }
-      if (projectDirty && file) setPendingOpen(project); else await restoreProject(project)
+      if (workspaceAtRisk()) setPendingOpen(project); else await restoreProject(project)
     } catch (e) { setError(e instanceof ProjectFileError ? e.message : prettyError(e)) }
   }
   const confirmDeleteProject = async () => {
@@ -456,6 +473,7 @@ export default function App() {
     if (saved.pendingEdits()?.jobId === next.id) return
     setViewed(next); setQuery(''); setActiveSegmentId(null)
     const inWorkspace = workspace.pendingEdits()
+    handedOver.current = job?.id === next.id ? workspace.latest.current : null
     const kept = inWorkspace?.jobId === next.id ? inWorkspace : drafts.find(item => item.jobId === next.id)
     if (kept) { saved.load(kept.baseline, { jobId: next.id, editedAt: kept.editedAt ?? null, unsaved: kept.segments }); forgetDraft(next.id); flash('Your unsaved edits to this transcript are back. Undo removes them.', 7000) }
     else saved.load(normalizeSegments(next.segments), { jobId: next.id, editedAt: next.edited_at ?? null })
@@ -560,7 +578,7 @@ export default function App() {
             {modelsError&&health==='online'&&<p className="subtle-error">Model list unavailable. Showing common models.</p>}
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
-          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } if (job?.id === id) { workspace.detach(); updateJob(id, prev => ({ ...prev, has_audio: false })) } dropDraft(id); forgetDraft(id) }}/>}
+          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } if (job?.id === id) { const project = projectId ? projectList.find(item => item.id === projectId) : undefined; workspace.detach(project && { id: project.id, rows: normalizeSegments(project.segments), names: project.speakerNames }); updateJob(id, prev => ({ ...prev, has_audio: false })) } dropDraft(id); forgetDraft(id) }}/>}
           <section className="panel transcript-panel" aria-labelledby="transcript-heading"><div className="transcript-head"><div className="transcript-title"><h2 id="transcript-heading">{historyOpen ? 'Saved transcript' : 'Transcript'}</h2>{panelSegments.length>0&&<span className="segment-count">{panelSegments.length} segments</span>}{shownJob?.task==='translate'&&<span className="segment-count">Translated to English</span>}</div><div className="output-actions"><button className="icon-button" disabled={!panelSegments.length} onClick={copy} title="Copy transcript" aria-label="Copy transcript"><Copy size={16}/></button><ExportMenu rows={panelSegments} names={panelNames} filename={panelFilename} onError={e=>setError(prettyError(e))}/></div></div>
               {historyOpen&&viewed&&(viewed.has_audio
                 ? <div className="saved-audio"><AudioPlayer player={savedPlayer} name={viewedName}/><button type="button" className="icon-button" onClick={()=>setAudioConfirm(true)} aria-label="Delete the kept audio" title="Delete the kept audio"><Trash2 size={16}/></button></div>
@@ -594,9 +612,10 @@ export default function App() {
       <form onSubmit={e=>{e.preventDefault();void commitSave()}}>
         <p className="dialog-copy">The audio file, transcript edits, and transcription settings will be saved in this browser on this Mac. Nothing is uploaded. Saving a project is always manual. Browser cleanup or clearing site data may remove saved projects. Export transcript files separately for a text or caption backup; transcript exports do not include audio or settings.</p>
         <label className="dialog-label" htmlFor="project-name">Project name</label><input id="project-name" className="dialog-input" data-autofocus maxLength={100} value={projectNameInput} onChange={e=>setProjectNameInput(e.target.value)} placeholder="Give this project a name"/>
-        {projectId&&<p className="dialog-note">This replaces the saved version of “{projectName}” with the current workspace contents.</p>}
+        {saveClash&&<div className="dialog-error" role="alert">This project was saved in another window after you opened it. Replacing it removes that version. Save a copy to keep both.</div>}
+        {projectId&&!saveClash&&<p className="dialog-note">This replaces the saved version of “{projectName}” with the current workspace contents.</p>}
         {projectError&&<div className="dialog-error" role="alert">{projectError}</div>}
-        <div className="dialog-actions"><button type="button" className="button-secondary" onClick={()=>setSaveOpen(false)} disabled={savingProject}>Cancel</button><button type="submit" className="button-primary" disabled={savingProject}><Save size={15}/>{savingProject?'Saving…':projectId?'Save changes':'Save project'}</button></div>
+        <div className="dialog-actions"><button type="button" className="button-secondary" onClick={()=>setSaveOpen(false)} disabled={savingProject}>Cancel</button>{saveClash?<><button type="button" className="button-danger" onClick={()=>void commitSave('replace')} disabled={savingProject}>Replace that version</button><button type="button" className="button-primary" onClick={()=>void commitSave('copy')} disabled={savingProject}>Save a copy</button></>:<button type="submit" className="button-primary" disabled={savingProject}><Save size={15}/>{savingProject?'Saving…':projectId?'Save changes':'Save project'}</button>}</div>
       </form>
     </Modal>
     <Modal open={libraryOpen} title="Local projects" onClose={()=>setLibraryOpen(false)} wide>
