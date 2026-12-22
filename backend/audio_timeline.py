@@ -31,7 +31,8 @@ def seek_args(path: Path, start: float, length: float | None) -> tuple[list[str]
 
     ffmpeg jumps to the wrong place in a WAV with compressed audio (ADPCM), so that is decoded from the start instead.
     """
-    wanted = ["-ss", f"{start:.3f}", *([] if length is None else ["-t", f"{length:.3f}"])]
+    # No jump to zero: some ffmpeg versions misplace a file whose sound starts late when asked for one.
+    wanted = [*(["-ss", f"{start:.3f}"] if start else []), *([] if length is None else ["-t", f"{length:.3f}"])]
     head = _head(path)
     position = head.find(b"fmt ")
     # Plain, float, A-law, mu-law and extensible WAV have samples of one size, so a jump lands where it should.

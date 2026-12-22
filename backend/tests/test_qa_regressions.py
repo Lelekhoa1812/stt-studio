@@ -341,6 +341,8 @@ def test_intact_files_that_ffmpeg_grumbles_about_are_not_called_damaged(tmp_path
         pcm, damaged = _decoded(path, tmp_path)
         assert not damaged and len(pcm) / 16000 >= 19.9
         assert not cli.extract_chunk(path, 0.0, None, tmp_path / "out.wav")
+        parts, damaged = _in_parts(path, tmp_path, 20, part=10)
+        assert not damaged, [len(part) / 16000 for part in parts]
     disc = tmp_path / "disc.mpg"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=60", "-f", "lavfi", "-i",
                     "sine=duration=60", "-c:v", "mpeg2video", "-c:a", "mp2", "-y", str(disc)], check=True)
