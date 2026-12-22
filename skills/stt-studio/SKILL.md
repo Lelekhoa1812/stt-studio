@@ -1,6 +1,6 @@
 ---
 name: stt-studio
-description: Transcribe audio or video locally with STT Studio, producing TXT, SRT, VTT or JSON transcripts. Use when the user asks to transcribe a recording, caption or subtitle a video, turn speech into text, batch a folder of media, or drive the STT Studio app from an agent or script. Runs on the user's own machine over loopback only.
+description: Transcribe audio or video locally with STT Studio, producing TXT, SRT, VTT, JSON, Markdown or Word transcripts. Use when the user asks to transcribe a recording, caption or subtitle a video, turn speech into text, batch a folder of media, or drive the STT Studio app from an agent or script. Runs on the user's own machine over loopback only.
 ---
 
 # STT Studio
@@ -37,7 +37,7 @@ If that fails, start it from the repository root:
 
 ```sh
 ./scripts/dev.sh                                              # backend + web UI
-backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765   # backend only
+backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5   # backend only
 ```
 
 `ffmpeg` and `ffprobe` must be on `PATH` (the CLI also needs them to plan chunking).
@@ -95,11 +95,11 @@ The complete table is in [API_REFERENCE.md](API_REFERENCE.md#command-line-client
 | `models cache list [--json]`, `models cache delete MODEL_ID [--json]` | List cached weights, or delete one catalog model. A slash in the id is allowed |
 | `load [MODEL] [--compute-type T] [--runtime R]` | Download if needed, load and warm a model |
 | `probe FILE...` | Duration and streams on the server, without transcribing |
-| `transcribe FILE... [--format txt\|srt\|vtt\|json] [-o F \| --output-dir D] [--json] [--chunk-seconds N] [--timeout S] [--diarize]` | Transcribe and wait; long files are split |
+| `transcribe FILE... [--format txt\|srt\|vtt\|json\|md\|docx] [-o F \| --output-dir D] [--json] [--chunk-seconds N] [--timeout S] [--diarize]` | Transcribe and wait; long files are split |
 | `batch submit FILE... [--diarize]` | Queue files and return the batch id at once |
-| `batch status ID [--wait SECONDS]`, `batch cancel ID`, `batch export ID [--format txt\|json] [-o F]` | Poll until done, cancel or export a batch. `--wait` exits 1 if the budget ends first |
+| `batch status ID [--wait SECONDS]`, `batch cancel ID`, `batch export ID [--format txt\|json\|md\|docx] [-o F]` | Poll until done, cancel or export a batch. `--wait` exits 1 if the budget ends first |
 | `job status ID [--wait S]`, `job cancel ID`, `job export ID [--format F] [-o F]` | Inspect, cancel or export one job |
-| `jobs list [--limit 1-200] [--offset N] [--json]` | Stored jobs, newest first, one page at a time |
+| `jobs list [--search TEXT] [--limit 1-200] [--offset N] [--json]` | Stored jobs, newest first, one page at a time |
 | `jobs delete ID [--json]` | Delete a finished job and its transcript |
 | `batches list [--limit 1-200] [--offset N] [--json]` | Stored batches, newest first, one page at a time |
 | `batches delete ID [--json]` | Delete a finished batch and all of its jobs |
@@ -107,7 +107,8 @@ The complete table is in [API_REFERENCE.md](API_REFERENCE.md#command-line-client
 | `storage [--json]` | Job and batch counts and disk use |
 
 Model options for `transcribe` and `batch submit`: `--model` (default `small`), `--runtime`, `--compute-type`
-(default `int8`), `--language` (default `auto`), `--beam-size` (default 5), `--no-vad`, `--prompt`.
+(default `int8`), `--language` (default `auto`), `--beam-size` (default 5), `--no-vad`, `--prompt`, `--translate` (English text, multilingual Whisper models only) and `--keep-audio`
+(stores the recording with the job; off by default).
 
 Upload rule: videos, and non-WAV audio over 1 GiB, are sent as extracted 16 kHz mono WAV by both `transcribe`
 and `batch submit`. `models cache delete` removes one catalog model's files. It returns an error while a job is using that model.
@@ -202,7 +203,7 @@ python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --once  
 python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --once --retry-failed
 ```
 
-Options: `--output-dir` (required), `--format txt|srt|vtt|json` (default `txt`), `--model`, `--language`,
+Options: `--output-dir` (required), `--format txt|srt|vtt|json|md|docx` (default `txt`), `--model`, `--language`,
 `--diarize`, `--beam-size`, `--no-vad`, `--prompt`, `--compute-type`, `--chunk-seconds`, `--runtime`,
 `--interval` (seconds between scans, default 5), `--once`, `--file-timeout` (seconds allowed per
 file, default 3600; a file that runs longer is cancelled and counts as a failed attempt), `--retry-failed`.
@@ -365,7 +366,7 @@ exit code 1 for every API failure. It never prints a traceback for expected fail
 
 - One worker: one job or one batch at a time. A second submission gets `429`.
 - Jobs, batches and transcripts persist in the server's local database until they are deleted
-  (`jobs delete` / `batches delete`, or `DELETE /api/jobs/{id}` / `DELETE /api/batches/{id}`, once finished). Audio is never stored. Ids stay
+  (`jobs delete` / `batches delete`, or `DELETE /api/jobs/{id}` / `DELETE /api/batches/{id}`, once finished). Audio is stored only with `--keep-audio`. Ids stay
   valid across restarts. A job that was queued or running when the server stopped is marked `failed` with
   `Interrupted by a server restart`; re-submit that file. `GET /api/storage` shows where results are kept
   (a folder name, never an absolute path).
@@ -375,7 +376,7 @@ exit code 1 for every API failure. It never prints a traceback for expected fail
 - Speaker labels are **anonymous** ("Speaker 1", "Speaker 2"). They never give real names; say so
   if the user asks who a speaker is. Labels come from a local pyannote model and are only as good
   as the recording (see "Speaker labels" above).
-- Translation is not offered; transcripts keep the spoken language.
+- `--translate` writes English only, needs a multilingual Whisper model, and loses the original wording. Without it, transcripts keep the spoken language.
 - The watch folder (see "Watch a folder") polls rather than watching file-system events. It runs in the
   background only after you install the launch agent yourself (see "Run in the background").
 - The browser UI covers the main workflows, including batch history and model cache deletion. The CLI

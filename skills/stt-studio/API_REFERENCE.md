@@ -40,7 +40,7 @@ do not expose the port.
 ## Start the server
 
 ```sh
-backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765
+backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
 ```
 
 `./scripts/dev.sh` starts this backend plus the Vite UI. `ffmpeg` and `ffprobe` are required.
@@ -77,7 +77,7 @@ rather than hard-coding limits.
   "diarization": {"available": true, "model": "pyannote/speaker-diarization-3.1", "license": "MIT", "reason": null},
   "ai": {"available": false, "model": "nvidia/nemotron-3-ultra-550b-a55b", "modes": ["summary", "action_items"],
          "reason": "AI modes need an NVIDIA NIM key. Add NVIDIA_NIM_API_KEY_1 to .env or the environment to turn them on."},
-  "export_formats": ["txt", "srt", "vtt", "json"],
+  "export_formats": ["txt", "srt", "vtt", "json", "md", "docx"],
   "batch_export_formats": ["txt", "json"],
   "limits": {
     "max_upload_bytes": 2147483648,
@@ -221,6 +221,8 @@ When `transcribable` is false, `reason` explains why:
 | `vad_filter` | bool | `true` | Voice-activity filtering |
 | `initial_prompt` | string | empty | Vocabulary hint (names, jargon) |
 | `diarize` | bool | `false` | Add anonymous speaker labels (local pyannote). Refused with `422` when unavailable, or when the runtime returns untimed segments (`mlx-audio`) |
+| `task` | string | `transcribe` | `translate` writes English text. Refused with `422` when the model cannot translate |
+| `keep_audio` | bool | `false` | Store the original file with the job until it is deleted |
 
 `202` response: `{"id": "<uuid>", "status": "queued", "ignored_controls": []}`. A file with no audio track is refused with `422` and `The file has no audio track to transcribe.` before the job is queued.
 
@@ -255,6 +257,10 @@ job reaches `completed`, `failed` or `cancelled`, or when the wait expires.
   "filename": "talk.mp4",
   "batch_id": null,
   "diarize": false,
+  "task": "transcribe",
+  "edited_at": null,
+  "has_audio": false,
+  "speaker_names": {},
   "ai_results": [],
   "ignored_controls": []
 }
@@ -267,6 +273,29 @@ runs (a cancelled job keeps what it produced). Finished jobs stay available unti
 after a server restart, with the same `id`. A job that was `queued` or `running` when the server stopped
 returns `failed` with `error: "Interrupted by a server restart"`. `progress` is a measured percentage for
 faster-whisper, or `null` when the runtime cannot report it. `error` is a readable message.
+
+`edited_at` is the time of the last saved edit, or `null` when `segments` is the engine's own transcript.
+
+## PUT /api/jobs/{job_id}/segments
+
+Body `{"segments": [{"start", "end", "text", "speaker"?}], "base_edited_at": null}`. Saves an edited transcript of a
+completed or cancelled job and returns the job. The engine's original is kept from the first edit. Send the `edited_at`
+you last read as `base_edited_at`: if another client saved since, the answer is `409` and nothing changes. Leave it out
+to overwrite. `422` when a segment ends before it starts.
+
+## POST /api/jobs/{job_id}/restore
+
+No body. Drops the edits and returns the job with its original segments. `409` when there are none.
+
+## GET and DELETE /api/jobs/{job_id}/audio
+
+`GET` returns the recording kept with `keep_audio=true` and supports `Range`. `DELETE` removes it and keeps the
+transcript. Both answer `404` when nothing is kept.
+
+## POST /api/render
+
+Body `{"format": "docx", "title": "Planning", "segments": [...]}`. Returns the segments in that export format without
+storing them.
 
 ## POST /api/jobs/{job_id}/cancel
 
@@ -306,7 +335,8 @@ Request body (JSON):
 
 Only transcript text is sent: no timestamps, audio, file names or job ids. The prompt tells the model
 to use only the transcript and to say so when the transcript does not contain the answer. The model is
-`nvidia/nemotron-3-ultra-550b-a55b` (text, OpenAI-compatible chat completions).
+`nvidia/nemotron-3-ultra-550b-a55b` (text, OpenAI-compatible chat completions), with two backup models on the same
+service. `model` in the response names the one that answered.
 
 Response `200`:
 
@@ -322,9 +352,10 @@ Behaviour and limits:
 
 - The job must be `completed` or `cancelled`. The transcript text must be non-empty and at most 150,000
   characters, counted after speaker labels are added.
-- One call with a 120-second timeout. The only retry is key rotation: keys are tried in order
+- Each model call has a 120-second timeout, and the whole request stops after 240 seconds (600 for the quote-checked
+  modes). A retired model, a timeout or an unusable answer moves to the next model. Keys are tried in order
   (`NVIDIA_NIM_API_KEY_1` to `_9`, from the environment or `.env`), and a `401`, `403`, `429` or `5xx`
-  moves on to the next key. Other refusals (for example `400`) and network errors are not retried.
+  moves on to the next key. Other refusals (for example `400`) are not retried.
 - Keys are never returned, logged or stored, and error bodies do not contain them, the request URL, or
   local paths. Log lines name the variable, never its value, and never contain transcript text.
 
@@ -338,7 +369,8 @@ Behaviour and limits:
 
 ## GET /api/jobs/{job_id}/export
 
-Query `format`: `txt` (default), `srt`, `vtt`, `json`.
+Query `format`: `txt` (default), `srt`, `vtt`, `json`, `md`, `docx`. Saved speaker names replace the labels; add
+`speaker_names=false` to keep `Speaker 1`.
 
 - `200` with `Content-Disposition: attachment; filename="<upload stem>.<format>"`.
 - `409` while queued/running, or if the job failed.
@@ -398,7 +430,7 @@ No body. Cancels queued jobs immediately and asks the running job to stop. Retur
 
 ## GET /api/batches/{batch_id}/export
 
-Query `format`: `json` (default) or `txt`. Requires every file to be finished (`409` otherwise);
+Query `format`: `json` (default), `txt`, `md` or `docx`. Requires every file to be finished (`409` otherwise);
 `422` for an unknown format.
 
 `txt` writes one headed section per file:
@@ -435,7 +467,8 @@ No body. Deletes a finished batch, its record and all of its jobs. Returns
 
 Lists stored jobs, newest first, as metadata only (no `segments`; fetch a transcript with
 `GET /api/jobs/{job_id}`). Query: `limit` (1–200, default 50) and `offset` (default 0). Out-of-range values
-return `422`.
+return `422`. `q` (up to 200 characters) searches file names, speaker names and transcript text, ignoring case and
+accents; each result then carries `match: {"start", "text"}` for the first matching line, or `null`.
 
 ```json
 {"jobs": [{"id": "...", "status": "completed", "created_at": 1795146532.5, "model": "tiny",
@@ -448,15 +481,15 @@ return `422`.
 
 ## GET /api/storage
 
-Where results are kept and how much space they take. Audio is never stored here.
+Where results are kept and how much space they take.
 
 ```json
-{"data_dir": "data", "jobs": 12, "batches": 2, "bytes": 3145728}
+{"data_dir": "data", "jobs": 12, "batches": 2, "bytes": 3145728, "audio_files": 0, "audio_bytes": 0}
 ```
 
 `data_dir` is the folder name only (relative to the repository when it is inside it, otherwise the
 last path component). It is never an absolute path. `bytes` counts the SQLite database and its WAL and
-SHM files. Set the folder with `WHISPER_DATA_DIR`; the default is `data/` in the repository.
+SHM files; kept audio is counted separately. Set the folder with `WHISPER_DATA_DIR`; the default is `data/` in the repository.
 
 ## Speaker labels (`diarize`)
 
@@ -494,6 +527,7 @@ Export formats:
 - `srt` — numbered blocks, `HH:MM:SS,mmm`.
 - `vtt` — `WEBVTT` header, `HH:MM:SS.mmm`.
 - `json` — array of `{"start", "end", "text"}`.
+- `md`, `docx` — a titled document that groups each speaker's consecutive lines under a name and start time.
 
 Milliseconds are rounded identically to the browser export.
 
@@ -526,7 +560,7 @@ Most error bodies are `{"detail": "<message>"}`. Validation errors (422 from a b
 | `WHISPER_MAX_BATCH_FILES` | `25` | Files per batch |
 | `WHISPER_MAX_AUDIO_SECONDS` | `7200` | Decoded audio per job |
 | `WHISPER_MODEL_CACHE` | `<repo>/models` | Model cache directory |
-| `WHISPER_DATA_DIR` | `<repo>/data` | Folder for the job and transcript database (`stt-studio.sqlite`); audio is never stored there |
+| `WHISPER_DATA_DIR` | `<repo>/data` | Folder for the job and transcript database (`stt-studio.sqlite`); and audio kept on request |
 | `WHISPER_DEVICE` | `cpu` | CTranslate2 device |
 | `WHISPER_DISABLE_MLX` | unset | `1` disables the MLX runtime |
 | `HF_TOKEN` | unset (also read from `.env`) | Hugging Face token for the gated pyannote model; never returned by the API |
@@ -573,14 +607,14 @@ Flags (from `build_parser` in `scripts/stt_cli.py`):
 | `status`, `capabilities`, `models`, `unload`, `probe FILE...`, `storage` | `storage` takes `--json`; the others take no flags. Bare `models` lists runnable models |
 | `models cache list`, `models cache delete MODEL_ID` | `--json`. Delete frees one catalog model's cached files. A 409 means a job is using that model |
 | `load [MODEL]` | `MODEL` defaults to `small`; `--compute-type` (default `int8`), `--runtime` |
-| `transcribe FILE...` | model options below; `--format txt\|srt\|vtt\|json` (default `txt`); `-o/--output` (one file); `--output-dir`; `--json`; `--chunk-seconds` (default 1200); `--timeout` (default 3600); `--diarize` |
+| `transcribe FILE...` | model options below; `--format txt\|srt\|vtt\|json\|md\|docx` (default `txt`); `-o/--output` (one file); `--output-dir`; `--json`; `--chunk-seconds` (default 1200); `--timeout` (default 3600); `--diarize` |
 | `batch submit FILE...` | model options below; `--diarize` |
 | `batch status ID` | `--wait SECONDS` (optional, must be greater than 0). Polls about once a second. Exit 0 when `done` is true, exit 1 when the budget ends |
 | `batch cancel ID` | none |
 | `batch export ID` | `--format txt\|json` (default `json`); `-o/--output` |
 | `job status ID` | `--wait SECONDS` (default 0, max 60) |
 | `job cancel ID` | none |
-| `job export ID` | `--format txt\|srt\|vtt\|json` (default `txt`); `-o/--output` |
+| `job export ID` | `--format txt\|srt\|vtt\|json\|md\|docx` (default `txt`); `-o/--output` |
 | `jobs list` | `--limit` 1–200 (default 50); `--offset` (default 0); `--json` |
 | `jobs delete ID` | `--json` |
 | `batches list` | `--limit` 1–200 (default 50); `--offset` (default 0); `--json` |

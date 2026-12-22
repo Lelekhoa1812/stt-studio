@@ -50,7 +50,7 @@ stop_services() {
   wait "$backend_pid" 2>/dev/null || true
   [[ -z "$frontend_pid" ]] || wait "$frontend_pid" 2>/dev/null || true
 }
-"$VENV_DIR/bin/uvicorn" backend.app:app --host 127.0.0.1 --port "$BACKEND_PORT" &
+"$VENV_DIR/bin/uvicorn" backend.app:app --host 127.0.0.1 --port "$BACKEND_PORT" --timeout-graceful-shutdown 5 &
 backend_pid=$!
 trap stop_services EXIT INT TERM
 

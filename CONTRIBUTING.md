@@ -15,7 +15,7 @@ The backend uses FastAPI and `faster-whisper`:
 ```sh
 python3.12 -m venv backend/.venv
 backend/.venv/bin/pip install -r backend/requirements-dev.txt
-backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765
+backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
 ```
 
 The frontend uses Vite, React, and TypeScript:
@@ -39,7 +39,7 @@ python -m ruff check backend scripts evaluation
 cd frontend && npm ci && npm run typecheck && npm run build && npm run test:e2e
 ```
 
-CI (`ci.yml`) is paused because the repository owner disabled that workflow, so these checks do not run automatically on pushes or pull requests. Re-enable it with `gh workflow enable ci.yml`.
+CI (`ci.yml`) runs these checks on pushes and pull requests.
 
 Do not commit private recordings as test fixtures; use short synthetic or openly licensed samples where audio fixtures are necessary. Include clear reproduction steps for bug fixes and note platform, Python, model, and dependency versions when they affect the result.
 
