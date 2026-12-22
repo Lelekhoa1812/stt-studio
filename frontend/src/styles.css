@@ -1,6 +1,5 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+@config '../tailwind.config.js';
 
 /* Colour tokens. Every colour in this file comes from here, so both themes stay complete.
    Text tokens reach 4.5:1 on every surface token; --control reaches 3:1 for input borders. */
@@ -41,7 +40,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--bg); }
 button, input, select, textarea { font: inherit; }
-button { color: inherit; }
+button { color: inherit; cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .5; }
 :is(button, a, input, select, textarea, summary, [role=switch]):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
 ::selection { background: var(--accent); color: var(--on-accent); }
