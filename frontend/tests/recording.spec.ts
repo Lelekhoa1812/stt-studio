@@ -37,6 +37,21 @@ test('a recording made over unsaved work is kept when the person does not replac
   await expect(held).toHaveCount(0)
 })
 
+test('discarding an unused recording moves the keyboard focus to the record button', async ({ page }) => {
+  await mockHealthAndModels(page)
+  await page.goto('/')
+  await chooseSyntheticAudio(page)
+  await page.getByRole('button', { name: 'Record with the microphone' }).click()
+  await expect(page.locator('.record-time')).toHaveText('00:00:01')
+  await page.getByRole('button', { name: 'Stop recording' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  const held = page.getByRole('group', { name: 'Unused recording' })
+  await held.getByRole('button', { name: 'Discard' }).click()
+  await expect(held).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Record with the microphone' })).toBeFocused()
+})
+
 test('a finished recording warns before it is lost, until it is transcribed', async ({ page }) => {
   await mockHealthAndModels(page)
   await page.route('**/api/jobs', route => route.fulfill({ status: 202, json: { id: 'job-1', status: 'completed', segments: [{ start: 0, end: 1, text: 'hello there' }], info: {}, speaker_names: {} } }))

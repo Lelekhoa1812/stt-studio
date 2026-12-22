@@ -603,6 +603,7 @@ test('cancels a running job, shows measured progress and keeps the partial trans
   await expect(page.getByText('Transcription cancelled. Kept 1 segment transcribed so far.')).toBeVisible()
   await expect(page.getByLabel('Transcript segment at 00:00:00')).toHaveValue('hello world')
   await expect(page.getByRole('button', { name: /Transcribe audio/ })).toBeEnabled()
+  await expect(page.getByRole('button', { name: /Transcribe audio/ })).toBeFocused()
 })
 
 test('exports a portable project file and imports it into a fresh session', async ({ page }) => {

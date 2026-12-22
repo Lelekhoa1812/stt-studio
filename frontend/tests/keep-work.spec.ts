@@ -415,6 +415,16 @@ test('text added in History during a conflict survives opening another transcrip
   await expect.poll(() => draftText(page)).toBe('')
 })
 
+test('editing a transcript in History that was deleted in another window says so and keeps the text', async ({ page }) => {
+  await engine(page)
+  await page.goto('/'); await history(page); await openJob(page)
+  await page.route('**/api/jobs/job-1**', route => route.fulfill({ status: 404, json: { detail: 'Job not found' } }))
+  await line(page).fill('only copy')
+  await expect(page.getByText(/No longer in History/)).toBeVisible()
+  await expect(line(page)).toHaveValue('only copy')
+  await expect.poll(() => draftText(page)).toContain('only copy')
+})
+
 test('recovered text whose transcript was deleted elsewhere can be saved with its audio', async ({ page }) => {
   await engine(page)
   await transcribe(page)

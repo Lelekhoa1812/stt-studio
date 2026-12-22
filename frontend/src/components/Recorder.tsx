@@ -63,5 +63,5 @@ export function Recorder({ disabled, onRecorded, onError, onActiveChange }: { di
 
   return state === 'recording'
     ? <div className="recorder is-recording"><span className="record-dot" aria-hidden="true"/><span role="status">Recording</span><span className="record-time">{timecode(seconds)}</span><button type="button" className="button-secondary" onClick={() => recorder.current?.stop()}><Square size={13} fill="currentColor"/> Stop recording</button></div>
-    : <div className="recorder"><button type="button" className="button-secondary" onClick={() => void start()} disabled={disabled || state === 'starting'}><Mic2 size={15}/> {state === 'starting' ? 'Waiting for the microphone…' : 'Record with the microphone'}</button></div>
+    : <div className="recorder"><button id="record-button" type="button" className="button-secondary" onClick={() => void start()} disabled={disabled || state === 'starting'}><Mic2 size={15}/> {state === 'starting' ? 'Waiting for the microphone…' : 'Record with the microphone'}</button></div>
 }
