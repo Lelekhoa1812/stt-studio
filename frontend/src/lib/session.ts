@@ -14,16 +14,36 @@ export function savedDefaultLanguage(): string {
 export function saveDefaultLanguage(code: string) { try { window.localStorage.setItem(LANGUAGE_KEY, code) } catch { /* blocked */ } }
 
 // The transcript as the engine or the saved project last had it (baseline) and the edits on top of it. A project's draft uses
-// projectKey() as its jobId and also carries speaker names, because a project keeps those itself.
-export type Draft = { names?: Record<string, string>; jobId: string; baseline: Segment[]; segments: Segment[]; savedAt: number; editedAt?: number | null }
-// One draft per job, so recovering one transcript never costs another its edits. Older versions stored a single draft.
+// projectKey() as its jobId and also carries speaker names, because a project keeps those itself. `editedAt` is the save the
+// edits were made on: the engine's edit time, or the project's savedAt. `owner` is the editor that wrote it.
+export type Draft = { owner?: string; names?: Record<string, string>; jobId: string; baseline: Segment[]; segments: Segment[]; savedAt: number; editedAt?: number | null }
+// One draft per transcript and editor, so neither another transcript, another window nor History can replace it. Older
+// versions stored a single draft without an owner.
 export function readDrafts(): Draft[] {
   const saved = read(DRAFT_KEY)
   return (Array.isArray(saved) ? saved : [saved]).filter(draft => draft && typeof draft.jobId === 'string' && draft.jobId && Array.isArray(draft.segments) && Array.isArray(draft.baseline) && (draft.names || !sameTranscript(draft.segments, draft.baseline))) as Draft[]
 }
 const writeDrafts = (drafts: Draft[]) => write(DRAFT_KEY, drafts.length ? drafts : null)
-export const saveDraft = (draft: Draft) => writeDrafts([draft, ...readDrafts().filter(other => other.jobId !== draft.jobId)])
-export const dropDraft = (jobId: string) => writeDrafts(readDrafts().filter(draft => draft.jobId !== jobId))
+type DraftKey = Pick<Draft, 'jobId' | 'owner'>
+export const sameDraft = (a: DraftKey, b: DraftKey) => a.jobId === b.jobId && a.owner === b.owner
+export const saveDraft = (draft: Draft) => writeDrafts([draft, ...readDrafts().filter(other => !sameDraft(other, draft))])
+export const dropDraft = (draft: DraftKey) => writeDrafts(readDrafts().filter(other => !sameDraft(other, draft)))
+export const dropDraftsOf = (jobId: string) => writeDrafts(readDrafts().filter(draft => draft.jobId !== jobId))
+/** Drops every copy of text the engine now has. */
+export const dropSavedText = (jobId: string, rows: Segment[]) => { const all = readDrafts(), left = all.filter(draft => draft.jobId !== jobId || !sameTranscript(draft.segments, rows)); if (left.length !== all.length) writeDrafts(left) }
+/** Hands a recovered draft to the editor that now shows it. */
+export const claimDraft = (draft: Draft, owner: string) => { dropDraft(draft); saveDraft({ ...draft, owner }) }
+
+// Each open window holds a lock for as long as it lives, even through a crash, so a draft can be told from one still being edited.
+const LOCK = 'sttStudio.window:', WINDOW = Math.random().toString(36).slice(2)
+export const editorId = (kind: string) => `${WINDOW}/${kind}`
+if (typeof navigator !== 'undefined' && navigator.locks) void navigator.locks.request(LOCK + WINDOW, () => new Promise(() => {})).catch(() => {})
+/** Drafts whose window has closed: nothing else will save them. */
+export async function abandonedDrafts(): Promise<Draft[]> {
+  const held = await navigator.locks?.query().catch(() => null)
+  const open = new Set([WINDOW, ...(held?.held ?? []).flatMap(lock => lock.name?.startsWith(LOCK) ? [lock.name.slice(LOCK.length)] : [])])
+  return readDrafts().filter(draft => !draft.owner || !open.has(draft.owner.split('/')[0]))
+}
 
 export const projectKey = (id: string) => `project:${id}`
 export const projectOf = (jobId: string) => jobId.startsWith('project:') ? jobId.slice('project:'.length) : undefined
