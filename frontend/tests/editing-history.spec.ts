@@ -260,20 +260,21 @@ test('restoring a draft keeps the speaker names that were saved', async ({ page 
   await mockEngine(page, { segments: rows, speaker_names: { 'Speaker 1': 'Priya', 'Speaker 2': 'Tom' } })
   let names: unknown
   await page.route('**/api/jobs/job-1/segments', route => route.abort())
-  await page.route('**/api/jobs/job-1/speaker-names', route => { names = route.request().postDataJSON(); return route.fulfill({ json: {} }) })
+  await page.route('**/api/jobs/job-1/speaker-names', route => { names = route.request().postDataJSON(); return route.fulfill({ json: { speaker_names: { 'Speaker 1': 'Priyanka', 'Speaker 2': 'Tom' } } }) })
   await openSaved(page)
   await line(page, '00:00:00').fill('changed')
   await page.reload()
   await page.getByRole('button', { name: 'Restore', exact: true }).click()
   await page.getByLabel('Name for Speaker 1').fill('Priyanka')
-  await expect.poll(() => names).toEqual({ names: { 'Speaker 1': 'Priyanka', 'Speaker 2': 'Tom' } })
+  await expect.poll(() => names).toEqual({ names: { 'Speaker 1': 'Priyanka' } })
+  await expect(page.getByLabel('Name for Speaker 2')).toHaveValue('Tom')
 })
 
 test('a speaker name that failed to save is kept and sent again', async ({ page }) => {
   await mockEngine(page, { segments: [{ ...original[0], speaker: 'Speaker 1' }] })
   let down = true
   const sent: unknown[] = []
-  await page.route('**/api/jobs/job-1/speaker-names', route => { sent.push(route.request().postDataJSON()); return down ? route.abort() : route.fulfill({ json: {} }) })
+  await page.route('**/api/jobs/job-1/speaker-names', route => { sent.push(route.request().postDataJSON()); return down ? route.abort() : route.fulfill({ json: { speaker_names: { 'Speaker 1': 'Priya' } } }) })
   await openSaved(page)
   await page.getByLabel('Name for Speaker 1').fill('Priya')
   await expect(page.getByText('Names are not saved to History yet')).toBeVisible()
@@ -288,11 +289,28 @@ test('a speaker name changed back during its save is sent again', async ({ page 
   const sent: any[] = []
   let release = () => {}
   const held = new Promise<void>(resolve => { release = resolve })
-  await page.route('**/api/jobs/job-1/speaker-names', async route => { sent.push(route.request().postDataJSON().names); if (sent.length === 1) await held; await route.fulfill({ json: {} }) })
+  await page.route('**/api/jobs/job-1/speaker-names', async route => { sent.push(route.request().postDataJSON().names); if (sent.length === 1) await held; await route.fulfill({ json: { speaker_names: sent.at(-1) } }) })
   await openSaved(page)
   await page.getByLabel('Name for Speaker 1').fill('Wrong')
   await expect.poll(() => sent.length).toBe(1)
   await page.getByLabel('Name for Speaker 1').fill('Priya')
   release()
   await expect.poll(() => sent.at(-1)).toEqual({ 'Speaker 1': 'Priya' })
+})
+
+test('names saved in another window appear here and are not overwritten', async ({ page }) => {
+  const rows = [{ ...original[0], speaker: 'Speaker 1' }, { ...original[1], speaker: 'Speaker 2' }]
+  await mockEngine(page, { segments: rows })
+  const held: Record<string, string> = {}
+  await page.route('**/api/jobs/job-1/speaker-names', route => {
+    expect(route.request().method()).toBe('PATCH')
+    Object.assign(held, route.request().postDataJSON().names)
+    return route.fulfill({ json: { speaker_names: { ...held } } })
+  })
+  await openSaved(page)
+  held['Speaker 2'] = 'Tom'  // saved by another window after this one opened the transcript
+  await page.getByLabel('Name for Speaker 1').fill('Priya ')
+  await expect(page.getByLabel('Name for Speaker 2')).toHaveValue('Tom')
+  await expect(page.getByLabel('Name for Speaker 1')).toHaveValue('Priya ')  // still being typed
+  expect(held).toEqual({ 'Speaker 1': 'Priya ', 'Speaker 2': 'Tom' })
 })

@@ -329,7 +329,8 @@ Request body (JSON):
 - `POST /api/jobs/{id}/speaker-log` with `{"events": [{"t": 12.5, "name": "Priya", "active": true}]}` (a meeting bot's speaking log,
   seconds from the start of the recording) returns `{"suggestions": {"Speaker 1": "Priya"}}` and saves nothing. A label is
   named only when one participant holds at least 60% of its overlapped time and 3 s; ties and weak evidence get no name.
-- `PUT /api/jobs/{id}/speaker-names` with `{"names": {"Speaker 1": "Priya"}}` stores names; the job JSON carries `speaker_names`.
+- `PUT /api/jobs/{id}/speaker-names` with `{"names": {"Speaker 1": "Priya"}}` stores names and replaces every earlier one; the job JSON carries `speaker_names`. `PATCH` with the same body changes only
+  the labels sent, and `""` removes one, so two clients can name different speakers.
 - `segments` is optional. Send it to use the transcript as the user sees it, with edits and speaker
   names. Omit it to use the job's stored segments. Each item needs `text`; `speaker` is optional.
 

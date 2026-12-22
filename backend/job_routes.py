@@ -46,12 +46,20 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
 
     @api.put("/api/jobs/{job_id}/speaker-names", responses={404: {"description": "Job not found"}})
     def set_speaker_names(job_id: str, request: SpeakerNamesRequest):
-        """Store the names given to speaker labels, so History shows them. Empty names are dropped."""
+        """Replace all the names given to speaker labels. Empty names are dropped."""
+        return save_names(job_id, lambda _current: request.names)
+
+    @api.patch("/api/jobs/{job_id}/speaker-names", responses={404: {"description": "Job not found"}})
+    def change_speaker_names(job_id: str, request: SpeakerNamesRequest):
+        """Change only the labels sent, so clients naming different speakers keep each other's work. "" removes a name."""
+        return save_names(job_id, lambda current: {**current, **{label.strip(): name for label, name in request.names.items()}})
+
+    def save_names(job_id: str, change: Callable[[dict[str, str]], dict[str, str]]) -> dict[str, Any]:
         with api.state.jobs_lock:
             job = find_job(job_id)
             if job is None:
                 raise HTTPException(404, "Job not found")
-            job.speaker_names = {label.strip(): name.strip() for label, name in request.names.items()
+            job.speaker_names = {label.strip(): name.strip() for label, name in change(dict(job.speaker_names)).items()
                                  if label.strip() and name.strip()}
             api.state.store.save_job(job)
             return {"speaker_names": dict(job.speaker_names)}

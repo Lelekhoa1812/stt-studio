@@ -94,8 +94,8 @@ export default function App() {
   const workspace = useTranscript((id, rows, editedAt) => { forgetDraft(id); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) }, offerDraft)
   const saved = useTranscript((id, rows, editedAt) => { forgetDraft(id); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt }) }, offerDraft)
   const storeNames = (id: string, names: Record<string, string>) => updateJob(id, prev => ({ ...prev, speaker_names: names }))
-  const workspaceNames = useSpeakerNames(job?.id, job?.speaker_names, (id, names) => storeNames(id, names))
-  const savedNames = useSpeakerNames(viewed?.id, viewed?.speaker_names, (id, names) => { storeNames(id, names); if (job?.id === id) workspaceNames.load(names) })
+  const workspaceNames = useSpeakerNames(job?.id, (id, names) => storeNames(id, names))
+  const savedNames = useSpeakerNames(viewed?.id, (id, names) => { storeNames(id, names); if (job?.id === id) workspaceNames.load(names) })
   const segments = workspace.rows, speakerNames = workspaceNames.names
 
   const done = Boolean(job && isDone(job.status))
@@ -241,7 +241,7 @@ export default function App() {
     // The job is loaded from the draft here, so the effect above must not overwrite the edits.
     hydratedJobId.current = draft.jobId
     setJob({ ...(found ?? { id: draft.jobId, status: 'completed' }), segments: draft.baseline })
-    workspace.load(draft.baseline, { jobId: draft.jobId, editedAt: draft.editedAt ?? null, unsaved: draft.segments }); workspaceNames.load(found?.speaker_names, draft.jobId)
+    workspace.load(draft.baseline, { jobId: draft.jobId, editedAt: draft.editedAt ?? null, unsaved: draft.segments }); workspaceNames.load(found?.speaker_names)
     setProjectDirty(true); forgetDraft(draft.jobId); setDraftOnlyJob(!found)
     flash('Restored unsaved edits.')
   }
@@ -415,7 +415,7 @@ export default function App() {
     const kept = drafts.find(item => item.jobId === next.id)
     if (kept) { saved.load(kept.baseline, { jobId: next.id, editedAt: kept.editedAt ?? null, unsaved: kept.segments }); forgetDraft(next.id); flash('Your unsaved edits to this transcript are back. Undo removes them.', 7000) }
     else saved.load(normalizeSegments(next.segments), { jobId: next.id, editedAt: next.edited_at ?? null })
-    savedNames.load(next.speaker_names, next.id)
+    savedNames.load(next.speaker_names)
   }
   // Another window saved this transcript first, and the person chose its version.
   const reloadTranscript = async () => { if (!shownJob?.id) return; try { const found = await api<Job>(`/api/jobs/${encodeURIComponent(shownJob.id)}`); updateJob(found.id, prev => ({ ...prev, ...found })); transcript.load(jobRows(found), { jobId: found.id, editedAt: found.edited_at ?? null }) } catch (e) { setError(prettyError(e)) } }

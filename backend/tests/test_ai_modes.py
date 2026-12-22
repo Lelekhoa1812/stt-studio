@@ -358,6 +358,16 @@ def test_speaker_names_are_stored_trimmed_and_survive_reload(monkeypatch, keys):
     assert client.put(f"/api/jobs/{job_id}/speaker-names", json={"names": {"": "x"}}).status_code == 422
 
 
+def test_clients_naming_different_speakers_keep_each_others_names(monkeypatch, keys):
+    client, job_id = _completed_job(monkeypatch)
+    url = f"/api/jobs/{job_id}/speaker-names"
+    client.patch(url, json={"names": {"Speaker 1": "Priya"}})
+    assert client.patch(url, json={"names": {"Speaker 2": " Tom "}}).json() == {"speaker_names": {"Speaker 1": "Priya", "Speaker 2": "Tom"}}
+    assert client.patch(url, json={"names": {"Speaker 1": ""}}).json() == {"speaker_names": {"Speaker 2": "Tom"}}
+    assert client.get(f"/api/jobs/{job_id}").json()["speaker_names"] == {"Speaker 2": "Tom"}
+    assert client.patch("/api/jobs/missing/speaker-names", json={"names": {}}).status_code == 404
+
+
 def test_speaker_log_suggests_names_for_labels_without_saving(monkeypatch):
     client, job_id = _completed_job(monkeypatch)
     state = client.app.state

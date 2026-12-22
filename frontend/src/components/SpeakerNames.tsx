@@ -7,7 +7,7 @@ const voiceSamples = (rows: Segment[], label: string) => rows.filter(row => row.
 
 export function SpeakerNames({ rows, labels, names, unsaved, playable, onRename, onPlay }: { rows: Segment[]; labels: string[]; names: Names; unsaved: boolean; playable: boolean; onRename: (label: string, name: string) => void; onPlay: (seconds: number) => void }) {
   return <div className="speaker-names">
-    <span className="field-hint">Names replace the speaker labels on screen and in exports. Clear a name to show the original label again.{unsaved && <strong role="status"> Names are not saved to History yet; they will be retried on your next change.</strong>}</span>
+    <span className="field-hint">Names replace the speaker labels on screen and in exports. Clear a name to show the original label again.{unsaved && <strong role="status"> Names are not saved to History yet; they will be tried again shortly.</strong>}</span>
     <div className="speaker-name-grid">{labels.map(label => <div className="speaker-name-field" key={label}>
       <span>{label}</span>
       <input aria-label={`Name for ${label}`} value={names[label] ?? ''} placeholder={label} maxLength={MAX_SPEAKER_NAME} onChange={e => onRename(label, e.target.value)}/>
