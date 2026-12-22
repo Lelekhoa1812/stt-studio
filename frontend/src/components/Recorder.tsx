@@ -20,6 +20,9 @@ function recordingName(extension: string): string {
 /** Records the microphone into a file that is handled exactly like a chosen one. Nothing leaves the browser until it is transcribed. */
 export function Recorder({ disabled, onRecorded, onError, onActiveChange }: { disabled: boolean; onRecorded: (file: File) => void; onError: (message: string) => void; onActiveChange: (active: boolean) => void }) {
   const recorder = useRef<MediaRecorder | null>(null)
+  // A recording can run for an hour, so it must end in the page as it is then, not as it was at the start.
+  const callbacks = useRef({ onRecorded, onError })
+  callbacks.current = { onRecorded, onError }
   const [state, setState] = useState<'idle' | 'starting' | 'recording'>('idle')
   const [seconds, setSeconds] = useState(0)
   useEffect(() => { onActiveChange(state !== 'idle') }, [state])
@@ -49,8 +52,8 @@ export function Recorder({ disabled, onRecorded, onError, onActiveChange }: { di
         stream.getTracks().forEach(track => track.stop())
         recorder.current = null; setState('idle')
         const blob = new Blob(parts, { type: (type || 'audio/webm').split(';')[0] })
-        if (blob.size) onRecorded(new File([blob], recordingName(extension), { type: blob.type }))
-        else onError('The recording is empty. Check the microphone, then try again.')
+        if (blob.size) callbacks.current.onRecorded(new File([blob], recordingName(extension), { type: blob.type }))
+        else callbacks.current.onError('The recording is empty. Check the microphone, then try again.')
       }
       recorder.current = active
       active.start(1000)

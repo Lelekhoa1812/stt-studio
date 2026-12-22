@@ -6,9 +6,12 @@ deleted, and a file no job refers to is removed at startup.
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from pathlib import Path
 
+# <job id>.<extension>: the only names keep() writes. The data folder may hold the person's own files.
+STORED_NAME = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[a-z0-9]+")
 logger = logging.getLogger(__name__)
 
 # Only these types are served, so a stored upload can never be opened by the browser as a page or script.
@@ -57,8 +60,9 @@ class AudioStore:
                 logger.exception("Could not delete a kept recording")
 
     def sweep(self, known: set[str]) -> None:
+        """Remove recordings whose job is gone. Files this store did not write are left alone."""
         if self.root.is_dir():
-            self.delete(*(path.name for path in self.root.iterdir() if path.is_file() and path.name not in known))
+            self.delete(*(path.name for path in self.root.iterdir() if path.is_file() and path.name not in known and STORED_NAME.fullmatch(path.name)))
 
     def total_bytes(self) -> int:
         if not self.root.is_dir():

@@ -9,6 +9,7 @@ async function seedDraft(page: Page) {
     if (route.request().method() !== 'POST') return route.continue()
     await route.fulfill({ status: 202, json: { id: 'job-draft-ai', status: 'completed', segments: transcript } })
   })
+  await page.route('**/api/jobs/job-draft-ai', route => route.fulfill({ status: 503, json: { detail: 'Storage is busy' } }))
   await page.goto('/')
   await page.locator('input[type="file"][accept^="audio"]:not([multiple])').setInputFiles({
     name: 'draft.wav', mimeType: 'audio/wav', buffer: syntheticWav(),
@@ -20,7 +21,7 @@ async function seedDraft(page: Page) {
   await page.getByRole('button', { name: 'Restore', exact: true }).click()
 }
 
-test('disables AI after restoring a local draft', async ({ page }) => {
+test('disables AI after restoring a draft whose saved job cannot be read', async ({ page }) => {
   await seedDraft(page)
   await expect(page.getByText('AI runs on a saved job. Open it from History.')).toBeVisible()
   await expect(page.getByRole('radio', { name: 'Summary' })).toBeDisabled()

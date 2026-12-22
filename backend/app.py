@@ -1636,7 +1636,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         # Restart recovery and temp cleanup run when the server starts, never when this module is imported.
         api.state.store.mark_interrupted()
         _sweep_stale_temp_files()
-        api.state.audio.sweep(api.state.store.audio_files())
+        if api.state.store.list_jobs(limit=1, offset=0)[1]:  # an empty history may be a replaced database, so nothing is swept
+            api.state.audio.sweep(api.state.store.audio_files())
         yield
         await asyncio.to_thread(stop_work)
 

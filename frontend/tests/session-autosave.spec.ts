@@ -32,6 +32,7 @@ async function transcribeAndEdit(page: Page) {
     if (route.request().method() !== 'POST') return route.continue()
     await route.fulfill({ status: 202, json: { id: 'job-draft-1', status: 'completed', segments: transcript, info: { language: 'en', duration: 4 } } })
   })
+  await page.route('**/api/jobs/job-draft-1', route => route.fulfill({ json: { id: 'job-draft-1', status: 'completed', filename: 'draft.wav', segments: transcript, speaker_names: {} } }))
   await page.goto('/')
   await page.locator('input[type="file"][accept^="audio"]:not([multiple])').setInputFiles({ name: 'draft.wav', mimeType: 'audio/wav', buffer: silentWav() })
   await expect(page.getByText('draft.wav').first()).toBeVisible()
@@ -80,14 +81,25 @@ test('a reverted edit leaves no draft to recover', async ({ page }) => {
   await expect(page.getByText('Recovered unsaved edits')).toHaveCount(0)
 })
 
-test('starting a new run discards the recoverable draft', async ({ page }) => {
+test('starting a new run keeps the edits waiting to be recovered', async ({ page }) => {
   await transcribeAndEdit(page)
 
   await page.reload()
   await expect(page.getByText('Recovered unsaved edits')).toBeVisible()
+  await page.route('**/api/jobs', route => route.fulfill({ status: 202, json: { id: 'job-draft-2', status: 'completed', segments: transcript, info: { language: 'en', duration: 4 } } }))
   await page.locator('input[type="file"][accept^="audio"]:not([multiple])').setInputFiles({ name: 'second.wav', mimeType: 'audio/wav', buffer: silentWav() })
   await page.getByRole('button', { name: 'Transcribe audio' }).click()
   await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
+  await page.getByRole('textbox', { name: 'Transcript segment at 00:00:02' }).fill('another edit')
+  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('sttStudio.draft') ?? '')).toContain('another edit')
+  expect(await page.evaluate(() => window.localStorage.getItem('sttStudio.draft') ?? '')).toContain('hello brave world')
+  await expect(page.getByText('Recovered unsaved edits')).toBeVisible()
+})
+
+test('a draft the engine already saved is not offered again', async ({ page }) => {
+  await transcribeAndEdit(page)
+  await page.route('**/api/jobs/job-draft-1', route => route.fulfill({ json: { id: 'job-draft-1', status: 'completed', segments: [{ ...transcript[0], text: 'hello brave world' }, transcript[1]] } }))
+  await page.reload()
+  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('sttStudio.draft'))).toBeNull()
   await expect(page.getByText('Recovered unsaved edits')).toHaveCount(0)
-  expect(await page.evaluate(() => window.localStorage.getItem('sttStudio.draft') ?? '')).not.toContain('hello brave world')
 })

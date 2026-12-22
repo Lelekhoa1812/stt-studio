@@ -627,9 +627,15 @@ test('runs a two-file batch, shows per-file status, reveals text and downloads r
   await expect(page.locator('.batch-pill.pill-completed')).toHaveCount(2)
   await page.getByRole('button', { name: /show text/ }).first().click()
   await expect(page.getByText('local speech recognition')).toBeVisible()
-  const downloadPromise = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'Download results (JSON)' }).click()
-  expect((await downloadPromise).suggestedFilename()).toBe('batch-results-batch-1.json')
+  // Every download comes from the engine, so it holds the edits and speaker names saved in History.
+  await expect(page.getByRole('link', { name: 'Results (JSON)' })).toHaveAttribute('href', '/api/batches/batch-1/export?format=json')
+  await page.route(/\/api\/jobs\?/, route => route.fulfill({ json: { jobs: [], total: 0 } }))
+  await page.route('**/api/storage', route => route.fulfill({ json: { data_dir: '/tmp', jobs: 0, batches: 1, bytes: 0 } }))
+  current = { ...current, jobs: [job('j1', 'one.wav', 'completed', { segments: [{ ...transcript[0], text: 'corrected in History' }] }), current.jobs[1]] }
+  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Choose an audio file' })).toBeHidden()
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click()
+  await expect(page.getByText('corrected in History')).toBeVisible()
   await page.getByRole('button', { name: 'New batch' }).click()
   await expect(page.getByText('No files selected')).toBeVisible()
 })

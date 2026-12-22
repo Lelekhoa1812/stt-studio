@@ -4,7 +4,7 @@ import { SpeakerLabelOption, SpeakerSupport } from '@/components/SpeakerLabelOpt
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
 import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/mediaAccept'
-import { api as batchRequest, saveBlob } from '@/lib/api'
+import { api as batchRequest } from '@/lib/api'
 import { timecode } from '@/lib/transcript'
 
 // Whisper-only fields are optional: they are sent only when the selected runtime supports them.
@@ -17,7 +17,7 @@ type BatchSummary = { id: string; total?: number; done: boolean; counts?: Record
 
 const DEFAULT_MAX_FILES = 25
 const HISTORY_PAGE = 20
-const EXPORTS = [['docx', 'Word'], ['md', 'Markdown'], ['txt', 'Text']]
+const EXPORTS = [['json', 'Results (JSON)'], ['docx', 'Word'], ['md', 'Markdown'], ['txt', 'Text']]
 
 function parseHistory(data: unknown): { batches: BatchSummary[]; total: number } {
   const list = Array.isArray(data) ? data : (data as { batches?: unknown })?.batches
@@ -41,7 +41,7 @@ const finished = (batch: BatchState | null) => batch ? batch.jobs.filter(job => 
 
 const STATUS_LABEL: Record<string, string> = { queued: 'Waiting', running: 'Transcribing', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled' }
 
-export function BatchPanel({ settings, online, disabled, speakerSupport, labelSpeakers, onLabelSpeakersChange, onRunningChange, mediaCaps, maxBatchFiles = DEFAULT_MAX_FILES }: { settings: BatchSettings; online: boolean; disabled: boolean; speakerSupport: SpeakerSupport; labelSpeakers: boolean; onLabelSpeakersChange: (value: boolean) => void; onRunningChange?: (running: boolean) => void; mediaCaps?: MediaCaps | null; maxBatchFiles?: number }) {
+export function BatchPanel({ visible, beforeRead, settings, online, disabled, speakerSupport, labelSpeakers, onLabelSpeakersChange, onRunningChange, mediaCaps, maxBatchFiles = DEFAULT_MAX_FILES }: { visible: boolean; beforeRead: () => Promise<void>; settings: BatchSettings; online: boolean; disabled: boolean; speakerSupport: SpeakerSupport; labelSpeakers: boolean; onLabelSpeakersChange: (value: boolean) => void; onRunningChange?: (running: boolean) => void; mediaCaps?: MediaCaps | null; maxBatchFiles?: number }) {
   const maxFiles = maxBatchFiles > 0 ? maxBatchFiles : DEFAULT_MAX_FILES
   const inputRef = useRef<HTMLInputElement>(null)
   const retryInputRef = useRef<HTMLInputElement>(null)
@@ -224,14 +224,15 @@ export function BatchPanel({ settings, online, disabled, speakerSupport, labelSp
     }
   }
 
-  const downloadResults = () => {
-    if (!batch) return
-    const payload = {
-      format: 'stt-studio-batch-results', version: 1, batch_id: batch.id, exported_at: new Date().toISOString(),
-      files: batch.jobs.map(job => ({ filename: job.filename ?? null, status: job.status, error: job.error ?? null, info: job.info ?? null, segments: job.segments ?? [] })),
-    }
-    saveBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `batch-results-${batch.id.slice(0, 8)}.json`)
-  }
+  // A file edited in History changes the finished batch too, so read it again when this view comes back.
+  const wasVisible = useRef(visible)
+  useEffect(() => {
+    const returned = visible && !wasVisible.current
+    wasVisible.current = visible
+    if (!returned || !batch?.done) return
+    // Edits still on their way to the engine are saved first.
+    beforeRead().then(() => batchRequest<BatchState>(`/api/batches/${encodeURIComponent(batch.id)}`)).then(next => setBatch(current => current?.id === next.id ? next : current)).catch(() => {})
+  }, [visible])
 
   const completed = batch?.counts.completed ?? 0
 
@@ -316,7 +317,6 @@ export function BatchPanel({ settings, online, disabled, speakerSupport, labelSp
           </ol>
           <div className="batch-actions">
             {!batch.done && <button type="button" className="button-secondary" onClick={cancelBatch}><X size={13}/> Cancel remaining</button>}
-            {(completed > 0) && <button type="button" className="button-secondary" onClick={downloadResults}><Download size={13}/> Download results (JSON)</button>}
             {completed > 0 && EXPORTS.map(([format, label]) => <a key={format} className="button-secondary" href={`/api/batches/${encodeURIComponent(batch.id)}/export?format=${format}`} download><Download size={13}/> {label}</a>)}
             {batch.done && failedIndexes.length > 0 && (allFailedHeld
               ? <button type="button" className="button-primary" onClick={retryFailed} disabled={submitting || disabled}><AudioLines size={14}/> Retry failed ({failedIndexes.length})</button>

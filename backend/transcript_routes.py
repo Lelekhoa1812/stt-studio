@@ -22,7 +22,7 @@ class Segment(BaseModel):
     """One transcript row. The scores come from the engine and are kept when a client sends them back."""
     start: float = Field(ge=0, allow_inf_nan=False)
     end: float = Field(ge=0, allow_inf_nan=False)
-    text: str = Field(max_length=20_000)
+    text: str  # no limit of its own: an untimed model returns a whole recording as one segment, and the body size is capped
     speaker: str | None = Field(default=None, max_length=200)
     overlap: bool | None = None
     avg_logprob: float | None = Field(default=None, allow_inf_nan=False)

@@ -85,7 +85,7 @@ def test_a_stale_edit_is_refused_instead_of_overwriting_a_newer_one(data_dir):
 
 
 @pytest.mark.parametrize("row", [{"start": 2, "end": 1, "text": "x"}, {"start": -1, "end": 1, "text": "x"},
-                                 {"start": 0, "end": 1}, {"start": 0, "end": 1, "text": "x" * 20_001}])
+                                 {"start": 0, "end": 1}])
 def test_bad_segments_are_refused(data_dir, row):
     client, _ = make()
     seed(client)
@@ -271,7 +271,7 @@ def test_deleting_a_batch_deletes_its_audio_and_startup_removes_orphans(monkeypa
         wait_done(client, job["id"])
     folder = data_dir / "audio"
     assert len(list(folder.iterdir())) == 2
-    (folder / "orphan.wav").write_bytes(b"left by a crash")
+    (folder / "3ac69a80-3b6e-4e39-a223-2b1f77ebfae5.wav").write_bytes(b"left by a crash")
     with make()[0]:
         assert sorted(p.name for p in folder.iterdir()) == sorted(f"{j['id']}.wav" for j in batch["jobs"])
     assert client.delete(f"/api/batches/{batch['id']}").status_code == 200
@@ -453,3 +453,28 @@ def test_ctrl_c_ends_the_process_while_a_model_is_decoding(tmp_path):
     finally:
         process.kill()
         process.wait()
+
+
+# ---- found in review
+
+def test_a_whole_recording_in_one_segment_can_be_saved_and_exported(data_dir):
+    client, _ = make()
+    long = [{"start": 0.0, "end": 1500.0, "text": "word " * 5000}]
+    seed(client, segments=long)
+    assert client.put("/api/jobs/job-1/segments", json={"segments": long}).status_code == 200
+    assert client.post("/api/render", json={"format": "docx", "title": "t", "segments": long}).status_code == 200
+
+
+def test_startup_leaves_files_it_did_not_write_and_audio_without_a_history(data_dir):
+    folder = data_dir / "audio"
+    folder.mkdir(parents=True)
+    own, recording = folder / "family-interview.wav", folder / "3ac69a80-3b6e-4e39-a223-2b1f77ebfae5.wav"
+    own.write_bytes(b"mine")
+    recording.write_bytes(b"kept")
+    client, _ = make()
+    with client:  # a new or replaced database: nothing says this recording was deleted on purpose
+        assert own.exists() and recording.exists()
+        seed(client)
+    client, _ = make()
+    with client:
+        assert own.exists() and not recording.exists()

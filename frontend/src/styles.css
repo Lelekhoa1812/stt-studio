@@ -137,6 +137,7 @@ h1, h2, h3 { font-family: var(--sans); color: var(--text); margin: 0; }
 .drop-copy .formats { font-size: 12px; }
 .file-copy i, .history-storage i, .project-card-info small i { display: inline-block; height: 3px; width: 3px; border-radius: 50%; background: currentColor; vertical-align: middle; margin: 0 4px; }
 .recorder { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; }
+.held-recording { margin-top: 10px; flex-wrap: wrap; }
 .recorder.is-recording { border: 1px solid var(--danger-line); background: var(--danger-soft); color: var(--danger-text); border-radius: 8px; padding: 8px 10px; }
 .recorder .button-secondary { margin-left: auto; }
 .recorder:not(.is-recording) .button-secondary { margin-left: 0; }

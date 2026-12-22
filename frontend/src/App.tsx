@@ -19,8 +19,8 @@ import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/
 import { capabilitiesOf, customModel, modelList, presets, REPOSITORY_ID, type Model } from '@/lib/models'
 import { MAX_SPEAKER_NAME, PROJECT_FILE_EXTENSION, ProjectFileError, decodeProjectFile, encodeProjectFile, projectFileName } from '@/lib/projectFile'
 import { readProjects, removeProject, writeProject, type Project } from '@/lib/projects'
-import { readDraft, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, writeDraft, writeRunningJob, type Draft } from '@/lib/session'
-import { normalizeSegments, timecode } from '@/lib/transcript'
+import { dropDraft, readDrafts, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, writeRunningJob, type Draft } from '@/lib/session'
+import { normalizeSegments, sameTranscript, timecode } from '@/lib/transcript'
 import { transcriptDigest } from '@/lib/transcriptDigest'
 import { speakerDisplayName, toTxt } from '@/lib/transcriptExport'
 import { usePlayer } from '@/lib/usePlayer'
@@ -67,6 +67,7 @@ export default function App() {
   const [audioUrl, setAudioUrl] = useState(''), [query, setQuery] = useState('')
   const [projectId, setProjectId] = useState(''), [projectName, setProjectName] = useState(''), [projectDirty, setProjectDirty] = useState(false), [projectList, setProjectList] = useState<Project[]>([])
   const [saveOpen, setSaveOpen] = useState(false), [libraryOpen, setLibraryOpen] = useState(false), [projectListLoading, setProjectListLoading] = useState(false), [projectNameInput, setProjectNameInput] = useState(''), [pendingOpen, setPendingOpen] = useState<Project | null>(null), [deleteTarget, setDeleteTarget] = useState<Project | null>(null), [projectError, setProjectError] = useState('')
+  const [heldRecording, setHeldRecording] = useState<File | null>(null)
   const [pendingFile, setPendingFile] = useState<File | null>(null), [removeConfirm, setRemoveConfirm] = useState(false), [rerunConfirm, setRerunConfirm] = useState(false), [restoreConfirm, setRestoreConfirm] = useState(false), [audioConfirm, setAudioConfirm] = useState(false), [savingProject, setSavingProject] = useState(false)
   const savingRef = useRef(false)
   // Keyboard navigation: the segment moved to with the arrow keys, and the transcript search box for Cmd/Ctrl+F.
@@ -86,8 +87,12 @@ export default function App() {
 
   // The workspace and History each hold their own transcript. The same job can be open in both, so a change made in one reaches the other.
   const updateJob = (id: string, change: (job: Job) => Job) => { setJob(prev => prev && prev.id === id ? change(prev) : prev); setViewed(prev => prev && prev.id === id ? change(prev) : prev) }
-  const workspace = useTranscript((id, rows, editedAt) => { writeDraft(null); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) })
-  const saved = useTranscript((id, rows, editedAt) => { updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt }) })
+  // Edits from an earlier visit, or from a transcript that was left before its save failed.
+  const [drafts, setDrafts] = useState<Draft[]>([])
+  const forgetDraft = (id: string) => setDrafts(list => list.filter(draft => draft.jobId !== id))
+  const offerDraft = (draft: Draft) => setDrafts(list => [draft, ...list.filter(other => other.jobId !== draft.jobId)])
+  const workspace = useTranscript((id, rows, editedAt) => { forgetDraft(id); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) }, offerDraft)
+  const saved = useTranscript((id, rows, editedAt) => { forgetDraft(id); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt }) }, offerDraft)
   const storeNames = (id: string, names: Record<string, string>) => updateJob(id, prev => ({ ...prev, speaker_names: names }))
   const workspaceNames = useSpeakerNames(job?.id, job?.speaker_names, (id, names) => storeNames(id, names))
   const savedNames = useSpeakerNames(viewed?.id, viewed?.speaker_names, (id, names) => { storeNames(id, names); if (job?.id === id) workspaceNames.load(names) })
@@ -216,29 +221,41 @@ export default function App() {
     const rows = jobRows(job)
     if (rows.length) workspace.load(rows, { jobId: job.id, editedAt: job.edited_at ?? null })
   }, [done, job])
-  // Edits are saved to the engine. Until that succeeds they are also kept in localStorage, so a reload can recover them.
-  const [draft, setDraft] = useState<Draft | null>(readDraft)
-  const clearDraft = () => { writeDraft(null); setDraft(null) }
+  // Offers edits left over from an earlier visit. A draft the engine already has (its save landed as the page closed) is dropped.
+  const draftsChecked = useRef(false)
   useEffect(() => {
-    // A draft that has not been restored or discarded yet is left alone.
-    if (draft || !job?.id || !done || !segments.length) return
-    const timer = window.setTimeout(() => {
-      const stored = workspace.stored.current
-      if (stored) writeDraft(stored.rows === segments ? null : { jobId: stored.jobId, baseline: stored.rows, segments, savedAt: Date.now(), editedAt: stored.editedAt })
-    }, 500)
-    return () => window.clearTimeout(timer)
-  }, [segments, job?.id, done, draft])
-  const restoreDraft = () => {
+    if (health === 'checking' || draftsChecked.current) return
+    draftsChecked.current = true
+    readDrafts().forEach(async draft => {
+      const found = health === 'online' ? await api<Job>(`/api/jobs/${encodeURIComponent(draft.jobId)}`).catch(() => null) : null
+      if (found && sameTranscript(jobRows(found), draft.segments)) dropDraft(draft.jobId)
+      else offerDraft(draft)
+    })
+  }, [health])
+  const draft = drafts[0]
+  const discardDraft = () => { if (draft) { dropDraft(draft.jobId); forgetDraft(draft.jobId) } }
+  const restoreDraft = async () => {
     if (!draft) return
-    // The restored job is already loaded from the draft, so the effect above must not overwrite the edits.
+    // The saved job brings its speaker names, file name and AI results. Without it only the text can be recovered.
+    const found = await api<Job>(`/api/jobs/${encodeURIComponent(draft.jobId)}`).catch(() => null)
+    // The job is loaded from the draft here, so the effect above must not overwrite the edits.
     hydratedJobId.current = draft.jobId
-    setJob({ id: draft.jobId, status: 'completed', segments: draft.baseline })
-    workspace.load(draft.baseline, { jobId: draft.jobId, editedAt: draft.editedAt ?? null, unsaved: draft.segments }); setProjectDirty(true); setDraft(null); setDraftOnlyJob(true)
+    setJob({ ...(found ?? { id: draft.jobId, status: 'completed' }), segments: draft.baseline })
+    workspace.load(draft.baseline, { jobId: draft.jobId, editedAt: draft.editedAt ?? null, unsaved: draft.segments }); workspaceNames.load(found?.speaker_names, draft.jobId)
+    setProjectDirty(true); forgetDraft(draft.jobId); setDraftOnlyJob(!found)
     flash('Restored unsaved edits.')
   }
   const emptyWorkspace = () => { setError(''); setJob(null); workspace.load([]); workspaceNames.load(); setProjectId(''); setProjectName(''); setDraftOnlyJob(false) }
-  const applyFile = (f: File) => { emptyWorkspace(); setFile(f); setProjectDirty(true); setAudioUrl(URL.createObjectURL(f)); setPendingFile(null) }
+  const applyFile = (f: File) => { emptyWorkspace(); setFile(f); setProjectDirty(true); setAudioUrl(URL.createObjectURL(f)); setPendingFile(null); setHeldRecording(held => held === f ? null : held) }
   const selectFile = (f?: File) => { if (!f || isProcessing) return; if (!isAcceptedMediaFile(f, mediaCaps)) { setError(f.size === 0 ? 'This file is empty. Choose a recording that contains audio.' : 'Choose an audio or video file such as WAV, MP3, M4A, FLAC, OGG, or MOV.'); return }; if (file && projectDirty) { setPendingFile(f); return }; applyFile(f) }
+  // A recording exists nowhere else, so it is kept until it is used, downloaded or discarded.
+  const addRecording = (recorded: File) => { setHeldRecording(recorded); selectFile(recorded) }
+  useEffect(() => {
+    if (!heldRecording) return
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [heldRecording])
   const removeCurrentFile = () => { emptyWorkspace(); setFile(null); setProjectDirty(false); setAudioUrl(''); setRemoveConfirm(false) }
   const requestRemoveFile = () => { if (projectDirty && file) setRemoveConfirm(true); else removeCurrentFile() }
   const onDrop = (e: DragEvent) => { e.preventDefault(); setDragging(false); if (!locked) selectFile(e.dataTransfer.files[0]) }
@@ -256,7 +273,6 @@ export default function App() {
   const performTranscribe = async (forcedLanguage?: string) => {
     if (!file) { inputRef.current?.click(); return }
     if (health === 'offline') { setError('The local transcription service is offline. Start the backend and try again.'); return }
-    clearDraft()
     setBusy(true); setError(''); setNotice(''); workspace.load([]); workspaceNames.load(); setJob(null); setProjectDirty(true)
     const sentLanguage = caps.languageHint === 'auto' ? 'auto' : (forcedLanguage ?? language)
     const body = new FormData(); body.append('file', file); body.append('model', model); body.append('runtime', selectedRuntime); body.append('compute_type', effectiveCompute); if (sentLanguage !== 'auto') body.append('language', sentLanguage); if (caps.beamSize) body.append('beam_size', String(beam)); if (caps.vad) body.append('vad_filter', String(vad)); if (caps.initialPrompt) body.append('initial_prompt', prompt); body.append('diarize', String(effectiveSpeakerSupport.available && labelSpeakers)); if (task === 'translate') body.append('task', task); if (keepAudio) body.append('keep_audio', 'true')
@@ -344,7 +360,7 @@ export default function App() {
     try {
       const previous = projectId ? projectList.find(p=>p.id===projectId) : undefined
       const project: Project = { id: projectId || (crypto.randomUUID?.() ?? `project-${Date.now()}-${Math.random().toString(36).slice(2)}`), schemaVersion: 1, name, audio: file.slice(0,file.size,file.type || 'application/octet-stream'), fileName: file.name, mimeType: file.type || 'application/octet-stream', settings, segments: segments.map(({id,start,end,text,speaker})=>({id,start,end,text,...(speaker?{speaker}:{})})), speakerNames: cleanSpeakerNames(speakerNames), createdAt: previous?.createdAt ?? Date.now(), savedAt: Date.now(), duration: workspacePlayer.duration || undefined }
-      await writeProject(project); clearDraft(); setProjectId(project.id); setProjectName(name); setProjectDirty(false); setSaveOpen(false); flash('Project saved in this browser on this Mac.'); await refreshProjects()
+      await writeProject(project); setProjectId(project.id); setProjectName(name); setProjectDirty(false); setSaveOpen(false); flash('Project saved in this browser on this Mac.'); await refreshProjects()
     } catch (e) { const message = e instanceof DOMException && e.name === 'QuotaExceededError' ? 'Browser storage is full. Delete an older project or free space, then try again.' : prettyError(e); setProjectError(message) } finally { savingRef.current = false; setSavingProject(false) }
   }
   const openLibrary = async () => { if (isProcessing) { setError('Wait for the current operation to finish before opening a project.'); return }; setLibraryOpen(true); setError(''); await refreshProjects() }
@@ -389,22 +405,17 @@ export default function App() {
   }
   const showView = (history: boolean) => {
     if (history === historyOpen) return
-    workspacePlayer.pause(); void workspace.flush(); void workspaceNames.flush(); keepUnsaved(); saved.load([]); savedNames.load()
+    workspacePlayer.pause(); void workspace.flush(); void workspaceNames.flush(); saved.load([]); savedNames.load()
     setHistoryOpen(history); setViewed(null); setQuery(''); setActiveSegmentId(null)
-  }
-  // Edits in History that the engine refused or could not take are offered for recovery instead of being dropped.
-  const keepUnsaved = () => {
-    const stored = saved.stored.current
-    if (!stored || !/^(failed|conflict|gone)$/.test(saved.saveState)) return
-    const kept: Draft = { jobId: stored.jobId, baseline: stored.rows, segments: saved.rows, savedAt: Date.now(), editedAt: stored.editedAt }
-    writeDraft(kept); setDraft(kept)
   }
   const beforeRead = async () => { await Promise.all([saved.flush(), savedNames.flush(), workspace.flush(), workspaceNames.flush()]) }
   const openHistoryJob = (found: Record<string, unknown>) => {
     const next = { ...found, id: String(found.id ?? '') } as Job
-    keepUnsaved()
     setViewed(next); setQuery(''); setActiveSegmentId(null)
-    saved.load(normalizeSegments(next.segments), { jobId: next.id, editedAt: next.edited_at ?? null }); savedNames.load(next.speaker_names)
+    const kept = drafts.find(item => item.jobId === next.id)
+    if (kept) { saved.load(kept.baseline, { jobId: next.id, editedAt: kept.editedAt ?? null, unsaved: kept.segments }); forgetDraft(next.id); flash('Your unsaved edits to this transcript are back. Undo removes them.', 7000) }
+    else saved.load(normalizeSegments(next.segments), { jobId: next.id, editedAt: next.edited_at ?? null })
+    savedNames.load(next.speaker_names, next.id)
   }
   // Another window saved this transcript first, and the person chose its version.
   const reloadTranscript = async () => { if (!shownJob?.id) return; try { const found = await api<Job>(`/api/jobs/${encodeURIComponent(shownJob.id)}`); updateJob(found.id, prev => ({ ...prev, ...found })); transcript.load(jobRows(found), { jobId: found.id, editedAt: found.edited_at ?? null }) } catch (e) { setError(prettyError(e)) } }
@@ -487,7 +498,8 @@ export default function App() {
                 <input ref={inputRef} type="file" accept={fileAcceptAttribute(mediaCaps)} onChange={(e:ChangeEvent<HTMLInputElement>)=>{selectFile(e.target.files?.[0]);e.target.value=''}} hidden disabled={locked}/>
                 {file ? <><div className="file-type-icon"><FileAudio2 size={23}/></div><div className="file-copy"><strong title={file.name}>{file.name}</strong><span>{fmtBytes(file.size)} <i/> {isProcessing?'Transcription in progress':'Ready to transcribe'}</span></div><button className="icon-button" disabled={locked} onClick={requestRemoveFile} aria-label="Remove selected audio"><X size={17}/></button></> : <><div className="upload-icon"><Upload size={20}/></div><div className="drop-copy"><strong>Drop audio file here</strong><span>or <button className="text-button" onClick={()=>inputRef.current?.click()} disabled={locked}>browse files</button></span><span className="formats">WAV, MP3, M4A, FLAC, OGG and most video files</span></div></>}
               </div>
-              <Recorder disabled={isProcessing} onRecorded={selectFile} onError={setError} onActiveChange={setRecording}/>
+              <Recorder disabled={isProcessing||Boolean(heldRecording)} onRecorded={addRecording} onError={setError} onActiveChange={setRecording}/>
+              {heldRecording&&<div className="alert held-recording" role="group" aria-label="Unused recording"><div><strong>Recording not used yet</strong><span>{heldRecording.name}</span></div><button type="button" className="button-secondary" onClick={()=>selectFile(heldRecording)} disabled={locked}>Use it</button><button type="button" className="button-secondary" onClick={()=>saveBlob(heldRecording,heldRecording.name)}>Download</button><button type="button" className="button-secondary" onClick={()=>setHeldRecording(null)}>Discard</button></div>}
               {workspacePlayer.src&&<AudioPlayer player={workspacePlayer} name={workspaceFilename}/>}
               {audioUrl&&file&&<Waveform file={file} segments={segments} duration={workspacePlayer.duration} currentTime={workspacePlayer.currentTime} onSeek={workspacePlayer.seek}/>}
             </div>
@@ -498,11 +510,11 @@ export default function App() {
             </div>
             {engineBusy&&<p className="field-hint engine-busy-note">The local engine is at its job limit. Wait for a transcription to finish.</p>}
             {batchRunning&&<p className="field-hint batch-running-note">A batch is running. Wait for it to finish, or cancel it in the batch queue, before transcribing a single file.</p>}
-            {draft&&<div className="alert success-alert" role="status"><div><strong>Recovered unsaved edits</strong><span>Restore them to keep working, or discard this draft.</span></div><button className="button-secondary" onClick={restoreDraft}>Restore</button><button className="button-secondary" onClick={clearDraft}>Discard</button></div>}
+            {draft&&<div className="alert success-alert" role="status"><div><strong>Recovered unsaved edits</strong><span>Restore them to keep working, or discard this draft.</span></div><button className="button-secondary" onClick={()=>void restoreDraft()}>Restore</button><button className="button-secondary" onClick={discardDraft}>Discard</button></div>}
             {modelsError&&health==='online'&&<p className="subtle-error">Model list unavailable. Showing common models.</p>}
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
-          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.load([]) } }}/>}
+          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } dropDraft(id); forgetDraft(id) }}/>}
           <section className="panel transcript-panel" aria-labelledby="transcript-heading"><div className="transcript-head"><div className="transcript-title"><h2 id="transcript-heading">{historyOpen ? 'Saved transcript' : 'Transcript'}</h2>{panelSegments.length>0&&<span className="segment-count">{panelSegments.length} segments</span>}{shownJob?.task==='translate'&&<span className="segment-count">Translated to English</span>}</div><div className="output-actions"><button className="icon-button" disabled={!panelSegments.length} onClick={copy} title="Copy transcript" aria-label="Copy transcript"><Copy size={16}/></button><ExportMenu rows={panelSegments} names={panelNames} filename={panelFilename} onError={e=>setError(prettyError(e))}/></div></div>
               {historyOpen&&viewed&&(viewed.has_audio
                 ? <div className="saved-audio"><AudioPlayer player={savedPlayer} name={viewedName}/><button type="button" className="icon-button" onClick={()=>setAudioConfirm(true)} aria-label="Delete the kept audio" title="Delete the kept audio"><Trash2 size={16}/></button></div>
@@ -518,7 +530,7 @@ export default function App() {
                 : <TranscriptEditor key={shownJob?.id ?? (projectId || 'workspace')} transcript={transcript} filtered={filtered} query={query} onQuery={setQuery} searchRef={searchRef} names={panelNames} namesUnsaved={naming.unsaved} onRename={renameSpeaker} player={player} editable={historyOpen?viewedEditable:!isProcessing} busy={panelRunning} selectedId={activeSegmentId} storageText={storageText} onReload={()=>void reloadTranscript()} onRestore={transcript.editedAt?()=>setRestoreConfirm(true):undefined}/>}
           </section>
         </div>
-        <div hidden={historyOpen}><BatchPanel settings={{ model, runtime: selectedRuntime, compute: effectiveCompute, language: caps.languageHint === 'auto' ? 'auto' : language, translate: task === 'translate', keepAudio, ...(caps.beamSize ? { beam } : {}), ...(caps.vad ? { vad } : {}), ...(caps.initialPrompt ? { prompt } : {}) }} online={health==='online'} disabled={locked} speakerSupport={effectiveSpeakerSupport} labelSpeakers={labelSpeakers} onLabelSpeakersChange={setLabelSpeakers} onRunningChange={setBatchRunning} mediaCaps={mediaCaps} maxBatchFiles={maxBatchFiles}/></div>
+        <div hidden={historyOpen}><BatchPanel visible={!historyOpen} beforeRead={beforeRead} settings={{ model, runtime: selectedRuntime, compute: effectiveCompute, language: caps.languageHint === 'auto' ? 'auto' : language, translate: task === 'translate', keepAudio, ...(caps.beamSize ? { beam } : {}), ...(caps.vad ? { vad } : {}), ...(caps.initialPrompt ? { prompt } : {}) }} online={health==='online'} disabled={locked} speakerSupport={effectiveSpeakerSupport} labelSpeakers={labelSpeakers} onLabelSpeakersChange={setLabelSpeakers} onRunningChange={setBatchRunning} mediaCaps={mediaCaps} maxBatchFiles={maxBatchFiles}/></div>
         <footer className="app-footer"><span><ShieldCheck size={14}/> Your audio never leaves this Mac</span><span>STT Studio</span></footer>
       </div>
     </main>
@@ -550,7 +562,7 @@ export default function App() {
       <div className="dialog-actions"><button className="button-secondary" onClick={()=>setPendingOpen(null)}>Keep working</button><button className="button-danger" onClick={()=>pendingOpen&&void restoreProject(pendingOpen)}>Discard and open</button></div>
     </Modal>
     <Modal open={Boolean(pendingFile)} title="Replace the current workspace?" onClose={()=>setPendingFile(null)}>
-      <p className="dialog-copy">Unsaved transcript edits and settings will be discarded when you replace this audio with “{pendingFile?.name}”. Cancel and save a project first if you want to keep them.</p>
+      <p className="dialog-copy">Unsaved transcript edits and settings will be discarded when you replace this audio with “{pendingFile?.name}”. Cancel and save a project first if you want to keep them.{pendingFile&&pendingFile===heldRecording?' Cancelling also keeps the recording.':''}</p>
       <div className="dialog-actions"><button className="button-secondary" onClick={()=>setPendingFile(null)}>Keep current audio</button><button className="button-danger" onClick={()=>pendingFile&&applyFile(pendingFile)}>Discard changes and replace audio</button></div>
     </Modal>
     <Modal open={removeConfirm} title="Remove this audio?" onClose={()=>setRemoveConfirm(false)}>

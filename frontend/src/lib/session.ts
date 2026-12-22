@@ -15,11 +15,14 @@ export function saveDefaultLanguage(code: string) { try { window.localStorage.se
 
 // The transcript as the engine last had it (baseline) and the edits on top of it.
 export type Draft = { jobId: string; baseline: Segment[]; segments: Segment[]; savedAt: number; editedAt?: number | null }
-export function readDraft(): Draft | null {
-  const draft = read(DRAFT_KEY)
-  return draft && typeof draft.jobId === 'string' && draft.jobId && Array.isArray(draft.segments) && Array.isArray(draft.baseline) && !sameTranscript(draft.segments, draft.baseline) ? draft as Draft : null
+// One draft per job, so recovering one transcript never costs another its edits. Older versions stored a single draft.
+export function readDrafts(): Draft[] {
+  const saved = read(DRAFT_KEY)
+  return (Array.isArray(saved) ? saved : [saved]).filter(draft => draft && typeof draft.jobId === 'string' && draft.jobId && Array.isArray(draft.segments) && Array.isArray(draft.baseline) && !sameTranscript(draft.segments, draft.baseline)) as Draft[]
 }
-export const writeDraft = (draft: Draft | null) => write(DRAFT_KEY, draft)
+const writeDrafts = (drafts: Draft[]) => write(DRAFT_KEY, drafts.length ? drafts : null)
+export const saveDraft = (draft: Draft) => writeDrafts([draft, ...readDrafts().filter(other => other.jobId !== draft.jobId)])
+export const dropDraft = (jobId: string) => writeDrafts(readDrafts().filter(draft => draft.jobId !== jobId))
 
 export type RunningJob = { id: string; language: string }
 export function readRunningJob(): RunningJob | null { const saved = read(RUNNING_KEY); return saved && typeof saved.id === 'string' && saved.id ? { id: saved.id, language: String(saved.language ?? '') } : null }

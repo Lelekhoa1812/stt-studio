@@ -216,3 +216,83 @@ test('on a phone, Workspace and History stay reachable and nothing scrolls sidew
   await expect(page.getByRole('button', { name: 'Workspace', exact: true })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
 })
+
+test('an edit refused after another view opened is offered for recovery, and History brings it back', async ({ page }) => {
+  const { seen } = await mockEngine(page)
+  await openSaved(page)
+  seen.conflict = true
+  await line(page, '00:00:00').fill('typed just before leaving')
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click()  // inside the save delay
+  await expect(page.getByText('Recovered unsaved edits')).toBeVisible()
+  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await page.locator('.history-open').first().click()
+  await expect(line(page, '00:00:00')).toHaveValue('typed just before leaving')
+})
+
+test('unsaved History edits survive a reload', async ({ page }) => {
+  await mockEngine(page)
+  await page.route('**/api/jobs/job-1/segments', route => route.abort())
+  await openSaved(page)
+  await line(page, '00:00:00').fill('engine was down')
+  await page.reload()  // at once, before the usual draft delay
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
+  await expect(line(page, '00:00:00')).toHaveValue('engine was down')
+})
+
+test('undoing while a save is running also reaches the engine', async ({ page }) => {
+  const { job } = await mockEngine(page)
+  await openSaved(page)
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  let first = true
+  await page.route('**/api/jobs/job-1/segments', async route => { if (first) { first = false; await held } await route.fallback() })
+  const sent = page.waitForRequest('**/api/jobs/job-1/segments')
+  await line(page, '00:00:00').fill('a mistake')
+  await sent
+  await page.getByRole('button', { name: 'Undo edit' }).click()
+  release()
+  await expect.poll(() => job.segments[0].text).toBe('good morning everyone')
+  await expect(page.getByText('Edits saved to History on this Mac')).toBeVisible()
+})
+
+test('restoring a draft keeps the speaker names that were saved', async ({ page }) => {
+  const rows = [{ ...original[0], speaker: 'Speaker 1' }, { ...original[1], speaker: 'Speaker 2' }]
+  await mockEngine(page, { segments: rows, speaker_names: { 'Speaker 1': 'Priya', 'Speaker 2': 'Tom' } })
+  let names: unknown
+  await page.route('**/api/jobs/job-1/segments', route => route.abort())
+  await page.route('**/api/jobs/job-1/speaker-names', route => { names = route.request().postDataJSON(); return route.fulfill({ json: {} }) })
+  await openSaved(page)
+  await line(page, '00:00:00').fill('changed')
+  await page.reload()
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
+  await page.getByLabel('Name for Speaker 1').fill('Priyanka')
+  await expect.poll(() => names).toEqual({ names: { 'Speaker 1': 'Priyanka', 'Speaker 2': 'Tom' } })
+})
+
+test('a speaker name that failed to save is kept and sent again', async ({ page }) => {
+  await mockEngine(page, { segments: [{ ...original[0], speaker: 'Speaker 1' }] })
+  let down = true
+  const sent: unknown[] = []
+  await page.route('**/api/jobs/job-1/speaker-names', route => { sent.push(route.request().postDataJSON()); return down ? route.abort() : route.fulfill({ json: {} }) })
+  await openSaved(page)
+  await page.getByLabel('Name for Speaker 1').fill('Priya')
+  await expect(page.getByText('Names are not saved to History yet')).toBeVisible()
+  down = false
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click()
+  await expect.poll(() => sent.length).toBeGreaterThan(1)
+  expect(sent.at(-1)).toEqual({ names: { 'Speaker 1': 'Priya' } })
+})
+
+test('a speaker name changed back during its save is sent again', async ({ page }) => {
+  await mockEngine(page, { segments: [{ ...original[0], speaker: 'Speaker 1' }], speaker_names: { 'Speaker 1': 'Priya' } })
+  const sent: any[] = []
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/jobs/job-1/speaker-names', async route => { sent.push(route.request().postDataJSON().names); if (sent.length === 1) await held; await route.fulfill({ json: {} }) })
+  await openSaved(page)
+  await page.getByLabel('Name for Speaker 1').fill('Wrong')
+  await expect.poll(() => sent.length).toBe(1)
+  await page.getByLabel('Name for Speaker 1').fill('Priya')
+  release()
+  await expect.poll(() => sent.at(-1)).toEqual({ 'Speaker 1': 'Priya' })
+})
