@@ -41,7 +41,7 @@ def _scan(name: str, size: int, _changed: int) -> Scan:
         if packet:
             return _scan_transport_stream(data, packet, first)
         if head[:3] == b"ID3" or _mp3_frame(data, 0):
-            return Scan(joined=_is_joined_mp3(data))
+            return _scan_mp3(data)
     return Scan()
 
 
@@ -219,17 +219,29 @@ def _tag(data: mmap.mmap, at: int) -> int:
     return 0
 
 
-def _is_joined_mp3(data: mmap.mmap) -> bool:
-    """Whether every byte is a whole frame or a tag, with a tag between frames: joined files, and nothing damaged."""
-    at, size, frames, joined = 0, len(data), 0, False
+def _stated_frames(frame: bytes) -> int:
+    """How many frames the header in the first MP3 frame promises (Xing, Info or VBRI), or 0 without one."""
+    at = max(frame.find(b"Xing", 0, 200), frame.find(b"Info", 0, 200))
+    if at >= 0:
+        return int.from_bytes(frame[at + 8:at + 12], "big") if frame[at + 4:at + 8][-1:] and frame[at + 7] & 1 else 0
+    return int.from_bytes(frame[50:54], "big") if frame[36:40] == b"VBRI" else 0
+
+
+def _scan_mp3(data: mmap.mmap) -> Scan:
+    """Joined when every byte is a whole frame or a tag, with a tag between frames. Cut off when the frames run out before
+    the count in the header is reached. Other damage shows in what ffmpeg says."""
+    at, size, frames, stated, joined = 0, len(data), 0, 0, False
     while at < size:
         step = _mp3_frame(data, at)
         if step:
-            frames += 1
+            if not frames:
+                stated = _stated_frames(data[at:at + min(step, 256)])
+            frames += at + step <= size
         else:
             step = _tag(data, at)
             if not step:
-                return False
+                return Scan()
             joined = joined or bool(frames) and data[at:at + 3] == b"ID3"
         at += step
-    return joined and at == size
+    # A tenth of a second of slack: encoders differ on whether the header frame counts.
+    return Scan(joined=joined and at == size, damaged=not joined and stated - frames > 4)

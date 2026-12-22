@@ -94,6 +94,8 @@ def _sha256(data: bytes) -> str:
 
 
 MAX_ATTEMPTS = 3  # failed attempts on one file before it is marked failed (until --retry-failed)
+SETTLE_SECONDS = 120.0  # how long a file that looks cut off must stay the same before its transcript is written
+ONCE_WAIT_SECONDS = 600.0  # how long --once waits for files that are still being copied
 DEFAULT_FILE_TIMEOUT = 3600.0  # seconds; same as the transcribe command's default budget
 
 
@@ -239,6 +241,10 @@ class Watcher:
         self.blocked: str | None = None
         self.failed: set[SourceKey] = set()  # stable sources whose latest outcome is a failure
         self.run_failures = 0  # failures that happened in this run; earlier failures do not count
+        # Results that say the file is cut off, kept back while it is so new that a paused copy may still go on.
+        self.held: dict[SourceKey, tuple[_Candidate, dict]] = {}
+        self.unfinished: set[str] = set()  # files that changed after they were read, to be read again
+        self._since: dict[str, tuple[Signature, float]] = {}  # when each file was first seen in its present state
         self._last_pause: str | None = None
         self._announced: set[SourceKey] = set()
         self._logged_links: set[str] = set()
@@ -278,20 +284,44 @@ class Watcher:
         except OSError as exc:
             self._pause(f"cannot read {self.watch_dir}: {exc.strerror or exc}")
             return
+        self._settle_held()
         for candidate in stable:
+            if candidate.key in self.held:
+                continue
             if not self._wanted(candidate) or not self._unchanged(candidate):
                 continue
             # Checked before each file: finding out afterwards would throw the transcription away, again on every restart.
-            try:
-                tempfile.TemporaryFile(dir=self.out_dir).close()
-            except OSError as exc:
-                self._pause(f"cannot write to {self.out_dir}: {exc.strerror or exc}")
+            if not self._can_write():
                 return
             try:
                 self._process(candidate)
             except _Pause as exc:
                 self._pause(str(exc))
                 return
+
+    def _can_write(self) -> bool:
+        try:
+            tempfile.TemporaryFile(dir=self.out_dir).close()
+        except OSError as exc:
+            self._pause(f"cannot write to {self.out_dir}: {exc.strerror or exc}")
+            return False
+        return True
+
+    def _settle_held(self) -> None:
+        """Publish the results kept back whose file stayed as it was, or is gone. Drop those whose file went on growing."""
+        for key, (candidate, record) in list(self.held.items()):
+            now = self.previous.get(candidate.name)
+            if now is not None and now != candidate.signature:
+                del self.held[key]
+                self.unfinished.add(candidate.name)
+                log(f"waiting: {candidate.name} was still being copied; it is read again once it stops changing")
+            elif (now is None or self._settled(candidate)) and self._can_write():
+                del self.held[key]
+                self._finish(candidate, record)
+
+    def _settled(self, candidate: _Candidate) -> bool:
+        signature, since = self._since.get(candidate.name, (None, 0.0))
+        return signature != candidate.signature or time.monotonic() - since >= SETTLE_SECONDS
 
     def _pause(self, reason: str) -> None:
         self.blocked = reason
@@ -321,6 +351,10 @@ class Watcher:
                 current[name] = _Candidate(name, self.watch_dir / name, info.st_size, info.st_mtime_ns)
         stable = [c for name, c in sorted(current.items()) if self.previous.get(name) == c.signature]
         self.previous = {name: c.signature for name, c in current.items()}
+        now = time.monotonic()
+        self._since = {name: seen if (seen := self._since.get(name)) and seen[0] == signature else (signature, now)
+                       for name, signature in self.previous.items()}
+        self.unfinished &= set(current)
         return stable
 
     def _wanted(self, candidate: _Candidate) -> bool:
@@ -351,6 +385,7 @@ class Watcher:
 
     def _process(self, candidate: _Candidate) -> None:
         log(f"started: {candidate.name}")
+        self.unfinished.discard(candidate.name)
         started = time.monotonic()
         try:
             record = self._transcribe(candidate.path)
@@ -376,7 +411,16 @@ class Watcher:
             return
         if self._rewritten(candidate):
             log(f"waiting: {candidate.name} changed while it was being transcribed; it is read again once it stops changing")
+            self.unfinished.add(candidate.name)
             return
+        if record.get("warning") and candidate.path.exists() and not self._settled(candidate):
+            self.held[candidate.key] = (candidate, record)
+            log(f"holding: {candidate.name} looks cut off and may still be copying; its transcript is written if the file "
+                f"stays the same for {SETTLE_SECONDS:g} s")
+            return
+        self._finish(candidate, record)
+
+    def _finish(self, candidate: _Candidate, record: dict) -> None:
         # State-save errors are not this file's fault: they propagate and stop the run, so nothing is retried
         # from a state the disk does not hold.
         try:
@@ -462,10 +506,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"Split inputs longer than this (default: {stt_cli.DEFAULT_CHUNK_SECONDS})")
     parser.add_argument("--runtime", default=None,
                         help="faster-whisper or mlx-audio; usually inferred from the model")
-    parser.add_argument("--interval", type=float, default=5.0, help="Seconds between scans; a file is read once two scans see the same size. Raise it if copies "
-                             "can pause for longer than this (default: 5)")
+    parser.add_argument("--interval", type=float, default=5.0, help="Seconds between scans; a file is read once two scans see the same size (default: 5)")
     parser.add_argument("--once", action="store_true",
-                        help="Scan twice, --interval apart, transcribe what is stable, then exit")
+                        help="Scan twice, --interval apart, transcribe what is stable, wait up to 10 minutes for files still being copied, then exit")
     parser.add_argument("--file-timeout", type=float, default=DEFAULT_FILE_TIMEOUT,
                         help="Seconds allowed per file before it is cancelled and retried (default: 3600)")
     parser.add_argument("--retry-failed", action="store_true", help="Try again the files that failed earlier")
@@ -505,7 +548,14 @@ def run(args: argparse.Namespace, watch_dir: Path) -> int:
                 return 1
             time.sleep(args.interval)
             watcher.cycle()
-            return 1 if watcher.blocked or watcher.run_failures else 0
+            # A file that was still being copied gets time to finish. One that never stops changing is left for the next run.
+            deadline = time.monotonic() + ONCE_WAIT_SECONDS
+            while (watcher.held or watcher.unfinished) and not watcher.blocked and time.monotonic() < deadline:
+                time.sleep(args.interval)
+                watcher.cycle()
+            for name in sorted(watcher.unfinished):
+                log(f"skipped: {name} is still changing; run again once it is complete")
+            return 1 if watcher.blocked or watcher.run_failures or watcher.unfinished or watcher.held else 0
         while True:
             watcher.cycle()
             time.sleep(args.interval)

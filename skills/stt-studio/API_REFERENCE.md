@@ -486,12 +486,12 @@ accents; each result then carries `match: {"start", "text"}` for the first match
 Where results are kept and how much space they take.
 
 ```json
-{"data_dir": "data", "jobs": 12, "batches": 2, "bytes": 3145728, "audio_files": 0, "audio_bytes": 0}
+{"data_dir": "data", "jobs": 12, "batches": 2, "bytes": 3145728, "audio_files": 0, "audio_bytes": 0, "free_bytes": 250000000000}
 ```
 
 `data_dir` is the folder name only (relative to the repository when it is inside it, otherwise the
 last path component). It is never an absolute path. `bytes` counts the SQLite database and its WAL and
-SHM files; kept audio is counted separately. Set the folder with `WHISPER_DATA_DIR`; the default is `data/` in the repository.
+SHM files; kept audio is counted separately. `free_bytes` is the free space on that disk (`null` if unknown). Set the folder with `WHISPER_DATA_DIR`; the default is `data/` in the repository.
 
 ## Speaker labels (`diarize`)
 

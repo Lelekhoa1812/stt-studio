@@ -216,7 +216,7 @@ def test_storage_and_error_bodies_never_contain_absolute_paths(monkeypatch, data
 
     storage = client.get("/api/storage")
     assert storage.json()["data_dir"] == "persist-store"
-    assert set(storage.json()) == {"data_dir", "jobs", "batches", "bytes", "audio_files", "audio_bytes"}
+    assert set(storage.json()) == {"data_dir", "jobs", "batches", "bytes", "audio_files", "audio_bytes", "free_bytes"}
     assert storage.json()["jobs"] == 1 and storage.json()["bytes"] > 0
     bodies = [storage.text,
               client.get("/api/jobs/missing").text,

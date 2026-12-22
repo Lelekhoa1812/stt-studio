@@ -2072,7 +2072,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     def storage():
         """Where results are kept and how much space they use. The path is reported as a name, never absolute."""
         return {"data_dir": data_label, **api.state.store.stats(), "audio_files": len(api.state.store.audio_files()),
-                "audio_bytes": api.state.audio.total_bytes()}
+                "audio_bytes": api.state.audio.total_bytes(), "free_bytes": api.state.audio.free_bytes()}
 
     return api
 

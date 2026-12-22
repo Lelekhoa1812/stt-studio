@@ -194,6 +194,22 @@ test.describe('History (mocked backend)', () => {
     await expect(page.getByRole('heading', { name: 'Saved transcripts', exact: true })).toBeFocused()
   })
 
+  for (const [name, storage, message] of [
+    ['much space is used', { audio_files: 9, audio_bytes: 6 * 1024 ** 3, free_bytes: 90 * 1024 ** 3 }, 'Kept recordings use 6.0 GB on this Mac.'],
+    ['the disk is nearly full', { audio_files: 1, audio_bytes: 300 * 1024 ** 2, free_bytes: 2 * 1024 ** 3 }, 'Only 2.0 GB is free on this Mac, and kept recordings use 300.0 MB.'],
+    ['little is used', { audio_files: 1, audio_bytes: 300 * 1024 ** 2, free_bytes: 90 * 1024 ** 3 }, ''],
+    ['nothing is kept on a full disk', { audio_files: 0, audio_bytes: 0, free_bytes: 1024 ** 3 }, ''],
+  ] as const) test(`kept recordings: ${name}`, async ({ page }) => {
+    const state = freshState()
+    state.storage = { ...state.storage, ...storage }
+    await mockHistoryApi(page, state)
+    await page.goto('/')
+    await openHistory(page)
+    await expect(page.getByLabel('Storage summary')).toBeVisible()
+    const warning = page.getByRole('status').filter({ hasText: 'delete its audio' })
+    if (message) await expect(warning).toContainText(message); else await expect(warning).toHaveCount(0)
+  })
+
   test('removes a deleted transcript at once, before a slow list reload answers', async ({ page }) => {
     const state = freshState()
     await mockHistoryApi(page, state)

@@ -82,6 +82,18 @@ def test_sound_that_starts_minutes_into_a_video_is_found(tmp_path, kind):
     assert starts == pytest.approx([150 + 5 * n for n in range(6)], abs=0.4) and not damaged
 
 
+@needs_ffmpeg
+@pytest.mark.parametrize("rate", [["-b:a", "128k"], ["-q:a", "4"], ["-ar", "22050", "-ac", "1"]])
+def test_an_mp3_that_lost_only_its_last_second_is_reported(tmp_path, rate):
+    path = tmp_path / "a.mp3"
+    whole = _sound(path, *rate).read_bytes()
+    assert not media_scan.scan(path).damaged and not _read(path, tmp_path)[2]
+    path.write_bytes(whole[:int(len(whole) * 29.5 / 30)])
+    assert media_scan.scan(path).damaged and _read(path, tmp_path)[2]
+    path.write_bytes(whole + b"TAG" + bytes(125))
+    assert not media_scan.scan(path).damaged
+
+
 def test_a_damaged_mp3_is_not_taken_for_a_joined_one(tmp_path):
     frame = b"\xff\xfb\x90\x00" + bytes(413)  # 128 kbit/s, 44.1 kHz
     title = b"ID3\x04\0\0\0\0\0\x0a" + bytes(10)

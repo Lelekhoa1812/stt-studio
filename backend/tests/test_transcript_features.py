@@ -253,6 +253,7 @@ def test_kept_audio_can_be_played_and_goes_with_its_job(monkeypatch, data_dir):
     part = client.get(path, headers={"Range": "bytes=0-3"})
     assert part.status_code == 206 and part.content == b"RIFF"
     assert client.get("/api/storage").json()["audio_files"] == 1
+    assert client.get("/api/storage").json()["free_bytes"] > 0
 
     assert client.delete(path).status_code == 200 and not stored.exists()
     assert client.get(f"/api/jobs/{job['id']}").json()["segments"] and client.get(path).status_code == 404

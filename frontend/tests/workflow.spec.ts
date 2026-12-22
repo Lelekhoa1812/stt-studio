@@ -338,6 +338,39 @@ test('shows the curated model family catalog and warms a custom CTranslate2 mode
   expect(selected).toBe('team/custom-whisper')
 })
 
+test('remembers the chosen model after a reload, until the engine no longer offers it', async ({ page }) => {
+  let models = [{ id: 'small', name: 'Small' }, { id: 'turbo', name: 'Turbo' }], offline = false
+  await page.route('**/api/models', route => offline ? route.abort() : route.fulfill({ json: { default_model: 'small', models, compute_types: ['int8'], cached_models: [], loaded_models: [] } }))
+  const choice = page.getByRole('combobox', { name: /^Model/ })
+  await page.goto('/')
+  await expect(choice).toHaveValue('small')
+  await choice.selectOption('turbo')
+  await page.reload()
+  await expect(choice).toHaveValue('turbo')
+  offline = true
+  await page.reload()
+  await expect(choice).toHaveValue('turbo')
+  offline = false; models = [{ id: 'small', name: 'Small' }]
+  await page.reload()
+  await expect(choice).toHaveValue('small')
+  await expect(choice.locator('option')).toHaveCount(1)
+})
+
+test('remembers a custom model after a reload', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
+  await page.getByPlaceholder('owner/model (CTranslate2 Whisper)').fill('team/custom-whisper')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.reload()
+  await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('team/custom-whisper')
+  // Damaged or hostile storage falls back to the default.
+  for (const saved of ['{', '{"id":7}', '{"id":"../x y","custom":true}']) {
+    await page.evaluate(value => window.localStorage.setItem('sttStudio.model', value), saved)
+    await page.reload()
+    await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('small')
+  }
+})
+
 test('keeps a custom model selected and listed after the 15 second model refresh', async ({ page }) => {
   let modelRequests = 0
   await page.route('**/api/models', route => {

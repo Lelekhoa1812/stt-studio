@@ -1,8 +1,9 @@
-// What this browser remembers between visits: the default language, a running job, and edits not yet saved to the engine.
+// What this browser remembers between visits: the default language, the chosen model, a running job, and edits not yet saved to the engine.
 import { isLanguageCode } from './languages'
+import { REPOSITORY_ID } from './models'
 import { sameTranscript, type Segment } from './transcript'
 
-const LANGUAGE_KEY = 'sttStudio.defaultLanguage', DRAFT_KEY = 'sttStudio.draft', RUNNING_KEY = 'sttStudio.runningJob', NAMES_KEY = 'sttStudio.speakerNames'
+const LANGUAGE_KEY = 'sttStudio.defaultLanguage', MODEL_KEY = 'sttStudio.model', DRAFT_KEY = 'sttStudio.draft', RUNNING_KEY = 'sttStudio.runningJob', NAMES_KEY = 'sttStudio.speakerNames'
 
 function read(key: string): any { try { return JSON.parse(window.localStorage.getItem(key) || 'null') } catch { return null } }
 function write(key: string, value: unknown) { try { if (value === null) window.localStorage.removeItem(key); else window.localStorage.setItem(key, JSON.stringify(value)) } catch { /* storage is full or blocked */ } }
@@ -11,6 +12,13 @@ export function savedDefaultLanguage(): string {
   try { const saved = window.localStorage.getItem(LANGUAGE_KEY); if (saved && isLanguageCode(saved)) return saved } catch { /* blocked */ }
   return 'auto'
 }
+/** The model chosen last. `custom` tells one typed in by hand, which the engine does not list, from one it no longer offers. */
+export type SavedModel = { id: string; custom: boolean }
+export function savedModel(): SavedModel | null {
+  const saved = read(MODEL_KEY)
+  return typeof saved?.id === 'string' && saved.id && (!saved.custom || REPOSITORY_ID.test(saved.id)) ? { id: saved.id, custom: Boolean(saved.custom) } : null
+}
+export const saveModel = (id: string, custom: boolean) => write(MODEL_KEY, { id, custom })
 export function saveDefaultLanguage(code: string) { try { window.localStorage.setItem(LANGUAGE_KEY, code) } catch { /* blocked */ } }
 
 // The transcript as the engine or the saved project last had it (baseline) and the edits on top of it. A project's draft uses

@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { AudioLines, Check, History, LoaderCircle, Search, Trash2, X } from 'lucide-react'
+import { AudioLines, Check, History, LoaderCircle, Search, Trash2, X, HardDrive } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
 import { api as request } from '@/lib/api'
@@ -7,7 +7,7 @@ import { languageName } from '@/lib/languages'
 import { timecode } from '@/lib/transcript'
 
 type HistoryItem = { id: string; status: string; created_at: number; model: string; language: string | null; filename: string | null; batch_id: string | null; info: Record<string, unknown> | null; task?: string; edited_at?: number | null; has_audio?: boolean; match?: { start: number; text: string } | null }
-type StorageSummary = { jobs: number; batches: number; bytes: number; audio_files?: number; audio_bytes?: number }
+type StorageSummary = { jobs: number; batches: number; bytes: number; audio_files?: number; audio_bytes?: number; free_bytes?: number | null }
 type HistoryPage = { jobs: HistoryItem[]; total: number }
 
 const PAGE_SIZE = 50
@@ -18,10 +18,18 @@ function statusOf(error: unknown) {
   return (error as { status?: number }).status
 }
 
-function fmtBytes(n: number) { if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`; return `${(n / 1024 ** 2).toFixed(1)} MB` }
+const GB = 1024 ** 3, MUCH_AUDIO = 5 * GB, LITTLE_SPACE = 5 * GB
+/** Kept recordings have no limit, so say when they use much space or the disk is nearly full. */
+function spaceWarning({ audio_files: files = 0, audio_bytes: used = 0, free_bytes: free }: StorageSummary) {
+  if (!files) return ''
+  if (typeof free === 'number' && free < LITTLE_SPACE) return `Only ${fmtBytes(free)} is free on this Mac, and kept recordings use ${fmtBytes(used)}.`
+  return used >= MUCH_AUDIO ? `Kept recordings use ${fmtBytes(used)} on this Mac.` : ''
+}
+
+function fmtBytes(n: number) { if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`; if (n < GB) return `${(n / 1024 ** 2).toFixed(1)} MB`; return `${(n / GB).toFixed(1)} GB` }
 function fmtDate(seconds: number) { return new Date(seconds * 1000).toLocaleString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) }
 
-export function HistoryPanel({ online, activeId, beforeRead, messages, onOpen, onDeleted }: { online: boolean; activeId?: string; beforeRead: () => Promise<void>; messages: ReactNode; onOpen: (job: Record<string, unknown>) => void; onDeleted: (id: string) => void }) {
+export function HistoryPanel({ online, activeId, activeHasAudio, beforeRead, messages, onOpen, onDeleted }: { online: boolean; activeId?: string; activeHasAudio?: boolean; beforeRead: () => Promise<void>; messages: ReactNode; onOpen: (job: Record<string, unknown>) => void; onDeleted: (id: string) => void }) {
   const [items, setItems] = useState<HistoryItem[]>([])
   const [total, setTotal] = useState(0)
   const [loaded, setLoaded] = useState(false)
@@ -66,6 +74,11 @@ export function HistoryPanel({ online, activeId, beforeRead, messages, onOpen, o
   const loadMore = () => loadPage(searched, items.length)
 
   useEffect(() => { if (online) void loadFirstPage() }, [online])
+  // The audio of the open transcript was deleted beside this list.
+  useEffect(() => {
+    if (!activeId || activeHasAudio !== false || !items.some(item => item.id === activeId && item.has_audio)) return
+    setItems(current => current.map(item => item.id === activeId ? { ...item, has_audio: false } : item)); void loadStorage()
+  }, [activeId, activeHasAudio, items])
   // Searches shortly after the last keystroke.
   useEffect(() => {
     if (!online || !loaded || term.trim() === searched) return
@@ -107,6 +120,7 @@ export function HistoryPanel({ online, activeId, beforeRead, messages, onOpen, o
     {messages}
     {storage && <p className="history-storage" aria-label="Storage summary"><span>{storage.jobs} {storage.jobs === 1 ? 'transcript' : 'transcripts'}</span><i/><span>{storage.batches} {storage.batches === 1 ? 'batch' : 'batches'}</span><i/><span>{fmtBytes(storage.bytes)} used</span>{Boolean(storage.audio_files) && <><i/><span>{storage.audio_files} kept audio, {fmtBytes(storage.audio_bytes ?? 0)}</span></>}</p>}
     {online && (loaded || term) && <div className="search-box history-search"><Search size={15}/><input type="text" aria-label="Search saved transcripts" placeholder="Search names and transcript text…" value={term} maxLength={200} onChange={e => setTerm(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && term) { e.preventDefault(); setTerm('') } }}/>{term && <button type="button" onClick={() => setTerm('')} aria-label="Clear the search"><X size={14}/></button>}</div>}
+    {storage && spaceWarning(storage) && <div className="alert" role="status"><HardDrive size={16}/><div><strong>{spaceWarning(storage)}</strong><span>To free space, open a transcript marked “Audio kept” and delete its audio. The transcript stays.</span></div></div>}
     {storageError && <p className="field-hint">Storage summary unavailable.</p>}
     {notice && <div className="alert success-alert" role="status"><Check size={16}/>{notice}</div>}
     {openError && <div className="alert error-alert" role="alert"><X size={16}/><div><strong>Could not open this transcript</strong><span>{openError}</span></div></div>}

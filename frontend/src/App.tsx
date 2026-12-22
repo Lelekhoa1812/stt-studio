@@ -19,7 +19,7 @@ import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/
 import { capabilitiesOf, customModel, modelList, presets, REPOSITORY_ID, type Model } from '@/lib/models'
 import { MAX_SPEAKER_NAME, PROJECT_FILE_EXTENSION, ProjectFileError, decodeProjectFile, encodeProjectFile, projectFileName } from '@/lib/projectFile'
 import { readProjects, removeProject, writeProject, type Project } from '@/lib/projects'
-import { abandonedDrafts, dropDraft, dropDraftsOf, projectKey, projectOf, sameDraft, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, stillOffered, watchDrafts, writeRunningJob, type Draft } from '@/lib/session'
+import { abandonedDrafts, dropDraft, dropDraftsOf, projectKey, projectOf, sameDraft, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, stillOffered, watchDrafts, writeRunningJob, type Draft, savedModel, saveModel } from '@/lib/session'
 import { normalizeSegments, sameTranscript, timecode, type Segment } from '@/lib/transcript'
 import { transcriptDigest } from '@/lib/transcriptDigest'
 import { speakerDisplayName, toTxt } from '@/lib/transcriptExport'
@@ -54,13 +54,14 @@ const SAVE_TEXT: Record<SaveState, string> = {
 
 export default function App() {
   const inputRef = useRef<HTMLInputElement>(null), importRef = useRef<HTMLInputElement>(null)
-  const [health, setHealth] = useState<'checking'|'online'|'offline'>('checking'), [models, setModels] = useState<Model[]>(presets.map(m=>({...m}))), [modelsError, setModelsError] = useState(''), [computeTypes, setComputeTypes] = useState(['int8','float16','float32']), [loadedModels, setLoadedModels] = useState<Array<{model:string;compute_type:string;runtime?:string}>>([])
+  const [startModel] = useState(savedModel)  // the choice from the last visit
+  const [health, setHealth] = useState<'checking'|'online'|'offline'>('checking'), [models, setModels] = useState<Model[]>(() => [...presets.map(m=>({...m})), ...(!startModel || presets.some(m=>m.id===startModel.id) ? [] : [startModel.custom ? customModel(startModel.id) : { id: startModel.id, name: startModel.id }])]), [modelsError, setModelsError] = useState(''), [computeTypes, setComputeTypes] = useState(['int8','float16','float32']), [loadedModels, setLoadedModels] = useState<Array<{model:string;compute_type:string;runtime?:string}>>([])
   // The engine does not list custom repositories, so they are kept here and merged back into every refresh.
-  const customModelsRef = useRef<Model[]>([])
+  const customModelsRef = useRef<Model[]>(startModel?.custom ? [customModel(startModel.id)] : [])
   const [mediaCaps, setMediaCaps] = useState<MediaCaps | null>(null), [engineLimits, setEngineLimits] = useState<EngineLimits | null>(null), [languages, setLanguages] = useState<string[]>(), [activeJobs, setActiveJobs] = useState<number | null>(null), [draftOnlyJob, setDraftOnlyJob] = useState(false)
   const [speakerSupport, setSpeakerSupport] = useState<SpeakerSupport>(UNKNOWN_SPEAKER_SUPPORT), [labelSpeakers, setLabelSpeakers] = useState(false), [translate, setTranslate] = useState(false), [keepAudio, setKeepAudio] = useState(false)
   const [file, setFile] = useState<File | null>(null), [dragging, setDragging] = useState(false), [recording, setRecording] = useState(false)
-  const [settings, setSettings] = useState<RunSettings>(() => ({ model: 'small', compute: 'int8', language: savedDefaultLanguage(), beam: 5, vad: true, prompt: '' }))
+  const [settings, setSettings] = useState<RunSettings>(() => ({ model: startModel?.id ?? 'small', compute: 'int8', language: savedDefaultLanguage(), beam: 5, vad: true, prompt: '' }))
   const { model, compute, language, beam, vad, prompt } = settings
   const [defaultLanguage, setDefaultLanguage] = useState(savedDefaultLanguage), [languageSaved, setLanguageSaved] = useState(false), [runLanguage, setRunLanguage] = useState(''), [rerunLanguage, setRerunLanguage] = useState<string>()
   const [job, setJob] = useState<Job | null>(null), [busy, setBusy] = useState(false), [modelLoading, setModelLoading] = useState(false), [pollingPaused, setPollingPaused] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('')
@@ -167,6 +168,8 @@ export default function App() {
       const loaded: Array<{model:string;compute_type:string;runtime?:string}> = Array.isArray(data.loaded_models) ? data.loaded_models : []
       const available = modelList(data)
       setLoadedModels(loaded)
+      // The remembered model can be gone, for example when its runtime was removed. Then the usual default applies.
+      if (available.length && startModel && !startModel.custom && !available.some(item => item.id === startModel.id)) setSettings(current => current.model === startModel.id ? { ...current, model: 'small' } : current)
       if (!available.length) available.push(...presets.map(m=>({...m})))
       setModels([...available, ...customModelsRef.current.filter(custom => !available.some(item => item.id === custom.id))]); if (Array.isArray(data.compute_types) && data.compute_types.length) setComputeTypes(data.compute_types)
       setModelsError('')
@@ -178,7 +181,7 @@ export default function App() {
       setMediaCaps({ accepted_extensions: data.accepted_extensions, accepts_any_ffmpeg_decodable_media: data.accepts_any_ffmpeg_decodable_media })
       setEngineLimits(data.limits ?? null); if (Array.isArray(data.languages)) setLanguages(data.languages)
     } catch { setSpeakerSupport({ checked: true, available: false, reason: 'Could not read speaker label support from the local engine.' }); setAiSupport({ checked: true, available: false, reason: 'Could not read AI mode support from the local engine.' }) }
-  }, [])
+  }, [startModel])
   useEffect(() => { refresh(); const id = window.setInterval(refresh, 15000); return () => window.clearInterval(id) }, [refresh])
   // The engine frees its job slot when a run ends, so the button must not wait for the next poll.
   const slotTaken = running || batchRunning, slotWasTaken = useRef(false)
@@ -191,7 +194,7 @@ export default function App() {
   }, [])
   useEffect(() => { if (audioUrl) return () => URL.revokeObjectURL(audioUrl) }, [audioUrl])
   useEffect(() => { setSettings(current => current.beam > beamMax ? { ...current, beam: beamMax } : current) }, [beamMax])
-  const changeSettings = (change: Partial<RunSettings>) => { setSettings(current => ({ ...current, ...change })); setProjectDirty(true) }
+  const changeSettings = (change: Partial<RunSettings>) => { if (change.model) saveModel(change.model, customModelsRef.current.some(item => item.id === change.model)); setSettings(current => ({ ...current, ...change })); setProjectDirty(true) }
   const changeLanguage = (next: string) => { changeSettings({ language: next }); setDefaultLanguage(next); saveDefaultLanguage(next); setLanguageSaved(true) }
   // A page reload forgets the running job, but the engine does not. Its id is remembered, so the workspace reconnects to it.
   const resumeTried = useRef(false)
@@ -598,7 +601,7 @@ export default function App() {
             {modelsError&&health==='online'&&<p className="subtle-error">Model list unavailable. Showing common models.</p>}
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
-          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } if (job?.id === id) { const project = projectId ? projectList.find(item => item.id === projectId) : undefined; workspace.detach(project && { id: project.id, rows: normalizeSegments(project.segments), names: project.speakerNames, savedAt: openedSavedAt.current }); updateJob(id, prev => ({ ...prev, has_audio: false })) } void dropDraftsOf(id); setDrafts(list => list.filter(item => item.jobId !== id)) }}/>}
+          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} activeHasAudio={viewed?.has_audio} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } if (job?.id === id) { const project = projectId ? projectList.find(item => item.id === projectId) : undefined; workspace.detach(project && { id: project.id, rows: normalizeSegments(project.segments), names: project.speakerNames, savedAt: openedSavedAt.current }); updateJob(id, prev => ({ ...prev, has_audio: false })) } void dropDraftsOf(id); setDrafts(list => list.filter(item => item.jobId !== id)) }}/>}
           <section className="panel transcript-panel" aria-labelledby="transcript-heading"><div className="transcript-head"><div className="transcript-title"><h2 id="transcript-heading">{historyOpen ? 'Saved transcript' : 'Transcript'}</h2>{panelSegments.length>0&&<span className="segment-count">{panelSegments.length} segments</span>}{shownJob?.task==='translate'&&<span className="segment-count">Translated to English</span>}</div><div className="output-actions"><button className="icon-button" disabled={!panelSegments.length} onClick={copy} title="Copy transcript" aria-label="Copy transcript"><Copy size={16}/></button><ExportMenu cancelled={shownJob?.status === 'cancelled'} rows={panelSegments} names={panelNames} filename={panelFilename} onError={e=>setError(prettyError(e))}/></div></div>
               {historyOpen&&viewed&&(viewed.has_audio
                 ? <div className="saved-audio"><AudioPlayer player={savedPlayer} name={viewedName}/><button type="button" className="icon-button" onClick={()=>setAudioConfirm(true)} aria-label="Delete the kept audio" title="Delete the kept audio"><Trash2 size={16}/></button></div>

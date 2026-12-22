@@ -623,7 +623,7 @@ def test_transcriber_progress_reaches_the_log_while_the_file_is_still_running(tm
 
 def test_a_server_that_stops_part_way_does_not_count_against_the_file(tmp_path, monkeypatch):
     watcher = object.__new__(watch.Watcher)
-    watcher.file_timeout = 60
+    watcher.file_timeout, watcher.unfinished = 60, set()
     monkeypatch.setattr(watcher, "_transcribe", lambda path: {"status": "incomplete", "error": "chunk 11: Cannot reach STT Studio",
                                                              "segments": [], "retry_later": True}, raising=False)
     with pytest.raises(watch._Pause):
@@ -706,3 +706,79 @@ def test_a_state_row_without_a_usable_status_gets_the_same_clear_error(tmp_path,
     path.write_text(json.dumps({"version": 1, "sources": [{"name": "a", "size": 1, "mtime_ns": 1, **extra}]}))
     with pytest.raises(watch.stt_cli.CliError, match="cannot be read .*status"):
         watch.WatchState.load(path)
+
+
+def _cut_off_recording(tmp_path, monkeypatch, **extra):
+    """A watcher on a clock the test moves, whose transcriber warns while the file is short."""
+    watch_dir, out_dir = _folders(tmp_path)
+    source, clock = watch_dir / "talk.wav", [1000.0]
+    source.write_bytes(b"half")
+    watcher = _watcher(watch_dir, out_dir)
+    monkeypatch.setattr(watch, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep))
+    monkeypatch.setattr(watch.stt_cli, "get_json", lambda *a, **k: {"accepted_extensions": ["wav"]})
+
+    def transcribe(path):
+        text = path.read_text()
+        return {"status": "completed", "segments": [{"start": 0, "end": 1, "text": text}],
+                **({"warning": "Part of this recording is damaged"} if text == "half" else {})}
+
+    monkeypatch.setattr(watcher, "_transcribe", transcribe)
+
+    def scan(seconds):
+        clock[0] += seconds
+        watcher.cycle()
+        return [path.read_text() for path in sorted(out_dir.glob("*.txt"))]
+
+    return watcher, source, scan
+
+
+def test_a_copy_that_paused_is_read_again_when_it_goes_on(tmp_path, monkeypatch):
+    watcher, source, scan = _cut_off_recording(tmp_path, monkeypatch)
+    assert scan(0) == [] and scan(5) == [] and watcher.held
+    source.write_text("half and the rest")
+    assert scan(5) == [] and not watcher.held and watcher.unfinished == {"talk.wav"}
+    texts = scan(5)
+    assert len(texts) == 1 and "half and the rest" in texts[0] and not watcher.unfinished
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_recording_that_really_is_cut_off_is_written_once_it_has_stayed_the_same(tmp_path, monkeypatch, moved):
+    watcher, source, scan = _cut_off_recording(tmp_path, monkeypatch)
+    assert scan(0) == [] and scan(5) == [] and scan(60) == []
+    if moved:
+        source.unlink()
+    texts = scan(5 if moved else 60)
+    assert len(texts) == 1 and "half" in texts[0] and not watcher.held
+    assert scan(5) == texts
+
+
+def test_a_held_transcript_waits_for_an_output_folder_that_cannot_be_written(tmp_path, monkeypatch):
+    watcher, _, scan = _cut_off_recording(tmp_path, monkeypatch)
+    scan(0), scan(5)
+    writable = [False]
+    monkeypatch.setattr(watcher, "_can_write", lambda: writable[0])
+    assert scan(200) == [] and watcher.held
+    writable[0] = True
+    assert len(scan(5)) == 1
+
+
+def test_once_waits_for_a_copy_to_finish_but_not_for_ever(tmp_path, monkeypatch):
+    watch_dir, out_dir = _folders(tmp_path)
+    (watch_dir / "talk.wav").write_text("half")
+    clock, sleeps, grows = [0.0], [], [True]
+    monkeypatch.setattr(watch.stt_cli, "get_json", lambda *a, **k: {"accepted_extensions": ["wav"]})
+    monkeypatch.setattr(watch.Watcher, "_transcribe", lambda self, path: {
+        "status": "completed", "segments": [{"start": 0, "end": 1, "text": "words"}], "warning": "damaged"})
+
+    def sleep(seconds):
+        clock[0] += seconds
+        sleeps.append(seconds)
+        if grows[0] and len(sleeps) % 2 == 0:
+            with (watch_dir / "talk.wav").open("a") as file:
+                file.write("more")
+
+    monkeypatch.setattr(watch, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=sleep))
+    arguments = [str(watch_dir), "--output-dir", str(out_dir), "--once", "--interval", "50"]
+    assert watch.main(arguments) == 1 and clock[0] < 800 and not list(out_dir.glob("*.txt"))
+    grows[0] = False
+    assert watch.main(arguments) == 0 and len(list(out_dir.glob("*.txt"))) == 1

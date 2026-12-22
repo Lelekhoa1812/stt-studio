@@ -64,6 +64,13 @@ class AudioStore:
         if self.root.is_dir():
             self.delete(*(path.name for path in self.root.iterdir() if path.is_file() and path.name not in known and STORED_NAME.fullmatch(path.name)))
 
+    def free_bytes(self) -> int | None:
+        """Free space on the disk that holds the data folder, or None when the system does not say."""
+        try:
+            return shutil.disk_usage(self.root.parent).free
+        except OSError:
+            return None
+
     def total_bytes(self) -> int:
         if not self.root.is_dir():
             return 0

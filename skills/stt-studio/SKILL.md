@@ -214,7 +214,11 @@ What it does:
   server accepts from `/api/capabilities`. It ignores hidden files, names starting with `~`, and
   downloads still in progress (`.part`, `.crdownload`, `.download`, `.tmp`).
 - Transcribes a file only when its size and modification time are the same in two consecutive scans,
-  so a file still being copied waits. `--once` scans twice, `--interval` apart, then exits.
+  so a file still being copied waits. If a copy paused for longer than that, the file looks cut off: its
+  transcript is held back until the file has stayed the same for two minutes, and is thrown away and made again
+  if the file goes on growing.
+- `--once` scans twice, `--interval` apart, transcribes what is ready and exits. It waits up to 10 minutes for
+  files that are still being copied; one that is still changing then is left for the next run, with exit code 1.
 - Runs the same work as `transcribe`: a file with no audio track fails without being sent. Long files
   are split at pauses unless `--diarize` is set (then one job, as for `transcribe`). Output is
   `<stem>.<format>` in the output
