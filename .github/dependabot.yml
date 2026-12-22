@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: pip
     directory: /backend
+    # Installs already take the newest version in range, so a pull request is only useful when the range has to change.
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
   - package-ecosystem: npm
