@@ -153,9 +153,9 @@ for (const colorScheme of ['dark', 'light'] as const) test.describe(`${colorSche
 
   test('each dialog labels itself with a unique title id', async ({ page }) => {
     await page.goto('/')
-    // The two "Replace the current workspace?" dialogs are both mounted, so their titles used to share one id.
+    // The three "Replace the current workspace?" dialogs are all mounted, so their titles used to share one id.
     const replaceDialogs = page.getByRole('dialog', { name: 'Replace the current workspace?', includeHidden: true })
-    await expect(replaceDialogs).toHaveCount(2)
+    await expect(replaceDialogs).toHaveCount(3)
 
     const labelling = await page.evaluate(() => Array.from(document.querySelectorAll('dialog')).map(dialog => {
       const labelId = dialog.getAttribute('aria-labelledby') || ''

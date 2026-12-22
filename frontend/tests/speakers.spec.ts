@@ -128,6 +128,7 @@ test('shows a speaker label on each segment and a rename field per speaker', asy
 
 test('renames a speaker, keeps the original label, and keeps the name after save and reload', async ({ page }) => {
   await transcribeLabelled(page)
+  await page.route('**/api/jobs/job-speakers-1/speaker-names', route => route.fulfill({ json: { speaker_names: route.request().postDataJSON().names } }))
   await page.getByLabel('Name for Speaker 1').fill('Alice')
   await expect(page.locator('.segment-row').nth(0).locator('.speaker-tag')).toHaveText('Alice')
   await expect(page.locator('.segment-row').nth(0).locator('.speaker-tag')).toHaveAttribute('title', 'Speaker 1')

@@ -1,7 +1,7 @@
 // Saved projects live in this browser's IndexedDB: the audio, the transcript and the run settings.
+import type { ProjectSettings } from './projectFile'
 import type { Segment } from './transcript'
 
-export type ProjectSettings = { model: string; compute: string; language: string; beam: number; vad: boolean; prompt: string }
 export type Project = { id: string; schemaVersion: 1; name: string; audio: Blob; fileName: string; mimeType: string; settings: ProjectSettings; segments: Segment[]; createdAt: number; savedAt: number; duration?: number; speakerNames?: Record<string, string> }
 const PROJECT_DB = 'stt-studio-local-projects'
 const PROJECT_STORE = 'projects'

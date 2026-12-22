@@ -471,6 +471,10 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
   .segments-list { padding: 4px 6px 12px; }
   .project-card { flex-wrap: wrap; }
 }
+@media (max-width: 360px) {
+  .sidebar { gap: 4px; padding: 9px 8px; }
+  .nav-item { padding: 0 7px; gap: 5px; }
+}
 /* iOS zooms into inputs smaller than 16px. */
 @media (pointer: coarse) { input:not([type=checkbox], [type=range]), select, textarea, .segment-row textarea { font-size: 16px !important; } }
 

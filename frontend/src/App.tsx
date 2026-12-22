@@ -19,7 +19,7 @@ import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/
 import { capabilitiesOf, customModel, modelList, presets, REPOSITORY_ID, type Model } from '@/lib/models'
 import { MAX_SPEAKER_NAME, PROJECT_FILE_EXTENSION, ProjectFileError, decodeProjectFile, encodeProjectFile, projectFileName } from '@/lib/projectFile'
 import { readProjects, removeProject, writeProject, type Project } from '@/lib/projects'
-import { dropDraft, readDrafts, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, writeRunningJob, type Draft } from '@/lib/session'
+import { dropDraft, projectKey, projectOf, readDrafts, readRunningJob, savedDefaultLanguage, saveDefaultLanguage, writeRunningJob, type Draft } from '@/lib/session'
 import { normalizeSegments, sameTranscript, timecode } from '@/lib/transcript'
 import { transcriptDigest } from '@/lib/transcriptDigest'
 import { speakerDisplayName, toTxt } from '@/lib/transcriptExport'
@@ -68,6 +68,10 @@ export default function App() {
   const [projectId, setProjectId] = useState(''), [projectName, setProjectName] = useState(''), [projectDirty, setProjectDirty] = useState(false), [projectList, setProjectList] = useState<Project[]>([])
   const [saveOpen, setSaveOpen] = useState(false), [libraryOpen, setLibraryOpen] = useState(false), [projectListLoading, setProjectListLoading] = useState(false), [projectNameInput, setProjectNameInput] = useState(''), [pendingOpen, setPendingOpen] = useState<Project | null>(null), [deleteTarget, setDeleteTarget] = useState<Project | null>(null), [projectError, setProjectError] = useState('')
   const [heldRecording, setHeldRecording] = useState<File | null>(null)
+  // The recording now in the workspace, until it is transcribed or saved. Like a held one, it exists nowhere else.
+  const [unsavedRecording, setUnsavedRecording] = useState<File | null>(null)
+  const recordings = useRef(new WeakSet<File>())
+  const [draftConfirm, setDraftConfirm] = useState(false)
   const [pendingFile, setPendingFile] = useState<File | null>(null), [removeConfirm, setRemoveConfirm] = useState(false), [rerunConfirm, setRerunConfirm] = useState(false), [restoreConfirm, setRestoreConfirm] = useState(false), [audioConfirm, setAudioConfirm] = useState(false), [savingProject, setSavingProject] = useState(false)
   const savingRef = useRef(false)
   // Keyboard navigation: the segment moved to with the arrow keys, and the transcript search box for Cmd/Ctrl+F.
@@ -91,10 +95,10 @@ export default function App() {
   const [drafts, setDrafts] = useState<Draft[]>([])
   const forgetDraft = (id: string) => setDrafts(list => list.filter(draft => draft.jobId !== id))
   const offerDraft = (draft: Draft) => setDrafts(list => [draft, ...list.filter(other => other.jobId !== draft.jobId)])
-  const workspace = useTranscript((id, rows, editedAt) => { forgetDraft(id); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) }, offerDraft)
-  const saved = useTranscript((id, rows, editedAt) => { forgetDraft(id); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt }) }, offerDraft)
   const storeNames = (id: string, names: Record<string, string>) => updateJob(id, prev => ({ ...prev, speaker_names: names }))
-  const workspaceNames = useSpeakerNames(job?.id, (id, names) => storeNames(id, names))
+  const workspaceNames = useSpeakerNames(job?.id, (id, names) => storeNames(id, names), true)
+  const workspace = useTranscript((id, rows, editedAt) => { forgetDraft(id); setDraftOnlyJob(false); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })) }, offerDraft, workspaceNames.names)
+  const saved = useTranscript((id, rows, editedAt) => { forgetDraft(id); updateJob(id, prev => ({ ...prev, edited_at: editedAt, segments: rows })); if (job?.id === id) workspace.load(rows, { jobId: id, editedAt, settled: true }) }, offerDraft)
   const savedNames = useSpeakerNames(viewed?.id, (id, names) => { storeNames(id, names); if (job?.id === id) workspaceNames.load(names) })
   const segments = workspace.rows, speakerNames = workspaceNames.names
 
@@ -116,13 +120,14 @@ export default function App() {
   const savedPlayer = usePlayer(historyOpen && viewed?.has_audio ? audioPath(viewed.id) : '')
   const player = historyOpen ? savedPlayer : workspacePlayer
   const diarizationReport = (shownJob?.info as { diarization?: { status?: string; reason?: string } } | null | undefined)?.diarization
+  const damage = (shownJob?.info as { audio_damaged?: unknown } | null | undefined)?.audio_damaged, audioDamaged = typeof damage === 'string' ? damage : ''
   const partialLabels = [...new Set(partialRows.flatMap(s => s.speaker ? [s.speaker] : []))]
   const isProcessing = busy || running || modelLoading || batchRunning
   const locked = isProcessing || recording
   const beamMax = engineLimits?.beam_size?.[1] ?? 20
   const maxBatchFiles = engineLimits?.max_batch_files ?? 25
   const engineBusy = activeJobs !== null && engineLimits?.max_active_jobs !== undefined && activeJobs >= engineLimits.max_active_jobs
-  const effectiveAiSupport: AiSupport = draftOnlyJob && !historyOpen ? { checked: true, available: false, reason: 'AI runs on a saved job. Open it from History.' } : aiSupport
+  const effectiveAiSupport: AiSupport = !historyOpen && workspace.saveState === 'gone' ? { checked: true, available: false, reason: 'This transcript is no longer in History, so AI modes cannot run on it.' } : draftOnlyJob && !historyOpen ? { checked: true, available: false, reason: 'AI runs on a saved job. Open it from History.' } : aiSupport
   const selectedModel = models.find(item => item.id === model)
   const selectedRuntime = selectedModel?.runtime || 'faster-whisper'
   const caps = capabilitiesOf(selectedModel)
@@ -163,6 +168,9 @@ export default function App() {
     } catch { setSpeakerSupport({ checked: true, available: false, reason: 'Could not read speaker label support from the local engine.' }); setAiSupport({ checked: true, available: false, reason: 'Could not read AI mode support from the local engine.' }) }
   }, [])
   useEffect(() => { refresh(); const id = window.setInterval(refresh, 15000); return () => window.clearInterval(id) }, [refresh])
+  // The engine frees its job slot when a run ends, so the button must not wait for the next poll.
+  const slotTaken = running || batchRunning, slotWasTaken = useRef(false)
+  useEffect(() => { if (slotWasTaken.current && !slotTaken) void refresh(); slotWasTaken.current = slotTaken }, [slotTaken, refresh])
   // A file dropped outside the dropzone must not make the browser open it and replace the workspace. Only the dropzone accepts files.
   useEffect(() => {
     const keepPageInPlace = (e: Event) => e.preventDefault()
@@ -187,6 +195,12 @@ export default function App() {
       if (isActive(found.status) || isDone(found.status)) setJob(found)
     }).catch(e => { if ((e as { status?: number }).status === 404) writeRunningJob(null) })
   }, [health])
+  const showCancelled = (ended: Job) => {
+    setBusy(false); writeRunningJob(null)
+    const kept = normalizeSegments(ended.segments)
+    workspace.load(kept, { jobId: ended.id, editedAt: ended.edited_at })
+    flash(kept.length ? `Transcription cancelled. Kept ${kept.length} segment${kept.length === 1 ? '' : 's'} transcribed so far.` : 'Transcription cancelled before any speech was transcribed.', 6000)
+  }
   const jobRef = useRef(job)
   jobRef.current = job
   useEffect(() => {
@@ -200,7 +214,7 @@ export default function App() {
         const updated = { ...next, id: String(next.id ?? job.id) } as Job
         setJob(updated)
         if (updated.status === 'failed') { writeRunningJob(null); setBusy(false); setError(prettyError(new Error(String(updated.error || 'Transcription failed.')))) }
-        if (updated.status === 'cancelled') { setBusy(false); writeRunningJob(null); const kept = normalizeSegments(updated.segments); workspace.load(kept, { jobId: updated.id, editedAt: updated.edited_at }); flash(kept.length ? `Transcription cancelled. Kept ${kept.length} segment${kept.length === 1 ? '' : 's'} transcribed so far.` : 'Transcription cancelled before any speech was transcribed.', 6000) }
+        if (updated.status === 'cancelled') showCancelled(updated)
         if (/^(queued|running)$/.test(updated.status)) timer = window.setTimeout(poll, 1000)
       } catch (e) {
         if (cancelled) return
@@ -215,8 +229,8 @@ export default function App() {
   const hydratedJobId = useRef<string | null>(null)
   useEffect(() => {
     if (!done || !job) return
-    writeRunningJob(null); setBusy(false)
     if (hydratedJobId.current === job.id) return
+    writeRunningJob(null); setBusy(false); setUnsavedRecording(null)
     hydratedJobId.current = job.id
     const rows = jobRows(job)
     if (rows.length) workspace.load(rows, { jobId: job.id, editedAt: job.edited_at ?? null })
@@ -227,6 +241,7 @@ export default function App() {
     if (health === 'checking' || draftsChecked.current) return
     draftsChecked.current = true
     readDrafts().forEach(async draft => {
+      if (projectOf(draft.jobId)) { offerDraft(draft); return }
       const found = health === 'online' ? await api<Job>(`/api/jobs/${encodeURIComponent(draft.jobId)}`).catch(() => null) : null
       if (found && sameTranscript(jobRows(found), draft.segments)) dropDraft(draft.jobId)
       else offerDraft(draft)
@@ -234,10 +249,24 @@ export default function App() {
   }, [health])
   const draft = drafts[0]
   const discardDraft = () => { if (draft) { dropDraft(draft.jobId); forgetDraft(draft.jobId) } }
+  // Restoring replaces the workspace, so work that exists only there needs a yes first.
+  const requestRestoreDraft = () => { if (locked) return; if (unsavedRecording || (projectDirty && file) || workspace.pendingEdits()?.local) setDraftConfirm(true); else void restoreDraft() }
   const restoreDraft = async () => {
-    if (!draft) return
+    setDraftConfirm(false)
+    if (!draft || locked) return
+    const fromProject = projectOf(draft.jobId)
+    if (fromProject) {
+      const project = (await readProjects().catch(() => [])).find(item => item.id === fromProject)
+      if (jobRef.current && isActive(jobRef.current.status)) return
+      if (project) { await restoreProject(project, draft); return }
+      clearWorkspace(); workspace.load(draft.baseline, { projectId: fromProject, unsaved: draft.segments }); workspaceNames.load(draft.names); forgetDraft(draft.jobId)
+      flash('Restored the unsaved text. Its audio was not saved, so choose the file again to play it.', 7000); return
+    }
     // The saved job brings its speaker names, file name and AI results. Without it only the text can be recovered.
     const found = await api<Job>(`/api/jobs/${encodeURIComponent(draft.jobId)}`).catch(() => null)
+    if (jobRef.current && isActive(jobRef.current.status)) return  // a run started while this was loading
+    // Audio in the workspace belongs to another file unless this draft is the transcript already on screen.
+    if (jobRef.current?.id !== draft.jobId) clearWorkspace(); else workspace.load([], { settled: true })
     // The job is loaded from the draft here, so the effect above must not overwrite the edits.
     hydratedJobId.current = draft.jobId
     setJob({ ...(found ?? { id: draft.jobId, status: 'completed' }), segments: draft.baseline })
@@ -246,17 +275,18 @@ export default function App() {
     flash('Restored unsaved edits.')
   }
   const emptyWorkspace = () => { setError(''); setJob(null); workspace.load([]); workspaceNames.load(); setProjectId(''); setProjectName(''); setDraftOnlyJob(false) }
-  const applyFile = (f: File) => { emptyWorkspace(); setFile(f); setProjectDirty(true); setAudioUrl(URL.createObjectURL(f)); setPendingFile(null); setHeldRecording(held => held === f ? null : held) }
+  const applyFile = (f: File) => { emptyWorkspace(); setUnsavedRecording(recordings.current.has(f) ? f : null); setFile(f); setProjectDirty(true); setAudioUrl(URL.createObjectURL(f)); setPendingFile(null); setHeldRecording(held => held === f ? null : held) }
   const selectFile = (f?: File) => { if (!f || isProcessing) return; if (!isAcceptedMediaFile(f, mediaCaps)) { setError(f.size === 0 ? 'This file is empty. Choose a recording that contains audio.' : 'Choose an audio or video file such as WAV, MP3, M4A, FLAC, OGG, or MOV.'); return }; if (file && projectDirty) { setPendingFile(f); return }; applyFile(f) }
-  // A recording exists nowhere else, so it is kept until it is used, downloaded or discarded.
-  const addRecording = (recorded: File) => { setHeldRecording(recorded); selectFile(recorded) }
+  // A recording exists nowhere else, so it is kept until it is used or discarded, and the page asks before closing.
+  const addRecording = (recorded: File) => { recordings.current.add(recorded); setHeldRecording(recorded); selectFile(recorded) }
   useEffect(() => {
-    if (!heldRecording) return
+    if (!heldRecording && !unsavedRecording) return
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [heldRecording])
-  const removeCurrentFile = () => { emptyWorkspace(); setFile(null); setProjectDirty(false); setAudioUrl(''); setRemoveConfirm(false) }
+  }, [heldRecording, unsavedRecording])
+  const clearWorkspace = () => { emptyWorkspace(); setFile(null); setProjectDirty(false); setAudioUrl(''); setUnsavedRecording(null) }
+  const removeCurrentFile = () => { clearWorkspace(); setRemoveConfirm(false) }
   const requestRemoveFile = () => { if (projectDirty && file) setRemoveConfirm(true); else removeCurrentFile() }
   const onDrop = (e: DragEvent) => { e.preventDefault(); setDragging(false); if (!locked) selectFile(e.dataTransfer.files[0]) }
   const loadModel = async () => { setModelLoading(true); setError(''); try { await api('/api/models/load', sendJson('POST', { model, compute_type: effectiveCompute, runtime: selectedRuntime })); await refresh(); flash('Model is ready on this Mac.') } catch(e) { setError(prettyError(e)) } finally { setModelLoading(false) } }
@@ -273,15 +303,24 @@ export default function App() {
   const performTranscribe = async (forcedLanguage?: string) => {
     if (!file) { inputRef.current?.click(); return }
     if (health === 'offline') { setError('The local transcription service is offline. Start the backend and try again.'); return }
-    setBusy(true); setError(''); setNotice(''); workspace.load([]); workspaceNames.load(); setJob(null); setProjectDirty(true)
+    setBusy(true); setError(''); setNotice(''); if (!segments.length) setJob(null)
     const sentLanguage = caps.languageHint === 'auto' ? 'auto' : (forcedLanguage ?? language)
     const body = new FormData(); body.append('file', file); body.append('model', model); body.append('runtime', selectedRuntime); body.append('compute_type', effectiveCompute); if (sentLanguage !== 'auto') body.append('language', sentLanguage); if (caps.beamSize) body.append('beam_size', String(beam)); if (caps.vad) body.append('vad_filter', String(vad)); if (caps.initialPrompt) body.append('initial_prompt', prompt); body.append('diarize', String(effectiveSpeakerSupport.available && labelSpeakers)); if (task === 'translate') body.append('task', task); if (keepAudio) body.append('keep_audio', 'true')
-    try { const result: any = await api('/api/jobs', { method: 'POST', body }); const normalized = { ...result, id: String(result.id ?? result.job_id ?? result.job?.id ?? ''), status: String(result.status ?? result.job?.status ?? 'queued'), task } as Job; if (!normalized.id) throw new Error('The server started the job but did not return an ID.'); hydratedJobId.current = null; writeRunningJob({ id: normalized.id, language: sentLanguage }); setPollingPaused(false); setRunLanguage(sentLanguage); setDraftOnlyJob(false); if (forcedLanguage !== undefined) setSettings(current => ({ ...current, language: forcedLanguage })); setJob(normalized) } catch(e) { setError(prettyError(e)); setBusy(false) }
+    try { const result: any = await api('/api/jobs', { method: 'POST', body }); const normalized = { ...result, id: String(result.id ?? result.job_id ?? result.job?.id ?? ''), status: String(result.status ?? result.job?.status ?? 'queued'), task } as Job; if (!normalized.id) throw new Error('The server started the job but did not return an ID.'); hydratedJobId.current = null; workspace.load([]); workspaceNames.load(); setProjectDirty(true); writeRunningJob({ id: normalized.id, language: sentLanguage }); setPollingPaused(false); setRunLanguage(sentLanguage); setDraftOnlyJob(false); if (forcedLanguage !== undefined) setSettings(current => ({ ...current, language: forcedLanguage })); setJob(normalized) } catch(e) { setError(prettyError(e)); setBusy(false); void refresh() }  // the transcript on screen stays: no run replaced it
   }
-  const cancelJob = async () => { if (!job?.id) return; try { const next: any = await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }); setJob(prev => ({ ...(prev ?? {}), ...next, id: String(next.id ?? job.id) } as Job)) } catch (e) { setError(prettyError(e)) } }
+  const cancelJob = async () => { if (!job?.id) return; try { const next: any = await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }); const updated = { ...job, ...next, id: String(next.id ?? job.id) } as Job; setJob(updated); if (updated.status === 'cancelled') showCancelled(updated) /* it had not started, so it ends at once */ } catch (e) { setError(prettyError(e)) } }
   const transcribe = (forcedLanguage?: string) => { if (locked) return; if (!file) { inputRef.current?.click(); return }; if (segments.length) { setRerunLanguage(forcedLanguage); setRerunConfirm(true); return }; void performTranscribe(forcedLanguage) }
   const retryPolling = () => { setError(''); setPollingPaused(false); setBusy(true) }
-  const filtered = useMemo(() => { const term = query.trim() ? query.toLowerCase() : ''; return term ? panelSegments.filter(s => s.text.toLowerCase().includes(term)) : panelSegments }, [panelSegments, query])
+  // A line found by the search stays listed while it is corrected, even once it no longer matches.
+  const found = useRef({ search: '', ids: new Set<string>() })
+  const filtered = useMemo(() => {
+    const term = query.trim() ? query.toLowerCase() : '', search = `${historyOpen}:${shownJob?.id}:${term}`
+    if (found.current.search !== search) found.current = { search, ids: new Set() }
+    if (!term) return panelSegments
+    const { ids } = found.current
+    panelSegments.forEach(s => { if (s.text.toLowerCase().includes(term)) ids.add(s.id) })
+    return panelSegments.filter(s => ids.has(s.id))
+  }, [panelSegments, query, historyOpen, shownJob?.id])
   // Edits made in the workspace also change the open project's saved copy, so mark it.
   useEffect(() => { if (workspace.canUndo) setProjectDirty(true) }, [segments])
   const renameSpeaker = (label: string, name: string) => { naming.rename(label, name); if (!historyOpen) setProjectDirty(true) }
@@ -346,6 +385,7 @@ export default function App() {
   const copyAi = async (text: string) => { try { await navigator.clipboard.writeText(text); flash('AI result copied to clipboard.') } catch { setError('Clipboard access was blocked by the browser.') } }
   const copy = async () => { try { await navigator.clipboard.writeText(toTxt(panelSegments, panelNames)); flash('Transcript copied to clipboard.') } catch { setError('Clipboard access was blocked by the browser.') } }
   const refreshProjects = async () => { setProjectListLoading(true); setProjectError(''); try { setProjectList(await readProjects()) } catch (e) { setProjectError(prettyError(e)) } finally { setProjectListLoading(false) } }
+  const projectSettings = { ...settings, translate, labelSpeakers }
   const beginSave = () => {
     if (!file) { setError('Choose an audio file before saving a project.'); return }
     if (running || busy || modelLoading) { setError('Wait for the current operation to finish before saving this project.'); return }
@@ -359,20 +399,21 @@ export default function App() {
     savingRef.current = true; setSavingProject(true)
     try {
       const previous = projectId ? projectList.find(p=>p.id===projectId) : undefined
-      const project: Project = { id: projectId || (crypto.randomUUID?.() ?? `project-${Date.now()}-${Math.random().toString(36).slice(2)}`), schemaVersion: 1, name, audio: file.slice(0,file.size,file.type || 'application/octet-stream'), fileName: file.name, mimeType: file.type || 'application/octet-stream', settings, segments: segments.map(({id,start,end,text,speaker})=>({id,start,end,text,...(speaker?{speaker}:{})})), speakerNames: cleanSpeakerNames(speakerNames), createdAt: previous?.createdAt ?? Date.now(), savedAt: Date.now(), duration: workspacePlayer.duration || undefined }
-      await writeProject(project); setProjectId(project.id); setProjectName(name); setProjectDirty(false); setSaveOpen(false); flash('Project saved in this browser on this Mac.'); await refreshProjects()
+      const project: Project = { id: projectId || (crypto.randomUUID?.() ?? `project-${Date.now()}-${Math.random().toString(36).slice(2)}`), schemaVersion: 1, name, audio: file.slice(0,file.size,file.type || 'application/octet-stream'), fileName: file.name, mimeType: file.type || 'application/octet-stream', settings: projectSettings, segments: segments.map(({id,start,end,text,speaker})=>({id,start,end,text,...(speaker?{speaker}:{})})), speakerNames: cleanSpeakerNames(speakerNames), createdAt: previous?.createdAt ?? Date.now(), savedAt: Date.now(), duration: workspacePlayer.duration || undefined }
+      await writeProject(project); workspace.savedAsProject(project.id); setUnsavedRecording(null); setProjectId(project.id); setProjectName(name); setProjectDirty(false); setSaveOpen(false); flash('Project saved in this browser on this Mac.'); await refreshProjects()
     } catch (e) { const message = e instanceof DOMException && e.name === 'QuotaExceededError' ? 'Browser storage is full. Delete an older project or free space, then try again.' : prettyError(e); setProjectError(message) } finally { savingRef.current = false; setSavingProject(false) }
   }
   const openLibrary = async () => { if (isProcessing) { setError('Wait for the current operation to finish before opening a project.'); return }; setLibraryOpen(true); setError(''); await refreshProjects() }
   const activateProject = (project: Project) => { if (isProcessing) { setError('Wait for the current operation to finish before opening a project.'); return }; setLibraryOpen(false); if (projectDirty && file) setPendingOpen(project); else void restoreProject(project) }
-  const restoreProject = async (project: Project) => {
+  const restoreProject = async (project: Project, recovered = drafts.find(item => project.id && item.jobId === projectKey(project.id))) => {
     try {
       if (project.schemaVersion !== 1 || !(project.audio instanceof Blob) || !project.settings || !Array.isArray(project.segments)) throw new Error('This saved project uses an unsupported or incomplete format.')
       const restoredFile = new File([project.audio], project.fileName, {type:project.mimeType})
-      emptyWorkspace(); setAudioUrl(URL.createObjectURL(project.audio)); setFile(restoredFile); workspace.load(normalizeSegments(project.segments)); workspaceNames.load(project.speakerNames); setBusy(false); setPollingPaused(false); setDraftOnlyJob(false)
+      emptyWorkspace(); setAudioUrl(URL.createObjectURL(project.audio)); setFile(restoredFile); setUnsavedRecording(null); workspace.load(normalizeSegments(project.segments), { projectId: project.id || `import-${Date.now()}`, names: project.speakerNames, unsaved: recovered?.segments }); workspaceNames.load(recovered?.names ?? project.speakerNames); setBusy(false); setPollingPaused(false); setDraftOnlyJob(false)
       if (!models.some(item=>item.id===project.settings.model) && REPOSITORY_ID.test(project.settings.model)) rememberCustomModel(project.settings.model)
-      setSettings({ ...project.settings })
-      setProjectId(project.id); setProjectName(project.name); setProjectDirty(false); setPendingOpen(null); setLibraryOpen(false); setError(''); flash(project.id ? `Opened “${project.name}” from local browser storage.` : `Imported “${project.name}” from a project file. Save it to keep a copy in this browser.`)
+      const { translate: savedTranslate, labelSpeakers: savedLabels, ...runSettings } = project.settings
+      setSettings(runSettings); setTranslate(savedTranslate ?? false); setLabelSpeakers(savedLabels ?? false)
+      setProjectId(project.id); setProjectName(project.name); setProjectDirty(Boolean(recovered)); setPendingOpen(null); setLibraryOpen(false); setError(''); if (recovered) forgetDraft(recovered.jobId); flash(recovered ? `Opened “${project.name}” with the unsaved edits from your last visit. Save changes to keep them.` : project.id ? `Opened “${project.name}” from local browser storage.` : `Imported “${project.name}” from a project file. Save it to keep a copy in this browser.`)
     } catch (e) { setError(prettyError(e)); setPendingOpen(null) }
   }
   const exportProjectFile = () => {
@@ -382,9 +423,9 @@ export default function App() {
       const name = projectName.trim() || file.name.replace(/\.[^.]+$/, '')
       const saved = projectId ? projectList.find(p=>p.id===projectId) : undefined
       const blob = encodeProjectFile({ name, createdAt: saved?.createdAt ?? Date.now(), savedAt: Date.now(), duration: workspacePlayer.duration || undefined,
-        settings, segments: segments.map(({start,end,text,speaker})=>({start,end,text,...(speaker?{speaker}:{})})), speakerNames: cleanSpeakerNames(speakerNames),
+        settings: projectSettings, segments: segments.map(({start,end,text,speaker})=>({start,end,text,...(speaker?{speaker}:{})})), speakerNames: cleanSpeakerNames(speakerNames),
         audio: file, fileName: file.name, mimeType: file.type || 'application/octet-stream' })
-      saveBlob(blob, projectFileName(name))
+      saveBlob(blob, projectFileName(name)); setUnsavedRecording(null)
       flash(`Exported “${name}” as a project file.`)
     } catch (e) { setError(e instanceof ProjectFileError ? e.message : prettyError(e)) }
   }
@@ -411,14 +452,17 @@ export default function App() {
   const beforeRead = async () => { await Promise.all([saved.flush(), savedNames.flush(), workspace.flush(), workspaceNames.flush()]) }
   const openHistoryJob = (found: Record<string, unknown>) => {
     const next = { ...found, id: String(found.id ?? '') } as Job
+    // Reopening the transcript on screen must not drop edits the engine has not taken, such as those in a conflict.
+    if (saved.pendingEdits()?.jobId === next.id) return
     setViewed(next); setQuery(''); setActiveSegmentId(null)
-    const kept = drafts.find(item => item.jobId === next.id)
+    const inWorkspace = workspace.pendingEdits()
+    const kept = inWorkspace?.jobId === next.id ? inWorkspace : drafts.find(item => item.jobId === next.id)
     if (kept) { saved.load(kept.baseline, { jobId: next.id, editedAt: kept.editedAt ?? null, unsaved: kept.segments }); forgetDraft(next.id); flash('Your unsaved edits to this transcript are back. Undo removes them.', 7000) }
     else saved.load(normalizeSegments(next.segments), { jobId: next.id, editedAt: next.edited_at ?? null })
     savedNames.load(next.speaker_names)
   }
   // Another window saved this transcript first, and the person chose its version.
-  const reloadTranscript = async () => { if (!shownJob?.id) return; try { const found = await api<Job>(`/api/jobs/${encodeURIComponent(shownJob.id)}`); updateJob(found.id, prev => ({ ...prev, ...found })); transcript.load(jobRows(found), { jobId: found.id, editedAt: found.edited_at ?? null }) } catch (e) { setError(prettyError(e)) } }
+  const reloadTranscript = async () => { if (!shownJob?.id) return; try { const found = await api<Job>(`/api/jobs/${encodeURIComponent(shownJob.id)}`); updateJob(found.id, prev => ({ ...prev, ...found })); const version = { jobId: found.id, editedAt: found.edited_at ?? null, settled: true }; transcript.load(jobRows(found), version); if (historyOpen && job?.id === found.id) workspace.load(jobRows(found), version) } catch (e) { setError(prettyError(e)) } }
   const restoreOriginal = async () => {
     setRestoreConfirm(false)
     if (!shownJob?.id) return
@@ -427,7 +471,8 @@ export default function App() {
       const found = await api<Job>(`/api/jobs/${encodeURIComponent(shownJob.id)}/restore`, { method: 'POST' })
       const rows = normalizeSegments(found.segments)
       updateJob(shownJob.id, prev => ({ ...prev, segments: rows, edited_at: null }))
-      transcript.load(rows, { jobId: shownJob.id, editedAt: null }); if (historyOpen && job?.id === shownJob.id) workspace.load(rows, { jobId: job.id, editedAt: null })
+      const version = { jobId: shownJob.id, editedAt: null, settled: true }
+      transcript.load(rows, version); if (historyOpen && job?.id === shownJob.id) workspace.load(rows, version)
       flash('The original transcript is back.')
     } catch (e) { setError(prettyError(e)) }
   }
@@ -479,6 +524,7 @@ export default function App() {
     {error&&<div className="alert error-alert" role="alert"><div><strong>Something needs attention</strong><span>{error}</span></div><button className="icon-button" onClick={()=>setError('')} aria-label="Dismiss error"><X size={16}/></button></div>}
     {notice&&<div className="alert success-alert" role="status"><Check size={16}/>{notice}</div>}
   </>
+  const recordingWarning = unsavedRecording ? ' The recording in the workspace is not saved anywhere else and will be lost.' : ''
   const engineText = health==='online'?'Local engine ready':health==='offline'?'Engine offline':'Connecting to engine…'
   return <div className="app-shell">
     <aside className="sidebar">
@@ -503,24 +549,25 @@ export default function App() {
               {workspacePlayer.src&&<AudioPlayer player={workspacePlayer} name={workspaceFilename}/>}
               {audioUrl&&file&&<Waveform file={file} segments={segments} duration={workspacePlayer.duration} currentTime={workspacePlayer.currentTime} onSeek={workspacePlayer.seek}/>}
             </div>
-            <ConfigPanel settings={settings} onChange={changeSettings} models={models} computeTypes={computeTypes} languages={languages} beamMax={beamMax} languageHint={languageHint} onLanguage={changeLanguage} translate={translate} onTranslate={setTranslate} keepAudio={keepAudio} onKeepAudio={setKeepAudio} labelSpeakers={labelSpeakers} speakerSupport={effectiveSpeakerSupport} onLabelSpeakers={setLabelSpeakers} onAddModel={addCustomModel} disabled={isProcessing} offline={health==='offline'} loaded={modelIsLoaded} loading={modelLoading} onLoad={()=>void loadModel()}/>
+            <ConfigPanel settings={settings} onChange={changeSettings} models={models} computeTypes={computeTypes} languages={languages} beamMax={beamMax} languageHint={languageHint} onLanguage={changeLanguage} translate={translate} onTranslate={value=>{setTranslate(value);setProjectDirty(true)}} keepAudio={keepAudio} onKeepAudio={setKeepAudio} labelSpeakers={labelSpeakers} speakerSupport={effectiveSpeakerSupport} onLabelSpeakers={setLabelSpeakers} onAddModel={addCustomModel} disabled={isProcessing} offline={health==='offline'} loaded={modelIsLoaded} loading={modelLoading} onLoad={()=>void loadModel()}/>
             <div className="run-dock">
             {!historyOpen&&messages}
             <div className="run-row"><div className="run-note"><ShieldCheck size={15}/><span>Processing happens entirely on this device</span></div><button className="button-primary" onClick={()=>pollingPaused?retryPolling():transcribe()} disabled={(locked&&!pollingPaused)||(!file&&!pollingPaused)||engineBusy} title={engineBusy?'The engine is busy with other jobs. Wait until a slot is free.':undefined}>{pollingPaused?<Activity size={16}/>:busy?<LoaderCircle size={16} className="spin"/>:<Mic2 size={16}/>}{pollingPaused?'Retry status check':busy?'Transcribing…':engineBusy?'Engine busy':'Transcribe audio'}{!busy&&!pollingPaused&&!engineBusy&&<span className="shortcut">⌘ ↵</span>}</button></div>
             </div>
             {engineBusy&&<p className="field-hint engine-busy-note">The local engine is at its job limit. Wait for a transcription to finish.</p>}
             {batchRunning&&<p className="field-hint batch-running-note">A batch is running. Wait for it to finish, or cancel it in the batch queue, before transcribing a single file.</p>}
-            {draft&&<div className="alert success-alert" role="status"><div><strong>Recovered unsaved edits</strong><span>Restore them to keep working, or discard this draft.</span></div><button className="button-secondary" onClick={()=>void restoreDraft()}>Restore</button><button className="button-secondary" onClick={discardDraft}>Discard</button></div>}
+            {draft&&<div className="alert success-alert" role="status"><div><strong>Recovered unsaved edits</strong><span>Restore them to keep working, or discard this draft.</span></div><button className="button-secondary" onClick={requestRestoreDraft} disabled={locked} title={locked?'Wait for the current work to finish.':undefined}>Restore</button><button className="button-secondary" onClick={discardDraft}>Discard</button></div>}
             {modelsError&&health==='online'&&<p className="subtle-error">Model list unavailable. Showing common models.</p>}
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
-          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } dropDraft(id); forgetDraft(id) }}/>}
+          {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} beforeRead={beforeRead} messages={messages} onOpen={openHistoryJob} onDeleted={id => { if (viewed?.id === id) { setViewed(null); saved.discard() } if (job?.id === id) { workspace.detach(); updateJob(id, prev => ({ ...prev, has_audio: false })) } dropDraft(id); forgetDraft(id) }}/>}
           <section className="panel transcript-panel" aria-labelledby="transcript-heading"><div className="transcript-head"><div className="transcript-title"><h2 id="transcript-heading">{historyOpen ? 'Saved transcript' : 'Transcript'}</h2>{panelSegments.length>0&&<span className="segment-count">{panelSegments.length} segments</span>}{shownJob?.task==='translate'&&<span className="segment-count">Translated to English</span>}</div><div className="output-actions"><button className="icon-button" disabled={!panelSegments.length} onClick={copy} title="Copy transcript" aria-label="Copy transcript"><Copy size={16}/></button><ExportMenu rows={panelSegments} names={panelNames} filename={panelFilename} onError={e=>setError(prettyError(e))}/></div></div>
               {historyOpen&&viewed&&(viewed.has_audio
                 ? <div className="saved-audio"><AudioPlayer player={savedPlayer} name={viewedName}/><button type="button" className="icon-button" onClick={()=>setAudioConfirm(true)} aria-label="Delete the kept audio" title="Delete the kept audio"><Trash2 size={16}/></button></div>
                 : <div className="history-banner"><HardDrive size={14}/><span>The audio was not kept, so there is no playback. Turn on “Keep the audio in History” before a run to keep it.</span></div>)}
               {(!historyOpen||viewed)&&<AiModes support={effectiveAiSupport} ready={aiReady} mode={aiMode} result={aiMode==='off'?undefined:aiResultFor(aiMode)} stale={aiStale(aiMode)} pending={Boolean(aiCurrentKey)&&aiBusy.includes(aiCurrentKey)} error={aiCurrentKey&&aiError?.key===aiCurrentKey?aiError.message:''} saved={shownJob?.ai_results?.map(item=>item.mode)} onSelect={selectAiMode} onRun={()=>{if(aiMode!=='off')void runAi(aiMode)}} onCancel={()=>cancelAi(aiMode)} onCopy={text=>void copyAi(text)} onSeek={player.src?player.playAt:undefined} onUseName={useSuggestedName} namedLabels={panelNames}/>}
               {!panelRunning&&diarizationReport?.status==='failed'&&<div className="speaker-failure"><strong>Speaker labels could not be produced.</strong><span>{diarizationReport.reason || 'No reason was given.'}</span><span>The transcript is still usable.</span></div>}
+              {!panelRunning&&audioDamaged&&<div className="speaker-failure" role="note"><strong>Some of this recording could not be read.</strong><span>{audioDamaged}</span></div>}
               {ignoredNotice&&<p className="field-hint ignored-controls-note" role="status">{ignoredNotice}</p>}
               {!historyOpen&&done&&runLanguage==='auto'&&detectedCode&&<p className="field-hint detected-language">Detected: {languageName(detectedCode)}</p>}
               {languageMismatch&&<div className="language-note"><span>{`Auto-detect chose ${languageName(detectedCode)}, but your default is ${languageName(defaultLanguage)}. Check the transcript, or re-run in ${languageName(defaultLanguage)}.`}</span><button className="button-secondary" onClick={()=>transcribe(defaultLanguage)} disabled={locked||!file}>Re-run in {languageName(defaultLanguage)}</button></div>}
@@ -558,16 +605,20 @@ export default function App() {
       <div className="dialog-actions library-actions"><span className="storage-location"><HardDrive size={14}/> Browser storage on this Mac</span><button type="button" className="button-secondary" onClick={()=>setLibraryOpen(false)}>Close</button></div>
     </Modal>
     <Modal open={Boolean(pendingOpen)} title="Replace the current workspace?" onClose={()=>setPendingOpen(null)}>
-      <p className="dialog-copy">There are unsaved changes in the current workspace. Opening “{pendingOpen?.name}” will replace them. Choose Keep working if you want to save the current work first.</p>
+      <p className="dialog-copy">There are unsaved changes in the current workspace. Opening “{pendingOpen?.name}” will replace them. Choose Keep working if you want to save the current work first.{recordingWarning}</p>
       <div className="dialog-actions"><button className="button-secondary" onClick={()=>setPendingOpen(null)}>Keep working</button><button className="button-danger" onClick={()=>pendingOpen&&void restoreProject(pendingOpen)}>Discard and open</button></div>
     </Modal>
     <Modal open={Boolean(pendingFile)} title="Replace the current workspace?" onClose={()=>setPendingFile(null)}>
-      <p className="dialog-copy">Unsaved transcript edits and settings will be discarded when you replace this audio with “{pendingFile?.name}”. Cancel and save a project first if you want to keep them.{pendingFile&&pendingFile===heldRecording?' Cancelling also keeps the recording.':''}</p>
+      <p className="dialog-copy">Unsaved transcript edits and settings will be discarded when you replace this audio with “{pendingFile?.name}”. Cancel and save a project first if you want to keep them.{pendingFile&&pendingFile===heldRecording?' Cancelling also keeps the recording.':''}{recordingWarning}</p>
       <div className="dialog-actions"><button className="button-secondary" onClick={()=>setPendingFile(null)}>Keep current audio</button><button className="button-danger" onClick={()=>pendingFile&&applyFile(pendingFile)}>Discard changes and replace audio</button></div>
     </Modal>
     <Modal open={removeConfirm} title="Remove this audio?" onClose={()=>setRemoveConfirm(false)}>
-      <p className="dialog-copy">This removes the current audio and discards unsaved transcript edits and settings from the workspace. Any saved project remains in the local library.</p>
+      <p className="dialog-copy">This removes the current audio and discards unsaved transcript edits and settings from the workspace. Any saved project remains in the local library.{recordingWarning}</p>
       <div className="dialog-actions"><button className="button-secondary" onClick={()=>setRemoveConfirm(false)}>Keep working</button><button className="button-danger" onClick={removeCurrentFile}>Discard changes and remove audio</button></div>
+    </Modal>
+    <Modal open={draftConfirm} title="Replace the current workspace?" onClose={()=>setDraftConfirm(false)}>
+      <p className="dialog-copy">Restoring the recovered edits replaces the audio, unsaved edits and settings in the workspace now. Save a project first if you want to keep them.{recordingWarning}</p>
+      <div className="dialog-actions"><button className="button-secondary" onClick={()=>setDraftConfirm(false)}>Keep working</button><button className="button-danger" onClick={()=>void restoreDraft()}>Discard and restore</button></div>
     </Modal>
     <Modal open={rerunConfirm} title="Run transcription again?" onClose={()=>setRerunConfirm(false)}>
       <p className="dialog-copy">A new run replaces the current transcript and any edits in this workspace. The last saved project version stays unchanged. Save the current work first if you want to keep it.</p>

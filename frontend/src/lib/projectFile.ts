@@ -16,12 +16,13 @@ const MAGIC = 'STTPRJ01'
 const HEADER_BYTES = MAGIC.length + 4
 const MAX_MANIFEST_BYTES = 1024 * 1024
 const MAX_SEGMENTS = 100_000
-const MAX_SEGMENT_TEXT = 20_000
+const MAX_SEGMENT_TEXT = MAX_MANIFEST_BYTES  // an untimed engine returns a whole recording as one segment
+const MAX_NAME = 100
 const MAX_SPEAKER_LABEL = 64
 export const MAX_SPEAKER_NAME = 60
 const MAX_SPEAKERS = 100
 
-export type ProjectSettings = { model: string; compute: string; language: string; beam: number; vad: boolean; prompt: string }
+export type ProjectSettings = { model: string; compute: string; language: string; beam: number; vad: boolean; prompt: string; translate?: boolean; labelSpeakers?: boolean }
 export type ProjectSegment = { start: number; end: number; text: string; speaker?: string }
 
 export type ProjectFileManifest = {
@@ -54,6 +55,8 @@ export type ProjectFileInput = {
   mimeType: string
 }
 
+const shortName = (name: string) => [...name.trim()].slice(0, MAX_NAME).join('').trim() || 'Untitled project'
+
 export function projectFileName(name: string): string {
   const base = name.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120).trim() || 'project'
   return `${base}${PROJECT_FILE_EXTENSION}`
@@ -63,7 +66,7 @@ export function encodeProjectFile(input: ProjectFileInput, exportedAt: number = 
   const manifest: ProjectFileManifest = {
     format: 'stt-studio-project',
     version: 1,
-    name: input.name,
+    name: shortName(input.name),
     createdAt: input.createdAt,
     savedAt: input.savedAt,
     exportedAt,
@@ -73,6 +76,7 @@ export function encodeProjectFile(input: ProjectFileInput, exportedAt: number = 
     segments: input.segments.map(({ start, end, text, speaker }) => ({ start, end, text, ...(speaker ? { speaker } : {}) })),
     speakerNames: input.speakerNames ?? {},
   }
+  validateManifest(manifest)  // never write a file this app would refuse to open
   const json = new TextEncoder().encode(JSON.stringify(manifest))
   if (json.byteLength > MAX_MANIFEST_BYTES) throw new ProjectFileError('This project has too much transcript text to export as one file.')
   const header = new Uint8Array(HEADER_BYTES)
@@ -120,7 +124,7 @@ export function validateManifest(value: unknown): ProjectFileManifest {
   const validated: ProjectFileManifest = {
     format: 'stt-studio-project',
     version: 1,
-    name: expectString(m.name, 'project name', 200, 1).trim(),
+    name: shortName(expectString(m.name, 'project name', 1000, 1)),
     createdAt: expectNumber(m.createdAt, 'creation time', 0, Number.MAX_SAFE_INTEGER),
     savedAt: expectNumber(m.savedAt, 'save time', 0, Number.MAX_SAFE_INTEGER),
     exportedAt: expectNumber(m.exportedAt, 'export time', 0, Number.MAX_SAFE_INTEGER),
@@ -137,6 +141,8 @@ export function validateManifest(value: unknown): ProjectFileManifest {
       beam: expectNumber(settings.beam, 'beam size', 1, 20),
       vad: typeof settings.vad === 'boolean' ? settings.vad : fail('The project file has an invalid VAD setting.'),
       prompt: expectString(settings.prompt, 'vocabulary hint', 2000),
+      ...(typeof settings.translate === 'boolean' ? { translate: settings.translate } : {}),
+      ...(typeof settings.labelSpeakers === 'boolean' ? { labelSpeakers: settings.labelSpeakers } : {}),
     },
     segments,
     ...(speakerNames !== undefined ? { speakerNames } : {}),

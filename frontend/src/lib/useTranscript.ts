@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, sendJson } from './api'
-import { dropDraft, saveDraft, type Draft } from './session'
+import { dropDraft, projectKey, saveDraft, type Draft } from './session'
 import { sameTranscript, toStored, type Segment } from './transcript'
 
 const SAVE_DELAY_MS = 800
@@ -9,16 +9,21 @@ const RETRY_MS = 15_000
 const TYPING_PAUSE_MS = 1200  // edits to one line closer together than this undo as one step
 const UNDO_LIMIT = 100
 
+type Names = Record<string, string>
+const flat = (names: Names) => JSON.stringify(Object.entries(names).filter(([, name]) => name.trim()).sort())
+
 export type SaveState = 'clean' | 'pending' | 'saving' | 'saved' | 'failed' | 'conflict' | 'gone'
 // The copy the engine holds. `editedAt` is sent back on save, so a newer edit from another window is not overwritten.
-type Stored = { jobId: string; rows: Segment[]; editedAt: number | null | undefined }
-type Load = { jobId?: string; editedAt?: number | null; unsaved?: Segment[] }
+// A saved project (`local`) is never sent to the engine: its edits are only kept as a draft until the person saves it.
+type Stored = { local?: boolean; names?: string; jobId: string; rows: Segment[]; editedAt: number | null | undefined }
+// `settled`: the person chose this version, so edits in conflict with it can go.
+type Load = { projectId?: string; names?: Names; settled?: boolean; jobId?: string; editedAt?: number | null; unsaved?: Segment[] }
 type History = { past: Segment[][]; rows: Segment[]; future: Segment[][] }
 
 /** One editable transcript: its lines, undo and redo, and saving to the engine shortly after each change.
  *  Until a save succeeds the edits are also kept in this browser. `onLost` reports edits that could not be saved after
  *  another transcript was opened, so they can be offered for recovery. */
-export function useTranscript(onSaved: (jobId: string, rows: Segment[], editedAt: number) => void, onLost: (draft: Draft) => void) {
+export function useTranscript(onSaved: (jobId: string, rows: Segment[], editedAt: number) => void, onLost: (draft: Draft) => void, names: Names = {}) {
   const [history, setHistory] = useState<History>({ past: [], rows: [], future: [] })
   const [saveState, setSaveState] = useState<SaveState>('clean')
   const [editedAt, setEditedAt] = useState<number | null>(null)
@@ -31,17 +36,23 @@ export function useTranscript(onSaved: (jobId: string, rows: Segment[], editedAt
   const [saves, setSaves] = useState(0)
   const drafted = useRef('')  // the job whose draft this editor wrote
   latest.current = history.rows
+  const latestNames = useRef(names)
+  latestNames.current = names
+  const nameKey = flat(names)
   const saveBlocked = useRef(saveState)
   saveBlocked.current = saveState
 
   const keepDraft = useCallback((target: Stored, rows: Segment[]): Draft => {
-    const draft = { jobId: target.jobId, baseline: target.rows, segments: rows, savedAt: Date.now(), editedAt: target.editedAt }
+    const draft = { jobId: target.jobId, baseline: target.rows, segments: rows, savedAt: Date.now(), editedAt: target.editedAt, ...(target.local ? { names: latestNames.current } : {}) }
     drafted.current = target.jobId; saveDraft(draft)
     return draft
   }, [])
 
+  const unchanged = (target: Stored, rows: Segment[]) => sameTranscript(target.rows, rows) && (!target.local || target.names === flat(latestNames.current))
+
   // Saves run one after another, so each one knows the edit time the previous one was given.
   const push = useCallback((target: Stored, rows: Segment[], keepalive = false) => {
+    if (target.local) return queue.current
     queue.current = queue.current.then(async () => {
       if (sameTranscript(target.rows, rows)) { target.rows = rows; if (stored.current === target && latest.current === rows) setSaveState(state => state === 'clean' ? state : 'saved'); return }
       if (stored.current === target) setSaveState('saving')
@@ -68,13 +79,14 @@ export function useTranscript(onSaved: (jobId: string, rows: Segment[], editedAt
     const timer = window.setTimeout(() => {
       const target = stored.current
       if (!target) return
-      if (!sameTranscript(target.rows, history.rows)) keepDraft(target, history.rows)
+      if (!unchanged(target, history.rows)) keepDraft(target, history.rows)
       else if (drafted.current === target.jobId) { drafted.current = ''; dropDraft(target.jobId) }
     }, DRAFT_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [history.rows, saves, keepDraft])
+  }, [history.rows, nameKey, saves, keepDraft])
   useEffect(() => {
     const target = stored.current
+    if (target?.local) return
     if (!target || sameTranscript(target.rows, history.rows)) { if (target) setSaveState(state => state === 'clean' ? state : 'saved'); return }
     if (saveBlocked.current === 'conflict') return  // the person decides which version wins first
     setSaveState('pending')
@@ -94,7 +106,7 @@ export function useTranscript(onSaved: (jobId: string, rows: Segment[], editedAt
   useEffect(() => {
     const leave = () => {
       const target = stored.current
-      if (!target || sameTranscript(target.rows, latest.current)) return
+      if (!target || unchanged(target, latest.current)) return
       keepDraft(target, latest.current)
       if (saveBlocked.current !== 'conflict') void push(target, latest.current, true)
     }
@@ -103,21 +115,39 @@ export function useTranscript(onSaved: (jobId: string, rows: Segment[], editedAt
   }, [push, keepDraft])
 
   /** Shows another transcript. Pending edits to the previous one are saved first. `unsaved` starts with recovered edits. */
-  const load = useCallback((rows: Segment[], { jobId, editedAt: at, unsaved }: Load = {}) => {
+  const load = useCallback((rows: Segment[], { jobId, editedAt: at, unsaved, projectId, names: savedNames, settled }: Load = {}) => {
     const leaving = stored.current
     // A conflict was never settled, so those edits are kept for recovery instead of being saved over the other version.
-    if (leaving && saveBlocked.current === 'conflict' && leaving.jobId !== jobId) callbacks.current.onLost(keepDraft(leaving, latest.current))
-    else if (leaving && leaving.jobId === jobId && saveBlocked.current === 'conflict') dropDraft(leaving.jobId)
+    if (leaving?.local) dropDraft(leaving.jobId)  // the person was asked before a project's edits are replaced
+    else if (leaving && saveBlocked.current === 'conflict' && !settled) callbacks.current.onLost(keepDraft(leaving, latest.current))
+    else if (leaving && saveBlocked.current === 'conflict') dropDraft(leaving.jobId)
     else void flush()
-    stored.current = jobId ? { jobId, rows, editedAt: at } : null
+    stored.current = jobId ? { jobId, rows, editedAt: at } : projectId ? { local: true, jobId: projectKey(projectId), rows, names: flat(savedNames ?? {}), editedAt: null } : null
     typing.current = { key: '', at: 0 }
     saveBlocked.current = 'clean'
     setSaveState('clean'); setEditedAt(at ?? null)
-    setHistory({ past: unsaved ? [rows] : [], rows: unsaved ?? rows, future: [] })
+    setHistory({ past: unsaved ? [rows] : [], // Line ids restart on each visit, so recovered lines get fresh ones that no later split can repeat.
+      rows: unsaved?.map((row, i) => ({ ...row, id: `kept-${i}` })) ?? rows, future: [] })
   }, [flush, keepDraft])
 
   /** Closes a transcript that was deleted. Its unsaved edits go with it. */
   const discard = useCallback(() => { stored.current = null; load([]) }, [load])
+
+  /** Keeps a transcript on screen after its saved copy was deleted. */
+  const detach = useCallback(() => { stored.current = null; saveBlocked.current = 'gone'; setSaveState('gone') }, [])
+
+  /** The screen was just saved as a project. Edits from here on are measured against that copy. */
+  const savedAsProject = useCallback((projectId: string) => {
+    if (stored.current && !stored.current.local) return  // the engine keeps this transcript
+    if (stored.current) dropDraft(stored.current.jobId)
+    stored.current = { local: true, jobId: projectKey(projectId), rows: latest.current, names: flat(latestNames.current), editedAt: null }
+  }, [])
+
+  /** Edits on screen that are not saved yet, or null. */
+  const pendingEdits = useCallback(() => {
+    const target = stored.current
+    return target && !unchanged(target, latest.current) ? { jobId: target.jobId, baseline: target.rows, editedAt: target.editedAt, segments: latest.current, local: Boolean(target.local) } : null
+  }, [])
 
   const edit = useCallback((change: (rows: Segment[]) => Segment[], typingKey = '') => {
     const now = Date.now()
@@ -136,7 +166,7 @@ export function useTranscript(onSaved: (jobId: string, rows: Segment[], editedAt
   /** After a conflict: save this version over the newer one. */
   const overwrite = useCallback(() => { if (!stored.current) return; stored.current.editedAt = undefined; void push(stored.current, latest.current) }, [push])
 
-  return { rows: history.rows, stored, saveState, editedAt, canUndo: history.past.length > 0, canRedo: history.future.length > 0, load, discard, edit, undo, redo, flush, overwrite }
+  return { rows: history.rows, stored, saveState, editedAt, canUndo: history.past.length > 0, canRedo: history.future.length > 0, load, discard, detach, savedAsProject, pendingEdits, edit, undo, redo, flush, overwrite }
 }
 
 export type Transcript = ReturnType<typeof useTranscript>
