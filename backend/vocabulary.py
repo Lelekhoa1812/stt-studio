@@ -34,7 +34,10 @@ class Vocabulary(BaseModel):
     @field_validator("terms")
     @classmethod
     def tidy_terms(cls, values: list[str]) -> list[str]:
-        cleaned = list(dict.fromkeys(term for term in map(_tidy, values) if term))
+        seen: dict[str, str] = {}
+        for term in filter(None, map(_tidy, values)):
+            seen.setdefault(term.casefold(), term)  # the first spelling wins
+        cleaned = list(seen.values())
         if any(len(term) > MAX_ENTRY_LENGTH for term in cleaned):
             raise ValueError(f"A term can be at most {MAX_ENTRY_LENGTH} characters")
         return cleaned

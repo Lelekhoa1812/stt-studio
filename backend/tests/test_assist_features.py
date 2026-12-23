@@ -48,12 +48,13 @@ FIX = {"from": "cube ernetes", "to": "Kubernetes"}
 
 
 def test_saved_words_are_hinted_and_fixed_and_the_raw_text_can_be_restored(client):
-    saved = client.put("/api/vocabulary", json={"terms": [" Kubernetes ", "Kubernetes", ""], "replacements": [FIX]})
+    saved = client.put("/api/vocabulary", json={"terms": [" Kubernetes ", "kubernetes", ""], "replacements": [FIX]})
     assert saved.json() == {"terms": ["Kubernetes"], "replacements": [FIX]}
     job = submit(client, initial_prompt="A meeting.")
     assert client.app.state.models.calls[-1]["initial_prompt"] == "A meeting., Kubernetes"
     assert job["segments"][0]["text"] == "We use Kubernetes and Kubernetes daily"
     assert job["info"]["vocabulary_fixes"] == 2 and job["edited_at"]
+    assert job["info"]["vocabulary_edited_at"] == job["edited_at"]  # so the app can tell fixes from a person's edit
     restored = client.post(f"/api/jobs/{job['id']}/restore").json()
     assert restored["segments"][0]["text"] == "We use cube ernetes and Cube Ernetes daily"
 

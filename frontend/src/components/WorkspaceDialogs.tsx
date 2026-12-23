@@ -12,7 +12,9 @@ export function WorkspaceDialogs({ source, recovery, control, recordingWarning }
   const { rerunConfirm, setRerunConfirm } = control
   return <>
     <Modal open={Boolean(pendingFile)} title="Replace the current workspace?" onClose={()=>setPendingFile(null)}>
-      <p className="dialog-copy">Unsaved transcript edits and settings will be discarded when you replace this audio with “{pendingFile?.name}”. Cancel and save a project first if you want to keep them.{pendingFile&&pendingFile===heldRecording?' Cancelling also keeps the recording.':''}{recordingWarning}</p>
+      <p className="dialog-copy">{source.unsavedRecording
+        ? <>The recording in the workspace has not been transcribed or saved, so replacing it with “{pendingFile?.name}” loses it. Keep it and transcribe or save it first if you need it.</>
+        : <>Unsaved transcript edits and settings will be discarded when you replace this audio with “{pendingFile?.name}”. Cancel and save a project first if you want to keep them.</>}{pendingFile&&pendingFile===heldRecording?' Cancelling also keeps the new recording.':''}{recordingWarning}</p>
       <div className="dialog-actions">
         <button className="button-secondary" onClick={()=>setPendingFile(null)}>Keep current audio</button>
         <button className="button-danger" onClick={()=>pendingFile&&source.applyFile(pendingFile)}>Discard changes and replace audio</button>

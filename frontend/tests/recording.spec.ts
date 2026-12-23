@@ -24,7 +24,7 @@ test('a recording made over unsaved work is kept when the person does not replac
   await page.getByRole('button', { name: 'Record with the microphone' }).click()
   await expect(page.locator('.record-time')).toHaveText('00:00:01')
   await page.getByRole('button', { name: 'Stop recording' }).click()
-  await expect(page.getByRole('dialog')).toContainText('Cancelling also keeps the recording.')
+  await expect(page.getByRole('dialog')).toContainText('Cancelling also keeps the new recording.')
   await page.keyboard.press('Escape')
   const held = page.getByRole('group', { name: 'Unused recording' })
   await expect(held).toBeVisible()

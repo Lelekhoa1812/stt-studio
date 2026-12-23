@@ -46,7 +46,7 @@ export function SourcePanel({ source, isProcessing, mediaCaps, player, filename,
     </div>
     <Recorder disabled={isProcessing||Boolean(heldRecording)} captions={captions} onRecorded={source.addRecording} onError={onError} onActiveChange={source.setRecording}/>
     {heldRecording&&<div className="alert held-recording" role="group" aria-label="Unused recording">
-      <div><strong>Recording not used yet</strong><span>{heldRecording.name}</span></div>
+      <div><strong>Recording not used yet</strong><span>{heldRecording.name}</span><span>Use or discard it before recording again.</span></div>
       <button type="button" className="button-secondary" onClick={()=>source.selectFile(heldRecording)} disabled={locked}>Use it</button>
       <button type="button" className="button-secondary" onClick={()=>saveBlob(heldRecording,heldRecording.name)}>Download</button>
       <button type="button" className="button-secondary" onClick={e=>{thenFocus(e.currentTarget,'record-button');source.setHeldRecording(null)}}>Discard</button>

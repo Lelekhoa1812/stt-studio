@@ -57,3 +57,13 @@ test('says how many fixes were applied beside restoring the original', async ({ 
   await expect(page.getByRole('button', { name: 'Restore the original' })).toBeVisible()
   await expect(page.getByText('2 fixes from your vocabulary applied when transcribed')).toBeVisible()
 })
+
+test('does not save the same term twice in another case', async ({ page }) => {
+  const state = await mockWords(page)
+  await page.goto('/')
+  await openPanel(page)
+  await page.getByRole('textbox', { name: 'New term' }).fill('NGUYEN')
+  await page.getByRole('textbox', { name: 'New term' }).press('Enter')
+  await expect(page.getByRole('alert')).toContainText('“Nguyen” is already saved.')
+  expect(state.puts).toEqual([])
+})

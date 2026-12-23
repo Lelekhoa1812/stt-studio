@@ -45,6 +45,8 @@ export function VocabularyPanel({ online, termsUsed }: { online: boolean; termsU
     event.preventDefault()
     const value = tidy(term)
     if (!value || busy) return
+    const known = words?.terms.find(saved => saved.toLowerCase() === value.toLowerCase())
+    if (known) { setError(`“${known}” is already saved.`); return }
     if (await change(current => ({ ...current, terms: [...current.terms, value] }), `Added “${value}”.`)) setTerm('')
   }
   const addRule = async (event: FormEvent) => {

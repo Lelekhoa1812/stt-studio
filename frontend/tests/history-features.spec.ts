@@ -340,3 +340,11 @@ test('brings an opened transcript into view on a phone', async ({ page }) => {
   await openItem(page, 'talk-0.wav')
   await expect.poll(() => page.locator('.transcript-panel').evaluate(panel => panel.getBoundingClientRect().top)).toBeLessThan(200)
 })
+
+test('tells vocabulary fixes apart from a person’s own edit in the list', async ({ page }) => {
+  await mockApi(page, [job('a', 'alpha.wav', { edited_at: 10, info: { language: 'en', vocabulary_edited_at: 10 } }),
+    job('b', 'beta.wav', { edited_at: 20, info: { language: 'en', vocabulary_edited_at: 10 } })])
+  await openHistory(page)
+  await expect(page.locator('.history-item').filter({ hasText: 'alpha.wav' })).toContainText('Fixes applied')
+  await expect(page.locator('.history-item').filter({ hasText: 'beta.wav' })).toContainText('Edited')
+})

@@ -475,7 +475,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 fixed, fixes = vocabulary.apply(saved, job.segments)
                 if fixes:  # the unfixed text stays restorable, like the text behind any other edit
                     job.original_segments, job.segments, job.edited_at = job.segments, fixed, time.time()
-                    job.info = {**job.info, "vocabulary_fixes": fixes}
+                    job.info = {**job.info, "vocabulary_fixes": fixes, "vocabulary_edited_at": job.edited_at}
                 outcome = ("cancelled" if job.cancel_requested else "completed", None, 100.0)
         except JobCancelled:
             # Keep whatever was transcribed so far so the user can review or copy it.
