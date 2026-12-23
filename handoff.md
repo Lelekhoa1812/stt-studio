@@ -2,7 +2,7 @@
 
 _Written: 2026-12-24. Focus for next session: general continuation._
 
-**Start here:** the close-out is finished. The only item left is one the user has to unblock: a real AI client run (section 5).
+**Start here:** the close-out is complete. Nothing is waiting.
 
 ## 1. Goal & Scope
 
@@ -41,7 +41,7 @@ Git: branch `main`. No servers of ours are left running.
 
 ## 4. Failed Attempts & Gotchas
 
-- **Real AI client:** on 2026-12-24 Claude Code connected to `scripts/stt_mcp.py` and listed its five tools, but the model call failed with "OAuth session expired". Transcribe, status, read, list and export passed over the same protocol, driven by a script against a real engine. Jobs are asynchronous: check status before reading.
+- **Real AI client (passed 2026-12-24):** headless Claude Code (model Haiku) used `scripts/stt_mcp.py` against a throwaway engine to transcribe, wait, read, list and export a made-up recording. It was not added to the user's own Claude settings.
 - **Login service (passed 2026-12-24, then removed):** started with `launchctl bootstrap`, served the app, transcribed, and wrote its database inside `Downloads`. The log's two `getcwd ... Operation not permitted` lines are harmless. An actual log-out and log-in was not tried. To test again, add `WHISPER_DATA_DIR` to the plist's `EnvironmentVariables` so the real `data/` is not upgraded, and use a free port.
 - Never start the engine or import `backend.app` without `WHISPER_DATA_DIR` outside the repo.
 - Never print or commit values from `.env`.
@@ -55,9 +55,7 @@ Git: branch `main`. No servers of ours are left running.
 
 ## 5. Next Steps
 
-1. Only if wanted: the user signs in with the `claude` CLI, then `claude mcp add stt-studio -- <repo>/.venv/bin/python <repo>/scripts/stt_mcp.py` with the engine running, and asks it to transcribe a recording.
-
-Definition of done: that run reported as passed or failed. Everything else is done.
+None. To use the agent access day to day, with the engine running: `claude mcp add stt-studio -- <repo>/.venv/bin/python <repo>/scripts/stt_mcp.py`.
 
 ## 6. Relevant Files & Skills
 
