@@ -17,6 +17,8 @@ type BatchSummary = { id: string; total?: number; done: boolean; counts?: Record
 
 const DEFAULT_MAX_FILES = 25
 const HISTORY_PAGE = 20
+const POLL_MS = 1200
+const POLL_MAX_MS = 30_000
 const EXPORTS = [['json', 'Results (JSON)'], ['docx', 'Word'], ['md', 'Markdown'], ['txt', 'Text']]
 
 function parseHistory(data: unknown): { batches: BatchSummary[]; total: number } {
@@ -80,7 +82,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
   openFile.current = expanded
   useEffect(() => {
     if (!batch || batch.done) return
-    let cancelled = false
+    let cancelled = false, timer = 0, delay = POLL_MS
     const poll = async () => {
       try {
         // Transcripts can be megabytes, so they are read again only when another file has finished.
@@ -96,14 +98,23 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
             next.jobs = next.jobs.map(job => job.id === open.id ? { ...job, segments } : job)
           } catch { /* the text shows on a later poll */ }
         }
+        delay = POLL_MS
         if (!cancelled) { setBatch(next); setError('') }
       } catch (e) {
-        if (!cancelled) setError(readableError(e, 'Could not read the batch status.'))
+        if (cancelled) return
+        if ((e as { status?: number }).status === 404) {
+          setBatch(null); setBatchFiles([]); setExpanded(null)
+          setError('This batch no longer exists on this Mac. It may have been deleted in another window.')
+          return
+        }
+        setError(readableError(e, 'Could not read the batch status.'))
+        delay = Math.min(delay * 2, POLL_MAX_MS)  // an engine that keeps failing is asked less often
       }
+      if (!cancelled) timer = window.setTimeout(poll, delay)
     }
-    const timer = window.setInterval(poll, 1200)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [batch?.id, batch?.done])
+    timer = window.setTimeout(poll, delay)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [batch?.id, batch?.done, online])
 
   const loadHistory = async (offset = 0) => {
     setHistoryLoading(true); setHistoryError('')

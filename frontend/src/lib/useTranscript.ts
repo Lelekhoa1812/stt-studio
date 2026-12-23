@@ -30,6 +30,7 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
   const [history, setHistory] = useState<History>({ past: [], rows: [], future: [] })
   const [saveState, setSaveState] = useState<SaveState>('clean')
   const [editedAt, setEditedAt] = useState<number | null>(null)
+  const [version, setVersion] = useState(0)  // counts loads: line ids repeat from one loaded text to the next
   const stored = useRef<Stored | null>(null)
   const latest = useRef(history.rows)
   const queue = useRef<Promise<void>>(Promise.resolve())
@@ -145,7 +146,7 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
     if (from) saveDraft({ ...from, owner })  // other windows stop offering it
     typing.current = { key: '', at: 0 }
     saveBlocked.current = 'clean'
-    setSaveState('clean'); setEditedAt(at ?? null)
+    setSaveState('clean'); setEditedAt(at ?? null); setVersion(count => count + 1)
     setHistory({ past: unsaved ? [rows] : [], // Line ids restart on each visit, so recovered lines get fresh ones that no later split can repeat.
       rows: unsaved?.map((row, i) => ({ ...row, id: `kept-${i}` })) ?? rows, future: [] })
   }, [flush, keepDraft, dropOwnDraft, owner])
@@ -200,7 +201,7 @@ export function useTranscript(kind: 'workspace' | 'history', onSaved: (jobId: st
   /** After a conflict: save this version over the newer one. */
   const overwrite = useCallback(() => { if (!stored.current) return; stored.current.editedAt = undefined; void push(stored.current, latest.current) }, [push])
 
-  return { rows: history.rows, latest, stored, saveState, editedAt, canUndo: history.past.length > 0, canRedo: history.future.length > 0, load, discard, detach, continueFrom, savedAsProject, pendingEdits, edit, undo, redo, flush, overwrite }
+  return { rows: history.rows, version, latest, stored, saveState, editedAt, canUndo: history.past.length > 0, canRedo: history.future.length > 0, load, discard, detach, continueFrom, savedAsProject, pendingEdits, edit, undo, redo, flush, overwrite }
 }
 
 export type Transcript = ReturnType<typeof useTranscript>

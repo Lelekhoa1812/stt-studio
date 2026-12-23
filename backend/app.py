@@ -194,11 +194,11 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
 
     @api.exception_handler(RequestValidationError)
     def invalid_request(_request, exc: RequestValidationError):
-        errors = jsonable_encoder(exc.errors())
+        errors = exc.errors()
         try:
-            return JSONResponse(status_code=422, content={"detail": errors})
-        except ValueError:
-            # The refused value itself (NaN, half a surrogate pair) cannot be sent back as JSON.
+            return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+        except (ValueError, RecursionError):
+            # The refused value itself (NaN, half a surrogate pair, very deep nesting) cannot be sent back as JSON.
             safe = [{"type": e["type"], "loc": [ascii(p) if isinstance(p, str) and not p.isascii() else p for p in e["loc"]],
                      "msg": e["msg"]} for e in errors]
             return JSONResponse(status_code=422, content={"detail": safe})

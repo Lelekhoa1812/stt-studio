@@ -20,8 +20,21 @@ from backend.live_config import live
 _PLAYLIST_STARTS = (b"#extm3u", b"ffconcat", b"<?xml", b"<mpd", b"<smil", b"v=0")
 
 
+def _unpadded(head: bytes) -> bytes:
+    """`head` without the whitespace and byte order marks in front, which ffmpeg skips when it reads a playlist."""
+    head = head.lstrip()
+    while head.startswith(b"\xef\xbb\xbf"):
+        head = head[3:].lstrip()
+    return head
+
+
 def _is_playlist(head: bytes) -> bool:
-    return head.removeprefix(b"\xef\xbb\xbf").lstrip().lower().startswith(_PLAYLIST_STARTS)
+    return _unpadded(head).lower().startswith(_PLAYLIST_STARTS)
+
+
+def _refuse_playlist(head: bytes) -> None:
+    if _is_playlist(head):
+        raise HTTPException(422, "This file is a playlist, not a recording. Choose the audio or video file itself")
 
 
 async def _store_upload(file: UploadFile, limit: int | None = None) -> Path:
@@ -30,15 +43,21 @@ async def _store_upload(file: UploadFile, limit: int | None = None) -> Path:
     fd, filename = tempfile.mkstemp(prefix=f"whisper-upload-{os.getpid()}-", suffix=suffix)
     path = Path(filename)
     total = 0
+    head: bytes | None = b""  # the start of the file past any padding; None once it has been checked
     try:
         with os.fdopen(fd, "wb") as target:
             while chunk := await file.read(1024 * 1024):
-                if total == 0 and _is_playlist(chunk[:4096]):
-                    raise HTTPException(422, "This file is a playlist, not a recording. Choose the audio or video file itself")
+                if head is not None:
+                    head = _unpadded(head + chunk)[:64]
+                    if len(head) >= 16:
+                        _refuse_playlist(head)
+                        head = None
                 total += len(chunk)
                 if total > (limit or live().MAX_UPLOAD_BYTES):
                     raise HTTPException(413, f"Upload exceeds {limit or live().MAX_UPLOAD_BYTES} byte limit")
                 target.write(chunk)
+        if head:
+            _refuse_playlist(head)
     except OSError as exc:
         path.unlink(missing_ok=True)
         if exc.errno == errno.ENOSPC:

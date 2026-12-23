@@ -57,7 +57,7 @@ export default function App() {
   const workspacePlayer = usePlayer(audioUrl || (done && job?.has_audio ? audioPath(job.id) : ''))
   const savedPlayer = usePlayer(historyOpen && viewed?.has_audio ? audioPath(viewed.id) : '')
   const player = historyOpen ? savedPlayer : workspacePlayer
-  const search = useTranscriptSearch(docs.panelSegments, historyOpen, docs.shownJob?.id)
+  const search = useTranscriptSearch(docs.panelSegments, historyOpen, docs.shownJob?.id, docs.transcript.version)
   const selection = useActiveSegment()
   const thenFocus = useRefocus()
   const choice = modelChoice(options, engine)

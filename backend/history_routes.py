@@ -5,11 +5,11 @@ Registered on the app by create_app, so the handlers use its job store, audio st
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import math
 import os
-import shutil
 import tempfile
 import time
 import unicodedata
@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 from starlette.background import BackgroundTask
 
-from backend import vocabulary
+from backend import exporters, vocabulary
 from backend.audio_store import MEDIA_TYPES, STORED_NAME
 
 logger = logging.getLogger(__name__)
@@ -70,7 +70,8 @@ class DeleteRequest(BaseModel):
 
 
 class SettingsRequest(BaseModel):
-    audio_retention_days: int | None = Field(ge=1, le=MAX_RETENTION_DAYS)
+    # Strict: this setting deletes recordings, so true, "7" or 2.0 must not be read as a number of days.
+    audio_retention_days: Annotated[int, Field(strict=True, ge=1, le=MAX_RETENTION_DAYS)] | None
 
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
@@ -117,7 +118,14 @@ class StoredJob(BaseModel):
                     or not (isinstance(unsure, list) and all(isinstance(word, str) for word in unsure)) \
                     or not all(isinstance(t, (int, float)) and math.isfinite(t) for t in times):
                 raise ValueError("every segment needs a start, an end and text")
+            if row.get("speaker"):
+                row["speaker"] = exporters.clean_name(row["speaker"])
         return rows
+
+    @field_validator("speaker_names")
+    @classmethod
+    def names_without_control_characters(cls, names):
+        return {label: exporters.clean_name(name) for label, name in names.items() if exporters.clean_name(name)}
 
     @field_validator("tags")
     @classmethod
@@ -248,6 +256,19 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
         return FileResponse(target, media_type="application/zip", filename=name, headers={"Cache-Control": "no-store"},
                             background=BackgroundTask(target.unlink, missing_ok=True))
 
+    def copy_capped(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, sink, limit: int) -> int:
+        """Unpack one entry, counting what really comes out: the sizes in a zip's headers are only claims."""
+        if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise HTTPException(422, "This is not an STT Studio backup")  # others can unpack without bound
+        total = 0
+        with archive.open(entry) as source:
+            while piece := source.read(65_536):
+                total += len(piece)
+                if total > limit:
+                    raise HTTPException(413, "The backup unpacks to more than can be restored at once")
+                sink.write(piece)
+        return total
+
     def read_backup(path: Path) -> dict[str, Any]:
         with zipfile.ZipFile(path) as archive:
             entries = {entry.filename: entry for entry in archive.infolist()}
@@ -256,7 +277,9 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
                 raise HTTPException(422, "This is not an STT Studio backup")
             if sum(entry.file_size for entry in entries.values()) > MAX_RESTORE_BYTES:
                 raise HTTPException(413, "The backup unpacks to more than can be restored at once")
-            data = json.loads(archive.read(manifest))
+            text = io.BytesIO()
+            unpacked = copy_capped(archive, manifest, text, MAX_MANIFEST_BYTES)
+            data = json.loads(text.getvalue())
             # NaN, Infinity and half an emoji are accepted by the parser but could never be sent back to the app.
             json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
             if not isinstance(data, dict) or data.get("format") != BACKUP_FORMAT \
@@ -284,21 +307,35 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
                     if entry is not None:
                         api.state.audio.root.mkdir(parents=True, exist_ok=True, mode=0o700)
                         target = api.state.audio.root / name
-                        written.append(name)
-                        with archive.open(entry) as source, open(target, "wb") as out:
-                            shutil.copyfileobj(source, out, 1024 * 1024)
-                        target.chmod(0o600)
+                        # Unpacked beside its place and moved in whole, so a file already there is never half written.
+                        handle, part = tempfile.mkstemp(dir=target.parent, prefix=".restore-", suffix=".tmp")
+                        try:
+                            with os.fdopen(handle, "wb") as out:
+                                unpacked += copy_capped(archive, entry, out, MAX_RESTORE_BYTES - unpacked)
+                            existed = os.path.lexists(target)
+                            os.replace(part, target)
+                        finally:
+                            Path(part).unlink(missing_ok=True)
+                        if not existed:  # a recording that was already here is not ours to delete on failure
+                            written.append(name)
                         fields["audio_file"], recordings = name, recordings + 1
                     restored.append(job_type(**fields))
                 taken = {batch["id"] for batch in api.state.store.all_batches()}
                 api.state.store.restore(restored, [b.model_dump() for b in batches if b.id not in taken])
-                current = vocabulary.load(api.state.store)
-                if not (current.terms or current.replacements):  # never replace words already saved here
-                    api.state.store.set_setting(vocabulary.SETTING, words.stored())
             except BaseException:
                 api.state.audio.delete(*written)
                 raise
-        return {"restored": len(restored), "already_present": len({job.id for job in jobs}) - len(restored), "recordings": recordings}
+            result = {"restored": len(restored), "already_present": len({job.id for job in jobs}) - len(restored),
+                      "recordings": recordings}
+            # The jobs are saved from here on, so a failure must not undo their recordings.
+            try:
+                current = vocabulary.load(api.state.store)
+                if not (current.terms or current.replacements):  # never replace words already saved here
+                    api.state.store.set_setting(vocabulary.SETTING, words.stored())
+            except Exception:
+                logger.exception("The backup's vocabulary could not be saved")
+                result["vocabulary_restored"] = False
+        return result
 
     @api.post("/api/restore", responses={422: {"description": "Not a readable STT Studio backup"}})
     async def restore(file: UploadFile = File(...)):

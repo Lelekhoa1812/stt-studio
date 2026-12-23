@@ -9,7 +9,7 @@ from typing import Annotated, Any, Callable
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from backend import exporters
 from backend.downloads import download_response
@@ -29,6 +29,11 @@ class Segment(BaseModel):
     avg_logprob: float | None = Field(default=None, allow_inf_nan=False)
     no_speech_prob: float | None = Field(default=None, allow_inf_nan=False)
     unsure: list[Annotated[str, StringConstraints(max_length=200)]] | None = Field(default=None, max_length=500)
+
+    @field_validator("speaker")
+    @classmethod
+    def without_control_characters(cls, value):
+        return value if value is None else exporters.clean_name(value)
 
     @model_validator(mode="after")
     def ends_after_it_starts(self):

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from typing import Any, Iterable, Mapping
 
 from backend.docx_writer import Paragraph, build_docx
@@ -38,6 +39,12 @@ def _cue_text(value: str) -> str:
     return text
 
 
+def clean_name(value: str) -> str:
+    """A speaker name without control characters; a tab or line break becomes a space."""
+    kept = "".join(" " if ch.isspace() else ch for ch in value if ch.isspace() or unicodedata.category(ch) != "Cc")
+    return kept.strip()
+
+
 def _vtt_escape(value: str) -> str:
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -64,18 +71,30 @@ def _wrap(text: str) -> list[str]:
     return lines
 
 
-def _cues(text: str, start: float, end: float) -> list[tuple[float, float, list[str]]]:
+MIN_CUE_SECONDS = 0.3
+
+
+def _cues(text: str, start: float, end: float, prefix: str = "") -> list[tuple[float, float, list[str]]]:
     """(start, end, lines) for one segment. A segment too long for one cue becomes several, and its time is shared out
-    by the length of each part."""
-    lines = _wrap(text)
+    by the length of each part. No cue is shorter than MIN_CUE_SECONDS (a short segment gets fuller cues instead), and
+    a speaker `prefix` is never a cue on its own. `text` is what follows the prefix."""
+    lines = _wrap(f"{prefix} {text}" if prefix else text)
+    if prefix and len("".join("".join(lines[:CUE_LINES]).split())) <= len("".join(prefix.split())):
+        lines = [prefix, *_wrap(text)]  # a long name stays on one line, with the first words under it
     groups = [lines[i:i + CUE_LINES] for i in range(0, len(lines), CUE_LINES)]
     if len(groups) < 2 or end <= start:  # no time to share: every part keeps the segment's own times
         return [(start, end, group) for group in groups]
-    total = sum(len(line) for line in lines)
+    count = max(1, int((end - start) / MIN_CUE_SECONDS + 1e-9))
+    if count < len(groups):
+        groups = [lines[len(lines) * i // count:len(lines) * (i + 1) // count] for i in range(count)]
+    total = sum(len(line) for group in groups for line in group)
     cues, done, begins = [], 0, start
-    for group in groups:
+    for index, group in enumerate(groups):
         done += sum(len(line) for line in group)
-        until = end if done == total else start + (end - start) * done / total
+        until = end
+        if done != total:
+            share = start + (end - start) * done / total
+            until = min(max(share, begins + MIN_CUE_SECONDS), end - MIN_CUE_SECONDS * (len(groups) - 1 - index))
         cues.append((begins, until, group))
         begins = until
     return cues
@@ -132,8 +151,8 @@ def to_txt(segments: Iterable[dict[str, Any]]) -> str:
 def to_srt(segments: Iterable[dict[str, Any]]) -> str:
     blocks = []
     for row in _clean_rows(segments):
-        text = f"{row['speaker']}: {row['text']}" if "speaker" in row else row["text"]
-        for start, end, lines in _cues(_cue_text(text), row["start"], row["end"]):
+        prefix = _cue_text(f"{row['speaker']}:") if "speaker" in row else ""
+        for start, end, lines in _cues(_cue_text(row["text"]), row["start"], row["end"], prefix):
             body = "\n".join(lines)
             blocks.append(f"{len(blocks) + 1}\n{_clock(start, ',')} --> {_clock(end, ',')}\n{body}\n")
     return "\n".join(blocks)

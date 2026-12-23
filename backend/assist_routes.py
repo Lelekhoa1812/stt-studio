@@ -110,6 +110,7 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
             if job is None:
                 raise HTTPException(404, "Job not found")
             status, rows, names = job.status, list(job.segments or []), dict(job.speaker_names)
+            spoken_in = "en" if job.task == "translate" else (job.info or {}).get("language")
         if status not in ("completed", "cancelled"):
             raise HTTPException(409, f"The job is {status}; it can be translated once it completes or is cancelled")
         rows = exporters.with_speaker_names(rows, names)
@@ -127,7 +128,8 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
                 raise HTTPException(409, "This translation is already running")
             api.state.ai_in_flight.add(flight)
         try:
-            texts, model = nim.translate([row["text"] for row in spoken], language, keys)
+            texts, model = nim.translate([row["text"] for row in spoken], language, keys,
+                                         source=MLX_LANGUAGE_NAMES.get(spoken_in or ""))
         except nim.NimRequestError as exc:
             raise HTTPException(502, str(exc)) from None
         finally:

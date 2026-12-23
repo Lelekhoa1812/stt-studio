@@ -341,3 +341,26 @@ test('names saved in another window appear here and are not overwritten', async 
   await expect(page.getByLabel('Name for Speaker 1')).toHaveValue('Priya ')  // still being typed
   expect(held).toEqual({ 'Speaker 1': 'Priya ', 'Speaker 2': 'Tom' })
 })
+
+test('a search forgets its matches when the original is restored', async ({ page }) => {
+  await mockEngine(page, { segments: [original[0], { ...original[1], text: 'send the zebra' }, original[2]], edited_at: 5 })
+  await openSaved(page)
+  await page.getByRole('textbox', { name: 'Search transcript' }).fill('zebra')
+  await expect.poll(() => texts(page)).toEqual(['send the zebra'])
+  await page.getByRole('button', { name: 'Restore the original' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Restore the original' }).click()
+  await expect(page.getByRole('button', { name: 'Restore the original' })).toHaveCount(0)
+  await expect.poll(() => texts(page)).toEqual([])
+})
+
+test('a search forgets its matches when the other version is loaded', async ({ page }) => {
+  const { job, seen } = await mockEngine(page)
+  await openSaved(page)
+  await page.getByRole('textbox', { name: 'Search transcript' }).fill('budget')
+  await expect.poll(() => texts(page)).toEqual(['send the budget'])
+  seen.conflict = true
+  job.segments = [original[0], { ...original[1], text: 'send the invoice' }, original[2]]; job.edited_at = 50
+  await line(page, '00:00:04').fill('send my budget')
+  await page.getByRole('button', { name: 'Load the other version' }).click()
+  await expect.poll(() => texts(page)).toEqual([])
+})

@@ -616,14 +616,14 @@ Flags (from `build_parser` in `scripts/stt_cli.py`):
 | `status`, `capabilities`, `models`, `unload`, `probe FILE...`, `storage` | `storage` takes `--json`; the others take no flags. Bare `models` lists runnable models |
 | `models cache list`, `models cache delete MODEL_ID` | `--json`. Delete frees one catalog model's cached files. A 409 means a job is using that model |
 | `load [MODEL]` | `MODEL` defaults to `small`; `--compute-type` (default `int8`), `--runtime` |
-| `transcribe FILE...` | model options below; `--format txt\|srt\|vtt\|json\|md\|docx` (default `txt`); `-o/--output` (one file); `--output-dir`; `--json`; `--chunk-seconds` (default 1200); `--timeout` (default 3600); `--diarize` |
+| `transcribe FILE...` | model options below; `--format txt\|srt\|vtt\|json\|md\|docx` (default `txt`); `-o/--output` (one file); `--output-dir`; `--json`; `--chunk-seconds` (default 1200); `--timeout` (default 3600); `--diarize`; `--force`. An existing output file is refused before transcribing unless `--force` is given; one that appears during the run is kept and the result is written beside it (`name-2.ext`) |
 | `batch submit FILE...` | model options below; `--diarize` |
 | `batch status ID` | `--wait SECONDS` (optional, must be greater than 0). Polls about once a second. Exit 0 when `done` is true, exit 1 when the budget ends |
 | `batch cancel ID` | none |
-| `batch export ID` | `--format txt\|json` (default `json`); `-o/--output` |
+| `batch export ID` | `--format txt\|json` (default `json`); `-o/--output`; `--force` (needed to replace a file) |
 | `job status ID` | `--wait SECONDS` (default 0, max 60) |
 | `job cancel ID` | none |
-| `job export ID` | `--format txt\|srt\|vtt\|json\|md\|docx` (default `txt`); `-o/--output` |
+| `job export ID` | `--format txt\|srt\|vtt\|json\|md\|docx` (default `txt`); `-o/--output`; `--force` (needed to replace a file) |
 | `job rerun ID` | `--model`, `--runtime`, `--compute-type`, `--language` (`auto` detects again), `--beam-size`, `--prompt`, `--vad`/`--no-vad`, `--diarize`/`--no-diarize`, `--translate`/`--no-translate`, `--mark-unsure`, `--json`. Only the flags given are sent |
 | `jobs list` | `--limit` 1–200 (default 50); `--offset` (default 0); `--search`; `--tag`; `--json` |
 | `jobs delete ID...` | `--json`. Several ids use `POST /api/jobs/delete`; exit 1 if any was skipped |

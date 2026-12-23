@@ -52,15 +52,16 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
     @api.patch("/api/jobs/{job_id}/speaker-names", responses={404: {"description": "Job not found"}})
     def change_speaker_names(job_id: str, request: SpeakerNamesRequest):
         """Change only the labels sent, so clients naming different speakers keep each other's work. "" removes a name."""
-        return save_names(job_id, lambda current: {**current, **{label.strip(): name for label, name in request.names.items()}})
+        return save_names(job_id, lambda current: {**current, **{exporters.clean_name(label): name for label, name in request.names.items()}})
 
     def save_names(job_id: str, change: Callable[[dict[str, str]], dict[str, str]]) -> dict[str, Any]:
         with api.state.jobs_lock:
             job = find_job(job_id)
             if job is None:
                 raise HTTPException(404, "Job not found")
-            job.speaker_names = {label.strip(): name.strip() for label, name in change(dict(job.speaker_names)).items()
-                                 if label.strip() and name.strip()}
+            clean = exporters.clean_name
+            job.speaker_names = {clean(label): clean(name) for label, name in change(dict(job.speaker_names)).items()
+                                 if clean(label) and clean(name)}
             api.state.store.save_job(job)
             return {"speaker_names": dict(job.speaker_names)}
 

@@ -71,17 +71,32 @@ function wrap(text: string): string[] {
   return lines
 }
 
-function cues(text: string, start: number, end: number): { start: number; end: number; lines: string[] }[] {
-  const lines = wrap(text)
-  const groups = Array.from({ length: Math.ceil(lines.length / CUE_LINES) }, (_, i) => lines.slice(i * CUE_LINES, (i + 1) * CUE_LINES))
+const MIN_CUE_SECONDS = 0.3
+
+// No cue is shorter than MIN_CUE_SECONDS, and a speaker prefix is never a cue on its own. `text` follows the prefix.
+function cues(text: string, start: number, end: number, prefix = ''): { start: number; end: number; lines: string[] }[] {
+  const dense = (value: string) => chars(value.split(PY_SPLIT).join(''))
+  let lines = wrap(prefix ? `${prefix} ${text}` : text)
+  if (prefix && dense(lines.slice(0, CUE_LINES).join('')) <= dense(prefix)) lines = [prefix, ...wrap(text)]
+  let groups = Array.from({ length: Math.ceil(lines.length / CUE_LINES) }, (_, i) => lines.slice(i * CUE_LINES, (i + 1) * CUE_LINES))
   if (groups.length < 2 || end <= start) return groups.map(group => ({ start, end, lines: group }))
+  const count = Math.max(1, Math.floor((end - start) / MIN_CUE_SECONDS + 1e-9))
+  if (count < groups.length) {
+    const at = (i: number) => Math.floor(lines.length * i / count)
+    groups = Array.from({ length: count }, (_, i) => lines.slice(at(i), at(i + 1)))
+  }
   const size = (group: string[]) => group.reduce((sum, line) => sum + chars(line), 0)
-  const total = size(lines)
+  const total = groups.reduce((sum, group) => sum + size(group), 0)
   let done = 0, begins = start
-  return groups.map(group => {
+  return groups.map((group, index) => {
     done += size(group)
-    const cue = { start: begins, end: done === total ? end : start + (end - start) * done / total, lines: group }
-    begins = cue.end
+    let until = end
+    if (done !== total) {
+      const share = start + (end - start) * done / total
+      until = Math.min(Math.max(share, begins + MIN_CUE_SECONDS), end - MIN_CUE_SECONDS * (groups.length - 1 - index))
+    }
+    const cue = { start: begins, end: until, lines: group }
+    begins = until
     return cue
   })
 }
@@ -125,7 +140,7 @@ export function toTxt(segments: TranscriptRow[], names: SpeakerNames = {}): stri
 
 export function toSrt(segments: TranscriptRow[], names: SpeakerNames = {}): string {
   return cleanRows(segments, names)
-    .flatMap(row => cues(cueText(row.speaker ? `${row.speaker}: ${row.text}` : row.text), row.start, row.end))
+    .flatMap(row => cues(cueText(row.text), row.start, row.end, row.speaker ? cueText(`${row.speaker}:`) : ''))
     .map((cue, index) => `${index + 1}\n${clock(cue.start, ',')} --> ${clock(cue.end, ',')}\n${cue.lines.join('\n')}\n`)
     .join('\n')
 }

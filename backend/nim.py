@@ -15,6 +15,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from typing import Any, Callable, NamedTuple
 
 from backend.diarization import _read_env_file
@@ -347,9 +348,36 @@ def _numbered_reply(text: str, count: int) -> list[str]:
     return [found[number] for number in range(1, count + 1)]
 
 
+_SCRIPTS = {language: re.compile(f"[{ranges}]") for languages, ranges in (
+    (("Japanese",), r"\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f"), (("Chinese", "Cantonese"), r"\u3400-\u9fff\uf900-\ufaff"),
+    (("Korean",), r"\uac00-\ud7af\u1100-\u11ff"), (("Russian", "Macedonian"), r"\u0400-\u04ff"),
+    (("Arabic", "Persian"), r"\u0600-\u06ff\u0750-\u077f"), (("Thai",), r"\u0e00-\u0e7f"),
+    (("Hindi",), r"\u0900-\u097f"), (("Greek",), r"\u0370-\u03ff\u1f00-\u1fff")) for language in languages}
+_UNSPACED_TEXT = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff]")
+
+
+def _is_prose(line: str, words_needed: int) -> bool:
+    """Whether a line has enough ordinary words that a translation must change it. Numbers, names, "OK" do not."""
+    if _UNSPACED_TEXT.search(line):
+        return sum(ch.isalpha() for ch in line) >= words_needed * 3
+    words = re.findall(r"[^\W\d_]+", line)
+    return len(words) >= words_needed and any(not (word.istitle() or word.isupper()) for word in words)
+
+
+def _check_translation(sources: list[str], text: str, language: str, same_language: bool) -> None:
+    """Refuse a reply that left the lines as they were. Live models have answered whole batches in English."""
+    pairs = list(zip(sources, _numbered_reply(text, len(sources))))
+    script = _SCRIPTS.get(language)
+    foreign = [reply for source, reply in pairs if script and _is_prose(source, 2)]
+    untouched = [_norm(source) == _norm(reply) for source, reply in pairs if not same_language and _is_prose(source, 3)]
+    if sum(not script.search(reply) for reply in foreign) * 2 > len(foreign) or sum(untouched) * 2 > len(untouched):
+        raise NimRequestError(None, f"NVIDIA NIM did not translate the text into {language}. Try again.", model_fault=True)
+
+
 def translate(lines: list[str], language: str, keys: list[tuple[str, str]],
-              sleep: Callable[[float], None] | None = None) -> tuple[list[str], str]:
-    """Each line in `language`, in order, and the model that did it. Fails as a whole rather than leaving gaps."""
+              sleep: Callable[[float], None] | None = None, source: str | None = None) -> tuple[list[str], str]:
+    """Each line in `language`, in order, and the model that did it. Fails as a whole rather than leaving gaps.
+    `source` is the language the lines are in, when known."""
     batches: list[list[str]] = [[]]
     size = 0
     for line in (_flatten(line).replace("<<", "< <") for line in lines):
@@ -365,7 +393,7 @@ def translate(lines: list[str], language: str, keys: list[tuple[str, str]],
         messages = [{"role": "system", "content": TRANSLATION_PROMPT.format(language=language)},
                     {"role": "user", "content": "\n".join(f"<<{n}>> {line}" for n, line in enumerate(batch, 1))}]
         reply = _complete("translation", messages, keys, deadline=deadline, thinking=False, sleep=sleep,
-                          check=lambda text, count=len(batch): _numbered_reply(text, count))
+                          check=lambda text, batch=batch: _check_translation(batch, text, language, source == language))
         result += _numbered_reply(reply.text, len(batch))
         model = reply.model
     return result, model
@@ -458,6 +486,58 @@ def _in_order(text: str, fragments: list[str]) -> bool:
     return True
 
 
+def _word_owners(quote_raw: str, found: int, ids: list[int], by_id: dict[int, dict[str, Any]]) -> list[int]:
+    """For each quoted word, the segment it was said in. `found` is what `_locate` returned."""
+    fragments = [part.split() for part in map(_norm, re.split(r"\.{3,}|\u2026", quote_raw)) if part]
+    run = [found]
+    for nxt in ids[ids.index(found) + 1:]:
+        if nxt - run[-1] > 1 or len(run) >= 6:
+            break
+        run.append(nxt)
+    for candidates in ([found], run):
+        words = [(word, i) for i in candidates for word in _norm(str(by_id[i].get("text") or "")).split()]
+        owners, position = [], 0
+        for part in fragments:
+            at = next((n for n in range(position, len(words) - len(part) + 1)
+                       if [word for word, _ in words[n:n + len(part)]] == part), None)
+            if at is None:
+                break
+            owners += [i for _, i in words[at:at + len(part)]]
+            position = at + len(part)
+        else:
+            return owners
+    return [found]
+
+
+_INTRODUCES = ("i m|i am|im|my name is|my name s|call me|je suis|je m appelle|soy|me llamo|mi nombre es|ich bin|ich heiße|"
+               "mein name ist|tôi là|mình là|em là|tên tôi là|tên mình là|tên em là")
+
+
+def _name_fits(label: str, name: str, quoted: list[int], rows: list[tuple[int, dict[str, Any]]]) -> bool:
+    """Whether the quoted words say that `label` is `name`: that speaker introduces themself, or someone else
+    addresses them by name and they are the next to speak. A name only mentioned says nothing about who is who."""
+    said, spoken = _norm(name), re.escape(name)
+    speakers = [_flatten(str(segment.get("speaker") or "")) for _, segment in rows]
+    for position, (index, segment) in enumerate(rows):
+        text = str(segment.get("text") or "")
+        if index not in quoted or not _contains(_norm(text), said):
+            continue
+        if speakers[position] == label:
+            word = re.escape(said)
+            if re.search(rf"\b(?:{_INTRODUCES}) {word}\b(?! s\b)|\bthis is {word}(?: from| here| speaking|$)"
+                         rf"|\b{word} (?:here|speaking)$", _norm(text)):
+                return True
+            continue
+        addressed = re.search(rf"(?:^|[.!?;:]\s*|\b(?:hi|hello|hey|over to(?: you)?|okay|ok|so|right)[\s,]+){spoken}"
+                              rf"\s*(?:[,?!.]|$)|,\s*{spoken}\s*(?:[?!.]|$)", text, re.IGNORECASE)
+        if not addressed or re.search(rf"\bthank(?:s| you)\b[\s,]*{spoken}", text, re.IGNORECASE):
+            continue
+        answer = next((who for who in speakers[position + 1:position + 4] if who != speakers[position]), None)
+        if answer == label:
+            return True
+    return False
+
+
 def _clip(value: Any) -> str | None:
     """A bounded plain string, or None for anything that is not text."""
     if not isinstance(value, str):
@@ -487,17 +567,24 @@ def verify_item(item: dict[str, Any], rows: list[tuple[int, dict[str, Any]]], mo
     found = _locate(quote_raw or "", valid, by_id)
     if found is None:
         return None
+    owners = _word_owners(quote_raw or "", found, valid, by_id)
+    if mode == "speaker_names" and not _name_fits(clean["label"], clean["name"], list(dict.fromkeys(owners)), rows):
+        return None
     out = {key: value for key, value in clean.items() if value is not None}
-    out["segment_id"] = found
-    out["start"] = by_id[found].get("start")
-    out["speaker"] = by_id[found].get("speaker")
+    out["segment_id"] = owners[0]
+    out["start"] = by_id[owners[0]].get("start")
+    said_by = Counter(by_id[i].get("speaker") for i in owners)
+    out["speaker"] = said_by.most_common(1)[0][0]  # who said most of the quoted words
+    speakers = [speaker for speaker in said_by if speaker]
+    if len(speakers) > 1:
+        out["speakers"] = speakers
     if out.get("due") and not _contains(quote, _norm(out["due"])):
         out.pop("due")  # a due date the quoted words do not contain is not kept
     if out.get("owner"):
         # An owner must be named in a cited segment, or be the person speaking where the quote is.
         said = _norm(" ".join(str(by_id[i].get("text") or "") for i in valid))
         owner = _norm(out["owner"])
-        if not owner or not (_contains(said, owner) or owner == _norm(str(out["speaker"] or ""))):
+        if not owner or not (_contains(said, owner) or owner in {_norm(str(name or "")) for name in said_by}):
             out.pop("owner")
     return out
 

@@ -431,6 +431,41 @@ def _check_output_file(target: Path) -> None:
         raise CliError(f"Cannot write {target}: permission denied")
 
 
+def _holds_a_file(target: Path) -> bool:
+    """Whether writing here would replace something. A device such as /dev/null holds nothing to lose."""
+    return target.is_file() or (target.is_symlink() and not target.exists())
+
+
+def _refuse_replacing(targets: list[Path]) -> None:
+    for target in targets:
+        if _holds_a_file(target):
+            raise CliError(f"{target} already exists. Choose another name, or pass --force to replace it.")
+
+
+def _save_result(target: Path, body: bytes, force: bool, taken: set[str]) -> Path:
+    """Write a finished result. A file that appeared since the check is kept and the result goes beside it, so
+    neither is lost. Returns the path written."""
+    if force or (target.exists() and not target.is_file()):
+        target.write_bytes(body)
+        return target
+    wanted, number = target, 1
+    while True:
+        try:
+            with open(target, "xb") as sink:
+                sink.write(body)
+            break
+        except FileExistsError:
+            while True:
+                number += 1
+                target = wanted.with_name(f"{wanted.stem}-{number}{wanted.suffix}")
+                if target.name.casefold() not in taken:
+                    break
+    taken.add(target.name.casefold())
+    if target != wanted:
+        print(f"[stt] {wanted} already exists, so the result is written as {target.name}", file=sys.stderr)
+    return target
+
+
 def _check_output_dir(directory: Path) -> None:
     """Fail before any upload if the output folder is missing and cannot be created, or is not writable."""
     existing = directory
@@ -611,8 +646,14 @@ def cmd_transcribe(args) -> int:
     # Check destinations now, so a bad path fails before any upload rather than after a long transcription.
     if args.output:
         _check_output_file(Path(args.output))
+        if not args.force:
+            _refuse_replacing([Path(args.output)])
     if args.output_dir:
         _check_output_dir(Path(args.output_dir))
+        if not args.force:
+            planned: set[str] = set()
+            _refuse_replacing([_unique_output_path(Path(args.output_dir), source.stem, args.format, planned)
+                               for source in sources])
 
     deadline = time.monotonic() + args.timeout
     items: list[WorkItem] = []
@@ -719,8 +760,8 @@ def cmd_transcribe(args) -> int:
         source_stem = Path(record["source"]).stem
         body = exporters.render_bytes(record["segments"], args.format, title=source_stem)
         if args.output:
-            Path(args.output).write_bytes(body)
-            record["output"] = str(Path(args.output).resolve())
+            target = _save_result(Path(args.output), body, args.force, taken_names)
+            record["output"] = str(target.resolve())
         elif args.output_dir:
             out_dir = Path(args.output_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -729,7 +770,7 @@ def cmd_transcribe(args) -> int:
             if target.name != f"{stem}.{args.format}" and not args.json:
                 print(f"[stt] {record['source']} is written as {target.name}; {stem}.{args.format} was already used",
                       file=sys.stderr)
-            target.write_bytes(body)
+            target = _save_result(target, body, args.force, taken_names)
             record["output"] = str(target.resolve())
         elif not args.json:
             sys.stdout.flush()
@@ -862,17 +903,23 @@ def cmd_batch_cancel(args) -> int:
     return 0
 
 
-def _write_export(body: bytes, output: str | None) -> None:
+def _write_export(body: bytes, output: str | None, force: bool) -> None:
     if output:
-        Path(output).write_bytes(body)
-        print(f"Wrote {Path(output).resolve()}", file=sys.stderr)
+        target = _save_result(Path(output), body, force, set())
+        print(f"Wrote {target.resolve()}", file=sys.stderr)
     else:
         sys.stdout.buffer.write(body)
 
 
+def _check_export_target(args) -> None:
+    if args.output and not args.force:
+        _refuse_replacing([Path(args.output)])
+
+
 def cmd_batch_export(args) -> int:
+    _check_export_target(args)
     body = call("GET", f"/api/batches/{_path_id(args.batch_id)}/export", params={"format": args.format})
-    _write_export(body, args.output)
+    _write_export(body, args.output, args.force)
     return 0
 
 
@@ -888,9 +935,10 @@ def cmd_job_cancel(args) -> int:
 
 
 def cmd_job_export(args) -> int:
+    _check_export_target(args)
     body = call("GET", f"/api/jobs/{_path_id(args.job_id)}/export", params={
         "format": args.format, "speaker_names": "false" if args.raw_labels else None})
-    _write_export(body, args.output)
+    _write_export(body, args.output, args.force)
     return 0
 
 
@@ -1396,6 +1444,7 @@ def build_parser() -> argparse.ArgumentParser:
     _format_option(transcribe)
     transcribe.add_argument("--output", "-o", help="Write one file to this path")
     transcribe.add_argument("--output-dir", help="Write one file per input into this directory")
+    transcribe.add_argument("--force", action="store_true", help="Replace files that already exist")
     transcribe.add_argument("--json", action="store_true",
                             help="Print a JSON summary with timestamped segments instead of plain text")
     transcribe.add_argument("--chunk-seconds", type=_positive_seconds, default=DEFAULT_CHUNK_SECONDS,
@@ -1426,6 +1475,7 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("batch_id")
     export.add_argument("--format", choices=exporters.BATCH_EXPORT_FORMATS, default="json")
     export.add_argument("--output", "-o")
+    export.add_argument("--force", action="store_true", help="Replace files that already exist")
     export.set_defaults(func=cmd_batch_export)
 
     job = sub.add_parser("job", help="Inspect, cancel or export one transcription job")
@@ -1442,6 +1492,7 @@ def build_parser() -> argparse.ArgumentParser:
     job_export.add_argument("job_id")
     _format_option(job_export)
     job_export.add_argument("--output", "-o")
+    job_export.add_argument("--force", action="store_true", help="Replace files that already exist")
     job_export.add_argument("--raw-labels", action="store_true", help="Keep Speaker 1, Speaker 2 instead of saved names")
     job_export.set_defaults(func=cmd_job_export)
 
