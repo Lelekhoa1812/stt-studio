@@ -1,0 +1,102 @@
+import { Copy, HardDrive, Trash2 } from 'lucide-react'
+import { AiModes, type AiSupport } from '@/components/AiModes'
+import { AudioPlayer } from '@/components/AudioPlayer'
+import { ExportMenu } from '@/components/ExportMenu'
+import { RunProgress } from '@/components/RunProgress'
+import { TranscriptEditor } from '@/components/TranscriptEditor'
+import { TranscriptEmpty } from '@/components/TranscriptEmpty'
+import { ignoredControlsMessage } from '@/lib/ignoredControls'
+import { prettyError } from '@/lib/jobs'
+import { languageName } from '@/lib/languages'
+import { toTxt } from '@/lib/transcriptExport'
+import type { Ai } from '@/lib/useAi'
+import type { Documents } from '@/lib/useDocuments'
+import type { History } from '@/lib/useHistory'
+import type { useMessages } from '@/lib/useMessages'
+import type { usePlayer } from '@/lib/usePlayer'
+import type { RunControl } from '@/lib/useRunControl'
+import type { TranscriptSearch } from '@/lib/useTranscriptSearch'
+import type { SaveState } from '@/lib/useTranscript'
+
+const SAVE_TEXT: Record<SaveState, string> = {
+  clean: 'Saved to History on this Mac', saved: 'Edits saved to History on this Mac', pending: 'Saving edits…', saving: 'Saving edits…',
+  failed: 'Unsaved edits · Session only until you save', conflict: 'Unsaved edits · Changed in another window', gone: 'Session only · No longer in History',
+}
+const baseLanguage = (code: string) => code.toLowerCase().split(/[-_]/)[0]
+
+type Props = {
+  docs: Documents; messages: ReturnType<typeof useMessages>; control: RunControl; history: History; ai: Ai; aiSupport: AiSupport
+  search: TranscriptSearch; player: ReturnType<typeof usePlayer>; savedPlayer: ReturnType<typeof usePlayer>; selectedId: string | null
+  workspaceFilename?: string; isProcessing: boolean; locked: boolean; hasFile: boolean; defaultLanguage: string; hintedLanguage: boolean
+  thenFocus: (from: Element, to: string) => void
+}
+
+export function TranscriptPanel(props: Props) {
+  const { docs, messages: { error, setError, flash }, control, history, ai, search, player, savedPlayer, workspaceFilename, defaultLanguage } = props
+  const { job, viewed, historyOpen, shownJob, panelSegments, panelNames, projectId, projectDirty, transcript, naming, done, running } = docs
+  const viewedName = viewed?.filename || ''
+  const viewedEditable = /^(completed|cancelled)$/.test(String(viewed?.status ?? ''))
+  const panelFilename = historyOpen ? viewedName : workspaceFilename
+  const panelRunning = !historyOpen && running
+  const diarizationReport = (shownJob?.info as { diarization?: { status?: string; reason?: string } } | null | undefined)?.diarization
+  const damage = (shownJob?.info as { audio_damaged?: unknown } | null | undefined)?.audio_damaged, audioDamaged = typeof damage === 'string' ? damage : ''
+  const detectedLanguage = (job?.info as { language?: unknown } | null | undefined)?.language
+  const detectedCode = typeof detectedLanguage === 'string' ? detectedLanguage : ''
+  const languageMismatch = !historyOpen && done && control.runLanguage === 'auto' && job?.task !== 'translate' && props.hintedLanguage
+    && defaultLanguage !== 'auto' && Boolean(detectedCode) && baseLanguage(detectedCode) !== baseLanguage(defaultLanguage)
+  const ignoredNotice = ignoredControlsMessage(shownJob?.ignored_controls)
+  const storageText = historyOpen || (job?.id && !projectId) ? SAVE_TEXT[transcript.saveState]
+    : projectId ? (projectDirty ? 'Unsaved edits · saved copy unchanged' : 'Saved in this browser') : 'Session only until you save'
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(toTxt(panelSegments, panelNames)); flash('Transcript copied to clipboard.') }
+    catch { setError('Clipboard access was blocked by the browser.') }
+  }
+
+  return <section className="panel transcript-panel" aria-labelledby="transcript-heading">
+    <div className="transcript-head">
+      <div className="transcript-title">
+        <h2 id="transcript-heading">{historyOpen ? 'Saved transcript' : 'Transcript'}</h2>
+        {panelSegments.length>0&&<span className="segment-count">{panelSegments.length} {panelSegments.length===1?'segment':'segments'}</span>}
+        {shownJob?.task==='translate'&&<span className="segment-count">Translated to English</span>}
+      </div>
+      <div className="output-actions">
+        <button className="icon-button" disabled={!panelSegments.length} onClick={copy} title="Copy transcript" aria-label="Copy transcript"><Copy size={16}/></button>
+        <ExportMenu cancelled={shownJob?.status === 'cancelled'} rows={panelSegments} names={panelNames} filename={panelFilename}
+          onError={e=>setError(prettyError(e))}/>
+      </div>
+    </div>
+    {historyOpen&&viewed&&(viewed.has_audio
+      ? <div className="saved-audio">
+        <AudioPlayer player={savedPlayer} name={viewedName}/>
+        <button type="button" className="icon-button" onClick={()=>history.setAudioConfirm(true)} aria-label="Delete the kept audio" title="Delete the kept audio">
+          <Trash2 size={16}/>
+        </button>
+      </div>
+      : <div className="history-banner">
+        <HardDrive size={14}/><span>The audio was not kept, so there is no playback. Turn on “Keep the audio in History” before a run to keep it.</span>
+      </div>)}
+    {(!historyOpen||viewed)&&<AiModes support={props.aiSupport} ready={ai.ready} mode={ai.mode} result={ai.result} stale={ai.stale} pending={ai.pending}
+      error={ai.error} saved={shownJob?.ai_results?.map(item=>item.mode)} onSelect={ai.select} onRun={ai.run} onCancel={ai.cancel} onCopy={ai.copy}
+      onSeek={player.src?player.playAt:undefined} onUseName={ai.useSuggestedName} namedLabels={panelNames}/>}
+    {!panelRunning&&(diarizationReport?.status==='failed'||(diarizationReport?.status==='completed'&&diarizationReport.reason))&&<div className="speaker-failure">
+      <strong>Speaker labels could not be produced.</strong><span>{diarizationReport.reason || 'No reason was given.'}</span><span>The transcript is still usable.</span>
+    </div>}
+    {!panelRunning&&audioDamaged&&<div className="speaker-failure" role="note"><strong>Some of this recording could not be read.</strong><span>{audioDamaged}</span></div>}
+    {ignoredNotice&&<p className="field-hint ignored-controls-note" role="status">{ignoredNotice}</p>}
+    {!historyOpen&&done&&control.runLanguage==='auto'&&detectedCode&&<p className="field-hint detected-language">Detected: {languageName(detectedCode)}</p>}
+    {languageMismatch&&<div className="language-note">
+      <span>{`Auto-detect chose ${languageName(detectedCode)}, but your default is ${languageName(defaultLanguage)}. Check the transcript, or re-run in ${languageName(defaultLanguage)}.`}</span>
+      <button className="button-secondary" onClick={()=>control.transcribe(defaultLanguage)} disabled={props.locked||!props.hasFile}>
+        Re-run in {languageName(defaultLanguage)}
+      </button>
+    </div>}
+    {panelRunning&&<RunProgress control={control} filename={workspaceFilename} names={docs.speakerNames} cancelRequested={Boolean(job?.cancel_requested)}
+      thenFocus={props.thenFocus}/>}
+    {!panelSegments.length
+      ? <div className="transcript-empty"><TranscriptEmpty historyOpen={historyOpen} job={job} viewed={viewed} running={panelRunning} done={done} error={error}/></div>
+      : <TranscriptEditor key={shownJob?.id ?? (projectId || 'workspace')} transcript={transcript} filtered={search.filtered} query={search.query}
+        onQuery={search.setQuery} searchRef={search.searchRef} names={panelNames} namesUnsaved={naming.unsaved} onRename={ai.renameSpeaker} player={player}
+        editable={historyOpen?viewedEditable:!props.isProcessing} busy={panelRunning} selectedId={props.selectedId} storageText={storageText}
+        onReload={()=>void history.reloadTranscript()} onRestore={transcript.editedAt?()=>history.setRestoreConfirm(true):undefined}/>}
+  </section>
+}
