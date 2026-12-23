@@ -23,6 +23,8 @@ export function RerunDialog({ open, jobId, name, options, engine, onClose, onSta
   const settings = { ...options.settings, model: model || options.settings.model }
   const choice = modelChoice({ ...options, settings, translate }, engine)
   const autoOnly = choice.caps.languageHint === 'auto'
+  const picked = engine.models.find(item => item.id === settings.model)
+  const needsDownload = Boolean(picked && !picked.cached && !choice.modelIsLoaded)
   const start = async () => {
     setSending(true); setError('')
     const body = new FormData()
@@ -39,6 +41,7 @@ export function RerunDialog({ open, jobId, name, options, engine, onClose, onSta
       <label className="field"><span className="field-label">Language</span><span className="select-wrap"><select value={autoOnly ? 'auto' : language} disabled={sending || autoOnly} onChange={e => setLanguage(e.target.value)}><LanguageOptions languages={engine.languages}/></select><ChevronDown size={15}/></span></label>
       {choice.caps.translation && <label className="check-label"><input type="checkbox" checked={translate} disabled={sending} onChange={e => setTranslate(e.target.checked)}/><span>Translate to English</span></label>}
     </div>
+    {needsDownload && <p className="field-hint first-download-note">First use downloads this model ({picked!.size ?? 'size unknown'}) from Hugging Face.</p>}
     <p className="field-hint">Other options, such as speaker labels and words to check, follow the Workspace settings.</p>
     {error && <div className="dialog-error" role="alert">{error}</div>}
     <div className="dialog-actions">

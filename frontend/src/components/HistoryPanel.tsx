@@ -168,6 +168,13 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
   const picked = items.filter(item => selected.has(item.id) && !isBusy(item))
   const toggle = (id: string) => setSelected(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next })
   const stopSelecting = () => { setSelecting(false); setSelected(new Set()) }
+  // Select and Done each remove the button that was pressed, so the keyboard focus moves to what replaced it.
+  const selectToggle = useRef<HTMLButtonElement>(null), selectAll = useRef<HTMLButtonElement>(null), wasSelecting = useRef(false)
+  useEffect(() => {
+    if (selecting) selectAll.current?.focus()
+    else if (wasSelecting.current) selectToggle.current?.focus()
+    wasSelecting.current = selecting
+  }, [selecting])
   const closeBulk = () => { if (!deleting) { setBulkOpen(false); setDeleteError('') } }
   const confirmBulk = async () => {
     const ids = picked.map(item => item.id)
@@ -202,10 +209,10 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
         <option value="">All tags</option>
         {tags.map(item => <option key={item.tag} value={item.tag}>{item.tag} ({item.count})</option>)}
       </select><ChevronDown size={15}/></span>}
-      {!selecting && items.length > 0 && <button type="button" className="button-secondary select-toggle" onClick={() => setSelecting(true)}><ListChecks size={14}/> Select</button>}
+      {!selecting && items.length > 0 && <button type="button" ref={selectToggle} className="button-secondary select-toggle" onClick={() => setSelecting(true)}><ListChecks size={14}/> Select</button>}
       {selecting && <div className="bulk-bar" role="group" aria-label="Selected transcripts">
         <span role="status">{picked.length} selected</span>
-        <button type="button" className="button-secondary" onClick={() => setSelected(new Set(items.filter(item => !isBusy(item)).map(item => item.id)))}>Select all shown</button>
+        <button type="button" ref={selectAll} className="button-secondary" onClick={() => setSelected(new Set(items.filter(item => !isBusy(item)).map(item => item.id)))}>Select all shown</button>
         <button type="button" className="button-danger" disabled={!picked.length} onClick={() => { setDeleteError(''); setBulkOpen(true) }}><Trash2 size={14}/> Delete selected</button>
         <button type="button" className="button-secondary" onClick={stopSelecting}>Done</button>
       </div>}

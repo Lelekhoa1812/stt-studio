@@ -322,3 +322,20 @@ test('fits 375px without sideways scrolling and keeps text at 12px or more', asy
     .map(el => el.textContent))
   expect(small).toEqual([])
 })
+
+test('moves the keyboard focus into the selection controls and back again', async ({ page }) => {
+  await mockApi(page)
+  await openHistory(page)
+  await page.getByRole('button', { name: 'Select', exact: true }).press('Enter')
+  await expect(page.getByRole('button', { name: 'Select all shown' })).toBeFocused()
+  await page.getByRole('button', { name: 'Done' }).press('Enter')
+  await expect(page.getByRole('button', { name: 'Select', exact: true })).toBeFocused()
+})
+
+test('says before transcribing again that the chosen model must be downloaded', async ({ page }) => {
+  await mockApi(page)
+  await openHistory(page)
+  await openItem(page, 'alpha.wav')
+  await page.getByRole('button', { name: 'Transcribe again' }).click()
+  await expect(page.getByRole('dialog').getByText('First use downloads this model')).toBeVisible()
+})
