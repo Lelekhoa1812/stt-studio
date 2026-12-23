@@ -77,6 +77,24 @@ Optional speaker labels (`--diarize` or `diarize=true`, on faster-whisper jobs o
 
 To transcribe recordings as they land in a folder, run `scripts/watch_folder.py WATCH_DIR --output-dir OUT_DIR` while the backend is running. It waits while the server is down or answers `429`. A file that looks cut off is held back for two minutes, in case it is still being copied. If the copy goes on later than that, the full transcript replaces the partial one, unless you have edited it. A file that fails is retried, and after three failed attempts it is marked failed until `--retry-failed` is given. `--file-timeout` (default 3600 seconds) limits each attempt, and `--once` scans twice and exits. Optional flags match transcribe: `--beam-size`, `--no-vad`, `--prompt`, `--compute-type`, `--chunk-seconds`, `--translate`, and `--runtime`. The default format is `txt`. An exclusive `.watch.lock` in the output folder allows one writer at a time, so a second watcher refuses to start. On macOS, `scripts/watch_service/install.sh WATCH_DIR OUT_DIR` writes a launch agent that runs the watcher in the background. The script does not load the agent: it prints the `launchctl bootstrap` command to run. `status.sh` and `uninstall.sh` in the same folder show and remove it. See [SKILL.md](skills/stt-studio/SKILL.md#watch-a-folder) for details.
 
+## Agent access (MCP)
+
+`scripts/stt_mcp.py` is a Model Context Protocol server over stdio (standard library only) for a running engine. An agent can list and search transcripts, read one page by page, queue a local audio or video file, check the job and export TXT or SRT. It cannot delete anything or use the AI modes or translation. Add it to your MCP client's configuration with the path to your checkout:
+
+```json
+{
+  "mcpServers": {
+    "stt-studio": {
+      "command": "python3",
+      "args": ["/absolute/path/to/stt-studio/scripts/stt_mcp.py"],
+      "env": {"STT_STUDIO_URL": "http://127.0.0.1:8765"}
+    }
+  }
+}
+```
+
+Transcripts the agent reads go to whatever model your agent uses, which may be a cloud service.
+
 ## Privacy and data handling
 
 Inference runs on this machine; the project does not send recordings to a hosted transcription service. The optional AI modes and translation are the one exception to "nothing leaves this machine": when you select an AI mode for a finished transcript, the app sends that transcript's text to NVIDIA NIM (`nvidia/nemotron-3-ultra-550b-a55b` first, with two backup models on the same service). The text is the transcript as shown, with speaker labels or names you have entered, and no timestamps, file names or audio. Translating sends the transcript text, with speaker names, the same way. Nothing is sent unless you select a mode or press Translate, and neither runs automatically. The NVIDIA keys (`NVIDIA_NIM_API_KEY_1` to `_9`, read from the environment or `.env`) are never shown in the interface, returned by the API, or written to logs. AI results are kept with the job until you delete it. The backend writes uploads and decoded audio to local temporary files and removes them when processing finishes or fails normally. A forced termination can leave temporary files behind; the next start removes them. Model weights may be downloaded from Hugging Face on first use; cached weights can be listed and deleted from the model storage panel or through the cache endpoints. Backend jobs, batches and transcripts are kept in a local SQLite database in `data/` (or the folder named by `WHISPER_DATA_DIR`) until you delete them. Transcripts never expire; kept audio expires only if you set a limit in History. Audio is kept only when you turn on "Keep the audio in History" (or pass `--keep-audio`) for a run: the original file is then stored in the `audio` folder beside the database until you delete it or its transcript. It is off by default. A job that was queued or running when the server stopped is marked failed with "Interrupted by a server restart", and job ids stay valid across restarts. Edits that have not reached the database yet are held in this browser's local storage, and projects are saved only when you choose to save them, in the same storage or as `.sttproj` files. Clearing browser site data can remove drafts and saved projects. For a backup, use Download backup in History (it can include kept recordings); transcript exports do not include the audio or settings. Bind the service to `127.0.0.1` as shown. Authentication and protections for exposing the API to a network are not implemented.
