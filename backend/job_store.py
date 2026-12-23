@@ -102,12 +102,16 @@ class Job:
     # Labels a person gave this transcript, to filter History by.
     tags: list[str] = field(default_factory=list)
     mark_unsure: bool = False  # words the model doubted were asked for
+    folder: str | None = None  # where the person filed this transcript in History, "/" between levels
+    # A voice fingerprint per speaker label. Biometric data: kept in the database only, never sent to a client or a backup.
+    speaker_embeddings: dict[str, list[float]] = field(default_factory=dict)
     control: JobControl = field(default_factory=JobControl, repr=False)
 
     def as_dict(self) -> dict[str, Any]:
         keys = ("id", "status", "created_at", "model", "runtime", "compute_type", "language", "beam_size",
                 "vad_filter", "segments", "info", "error", "progress", "cancel_requested", "filename", "batch_id",
-                "diarize", "ai_results", "ignored_controls", "speaker_names", "task", "edited_at", "tags")
+                "diarize", "ai_results", "ignored_controls", "speaker_names", "task", "edited_at", "tags",
+                "folder")
         data = {k: getattr(self, k) for k in keys}
         # Copy partial segments so the response never shares a list the worker is still appending to.
         data["segments"] = list(data["segments"] or [])
@@ -122,7 +126,7 @@ class Job:
 STORAGE_UNAVAILABLE = "Local job storage is unavailable; check disk space and file permissions"
 INTERRUPTED_MESSAGE = "Interrupted by a server restart"
 DATABASE_NAME = "stt-studio.sqlite"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 SCHEMA_STATEMENTS = (
     "CREATE TABLE batches (id TEXT PRIMARY KEY, created_at REAL NOT NULL, job_ids TEXT NOT NULL)",
     "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at REAL NOT NULL, model TEXT NOT NULL, "
@@ -163,15 +167,17 @@ SCHEMA_MIGRATIONS = {
     # Kept so that transcribing a recording again can use the same settings.
     7: ("ALTER TABLE jobs ADD COLUMN initial_prompt TEXT",
         "ALTER TABLE jobs ADD COLUMN mark_unsure INTEGER NOT NULL DEFAULT 0"),
+    8: ("ALTER TABLE jobs ADD COLUMN folder TEXT",
+        "ALTER TABLE jobs ADD COLUMN speaker_embeddings TEXT NOT NULL DEFAULT '{}'"),
 }
 JOB_UPSERT = ("INSERT OR REPLACE INTO jobs (id, status, created_at, model, runtime, compute_type, language, "
               "beam_size, vad_filter, segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
-              "ai_results, ignored_controls, speaker_names, task, original_segments, edited_at, audio_file, search_text, tags, initial_prompt, mark_unsure) "
-              f"VALUES ({', '.join('?' * 28)})")
+              "ai_results, ignored_controls, speaker_names, task, original_segments, edited_at, audio_file, search_text, tags, initial_prompt, mark_unsure, folder, speaker_embeddings) "
+              f"VALUES ({', '.join('?' * 30)})")
 SUMMARY_SELECT = ("SELECT id, status, created_at, model, runtime, compute_type, language, beam_size, vad_filter, "
                   "'[]' AS segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
                   "'[]' AS ai_results, ignored_controls, speaker_names, task, NULL AS original_segments, edited_at, "
-                  "audio_file, tags, initial_prompt, mark_unsure FROM jobs")
+                  "audio_file, tags, initial_prompt, mark_unsure, folder, '{}' AS speaker_embeddings FROM jobs")
 
 
 class StorageError(Exception):
@@ -207,7 +213,8 @@ def _job_row(job: Job) -> tuple:
             json.dumps(list(job.ai_results or [])), json.dumps(list(job.ignored_controls or [])),
             json.dumps(dict(job.speaker_names or {})), job.task,
             None if job.original_segments is None else json.dumps(job.original_segments), job.edited_at,
-            job.audio_file, search_text, json.dumps(list(job.tags or [])), job.initial_prompt, int(job.mark_unsure))
+            job.audio_file, search_text, json.dumps(list(job.tags or [])), job.initial_prompt, int(job.mark_unsure), job.folder,
+            json.dumps(dict(job.speaker_embeddings or {})))
 
 
 def _batch_from_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -226,7 +233,8 @@ def _job_from_row(row: sqlite3.Row) -> Job:
                speaker_names=json.loads(row["speaker_names"]), task=row["task"],
                original_segments=json.loads(row["original_segments"]) if row["original_segments"] else None,
                edited_at=row["edited_at"], audio_file=row["audio_file"], tags=json.loads(row["tags"]),
-               initial_prompt=row["initial_prompt"], mark_unsure=bool(row["mark_unsure"]))
+               initial_prompt=row["initial_prompt"], mark_unsure=bool(row["mark_unsure"]),
+               folder=row["folder"], speaker_embeddings=json.loads(row["speaker_embeddings"]))
 
 
 class JobStore:
