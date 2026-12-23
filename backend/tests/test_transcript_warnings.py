@@ -3,6 +3,7 @@ import io
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import transcript_checks
@@ -147,3 +148,50 @@ def test_cancelling_stops_a_batched_job_between_lines(monkeypatch):
         assert type(exc).__name__ == "JobCancelled"
     else:
         raise AssertionError("the job was not cancelled")
+
+
+def _lines(*texts, **signals):
+    return [{"start": float(i * 2), "end": float(i * 2 + 2), "text": text, **signals} for i, text in enumerate(texts)]
+
+
+@pytest.mark.parametrize("texts", [
+    ["Yes? Yes? No. No. Thank you. Thank you."],
+    ["Yes, yes, yes, yes, yes, yes, yes."],
+    ["Yes."] * 5,
+    ["No, no, no, no, no, no, that is not what I meant at all. Go, go, go, go."],
+    ["Let it be. Let it be. Let it be. Let it be. Whisper words of wisdom. Let it be."],
+    ["Row, Row, Row your boat.", "Gently down the stream.", "Marily, Marily, Marily, Marily.", "Life is better dream.",
+     "Row, Row, Row your boat.", "Row, Row, Row your boat."],
+    ["We need apples, we need bananas, we need cherries, we need bread, we need butter, we need milk, we need eggs."],
+    ["1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12."],
+])
+def test_ordinary_repetition_is_not_called_a_loop(texts):
+    assert transcript_checks.invented_text(_lines(*texts, avg_logprob=-0.34, no_speech_prob=0.3)) == []
+
+
+@pytest.mark.parametrize("texts", [
+    ["A"] * 27,                                             # tiny model on clicks
+    ["B-" * 200],                                           # the same, as one line
+    ["Fine so far.", *["I'm going to go to the next one."] * 6],
+    ["ご視聴ありがとうございました" * 12],
+])
+def test_a_loop_is_reported_as_a_hint(texts):
+    [warning] = transcript_checks.invented_text(_lines(*texts))
+    assert warning["code"] == "repeated_text" and "only a hint" in warning["message"]
+    assert warning["end"] == len(texts) * 2
+
+
+@pytest.mark.parametrize(("text", "logprob", "silence", "doubted"), [
+    ("you", -0.62, 0.94, True),          # tiny model on silence
+    ("You", -0.93, 0.98, True),          # on noise
+    ("massive time bump", -4.74, 0.47, True),  # on a beeping tone
+    ("We ship the new build.", -0.58, 0.25, False),  # speech under heavy noise
+    ("Thank you.", -0.2, 0.9, False),
+    (".........", -2.78, 0.47, False),
+    ("Imported line", None, None, False),
+])
+def test_lines_the_model_doubted_are_reported(text, logprob, silence, doubted):
+    info = {"language": "en"}
+    found = transcript_checks.warnings_for("en", info, [], heard_speech=False,
+                                           rows=_lines(text, avg_logprob=logprob, no_speech_prob=silence))
+    assert [w["code"] for w in found] == (["doubtful_text"] if doubted else [])

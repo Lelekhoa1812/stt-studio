@@ -1470,6 +1470,8 @@ def cmd_translate(args) -> int:
         emit(result)
     else:
         print((result.get("text") or "").rstrip())
+    if result.get("warning"):
+        print(f"Warning: {result['warning']}", file=sys.stderr)
     return 0
 
 

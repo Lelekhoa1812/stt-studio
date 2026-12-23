@@ -99,6 +99,8 @@ def register_model_routes(api: FastAPI, deps: ModelDeps) -> None:
             # A queued job for this model would download into the folder as it is removed.
             wanted = any(j.model == model_id and j.status in ("queued", "running") for j in jobs)
             loaded = any(entry["model"] == model_id for entry in api.state.models.snapshot())
+            if api.state.models.downloading(model_id):
+                raise HTTPException(409, "This model is being downloaded; try again when it finishes")
             if wanted or (running and loaded):
                 raise HTTPException(409, "This model is loaded and a transcription is running, or a job is queued "
                                          "for it; wait for the jobs to finish before deleting its files")

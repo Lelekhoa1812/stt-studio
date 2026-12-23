@@ -123,7 +123,7 @@ Each entry also carries:
 - `size`: the approximate download size, a string such as `"≈ 480 MB"`, or `null`. It comes from the catalog's `downloadSize`.
 - `controls`: which request fields its runtime applies: `language`, `vad`, `beamSize`, `initialPrompt`, `wordTimestamps`, `diarization`, `hotwords`, `translation`.
 - `emits`: which outputs it produces: `segments`, `wordTimestamps`, `detectedLanguage`.
-- `cancellation`: `true` when a running job can stop inside generation (faster-whisper stops between segments; MLX cannot stop mid-call).
+- `cancellation`: `true` when a running job can stop inside generation (faster-whisper stops between segments; MLX stops between Parakeet windows or Qwen3-ASR pieces).
 
 Candidate families without a runnable adapter report every control and `cancellation` as `false`. See [capability metadata](../../models/README.md#capability-metadata).
 
@@ -220,7 +220,7 @@ When `transcribable` is false, `reason` explains why:
 | `beam_size` | int | `5` | 1–20 |
 | `vad_filter` | bool | `true` | Voice-activity filtering |
 | `initial_prompt` | string | empty | Vocabulary hint (names, jargon) |
-| `diarize` | bool | `false` | Add anonymous speaker labels (local pyannote). Refused with `422` when unavailable, or when the runtime returns untimed segments (`mlx-audio`) |
+| `diarize` | bool | `false` | Add anonymous speaker labels (local pyannote). Refused with `422` when unavailable, or on the `mlx-audio` runtime |
 | `task` | string | `transcribe` | `translate` writes English text. Refused with `422` when the model cannot translate |
 | `keep_audio` | bool | `false` | Store the original file with the job until it is deleted, whether the job completes, fails or is cancelled |
 
@@ -304,8 +304,7 @@ Audio inspection, the pause scan, and ffmpeg decode stop at once. faster-whisper
 between segments. Partial segments are kept. Returns the job object. `409` if it has already
 finished, `404` if unknown.
 
-The MLX runtime cannot be interrupted inside `generate`, so cancellation can take as long as that
-call. Speaker-label audio preparation stops at once. The labeller stops within about a second.
+The MLX runtime stops between Parakeet windows or Qwen3-ASR pieces, not inside one. Speaker-label audio preparation stops at once. The labeller stops within about a second.
 
 ## POST /api/jobs/{job_id}/ai
 
@@ -499,7 +498,7 @@ Set `diarize=true` on `POST /api/jobs` or `POST /api/batches`. Labelling runs lo
 transcription, with the pyannote `speaker-diarization-3.1` model (MIT on its card). The pipeline also loads `pyannote/wespeaker-voxceleb-resnet34-LM`, which is CC-BY-4.0 and needs attribution.
 
 - **Availability:** `GET /api/capabilities` returns `diarization: {available, model, license, reason}`.
-  A request with `diarize=true` is refused with `422` and the same `reason` when it is unavailable. It is also refused for a runtime whose `timedSegments` capability is `false` (`mlx-audio`), because its single untimed segment cannot be matched to speakers.
+  A request with `diarize=true` is refused with `422` and the same `reason` when it is unavailable. It is also refused for the `mlx-audio` runtime.
 - **Requirements:** the diarizer environment (`scripts/setup-diarizer.sh`) and `HF_TOKEN` in the
   project's `.env` or the server environment. The token's account must have accepted the model terms
   (`pyannote/speaker-diarization-3.1` and `pyannote/segmentation-3.0`). If Hugging Face refuses the gated
@@ -546,7 +545,7 @@ Most error bodies are `{"detail": "<message>"}`. Validation errors (422 from a b
 | `404` | Unknown job or batch id, or one that was deleted |
 | `409` | Export before completion, export of a failed job, unload while running, cancel after completion, delete while queued or running, AI mode before the job completes |
 | `413` | Upload over the configured byte limit |
-| `422` | Invalid model/runtime/compute type/`beam_size`/format/language length, empty upload, undecodable media, a file with no audio track, `wait` outside 0–60, `diarize=true` when speaker labels are unavailable or the runtime is untimed |
+| `422` | Invalid model/runtime/compute type/`beam_size`/format/language length, empty upload, undecodable media, a file with no audio track, `wait` outside 0–60, `diarize=true` when speaker labels are unavailable or the runtime does not offer them |
 | `429` | Another job or batch is active |
 | `502` | AI mode: NVIDIA NIM refused every key, returned an error, or was unreachable |
 | `503` | Model could not be downloaded, loaded or warmed; local job storage is unavailable (the body names no paths); or an AI mode was requested with no NVIDIA key configured |
@@ -654,6 +653,6 @@ mode, so export them with `batch export <batch-id>`. `batch status --wait SECOND
 `done` is true. Omit `--wait` to read the batch once.
 
 Known limits: jobs and batches persist until deleted, but a job running at a restart is marked failed rather than resumed; one submission runs at a time, and a batch's files run one after another;
-chunk joins can split a word where no pause exists; the supported MLX model (Qwen3-ASR) returns
-one untimed segment, so SRT and VTT hold a single caption. Speaker labels are anonymous and
+chunk joins can split a word where no pause exists; Qwen3-ASR (MLX) times are approximate, taken from
+the pauses it is cut at. Speaker labels are anonymous and
 measured on few recordings (see SKILL.md, "Speaker labels"); overlapping speech is not separated.

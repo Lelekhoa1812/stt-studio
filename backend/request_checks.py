@@ -168,9 +168,8 @@ def _require_diarization(requested: bool, runtime: str) -> None:
     if not requested:
         return
     if not RUNTIME_CAPABILITIES.get(runtime, {}).get("timedSegments", False):
-        # Labels are matched to segment times; an untimed result would give every segment one speaker.
-        raise HTTPException(422, f"Speaker labels need timed segments, and the {runtime} runtime returns one "
-                                 "untimed segment. Use a faster-whisper model.")
+        # Labels are matched to segment times, which this runtime does not give reliably for every model.
+        raise HTTPException(422, f"Speaker labels are not offered on the {runtime} runtime. Use a faster-whisper model.")
     state = diarization.availability()
     if not state["available"]:
         raise HTTPException(422, state["reason"])

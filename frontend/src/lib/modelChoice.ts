@@ -9,10 +9,10 @@ export function modelChoice({ settings, translate }: RunOptions, { models, loade
   const selectedModel = models.find(item => item.id === model)
   const selectedRuntime = selectedModel?.runtime || 'faster-whisper'
   const caps = capabilitiesOf(selectedModel)
-  // Speaker labels match segment times, so an untimed runtime (MLX) cannot offer them.
-  const timedSegments = caps.timedSegments ?? selectedRuntime !== 'mlx-audio'
+  // The server refuses speaker labels on the whole MLX runtime, including models that time their sentences.
+  const timedSegments = selectedRuntime !== 'mlx-audio' && (caps.timedSegments ?? true)
   const effectiveSpeakerSupport: SpeakerSupport = timedSegments ? speakerSupport
-    : { checked: true, available: false, reason: 'Speaker labels need timed segments. The MLX runtime returns one untimed segment, so choose a faster-whisper model.' }
+    : { checked: true, available: false, reason: 'Speaker labels are not offered on the MLX runtime, so choose a faster-whisper model.' }
   const effectiveCompute = caps.computeTypes ? compute : 'native'
   const task = translate && caps.translation ? 'translate' : 'transcribe'
   const modelIsLoaded = loadedModels.some(item => item.model === model && item.compute_type === effectiveCompute

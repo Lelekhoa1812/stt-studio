@@ -771,8 +771,8 @@ def test_mlx_adapter_normalizes_sentences_and_ignores_whisper_only_options():
                                     beam_size=5, vad_filter=True, initial_prompt="names")
     assert rows == [{"start": 0.0, "end": 1.0, "text": "hello", "avg_logprob": None, "no_speech_prob": None}]
     assert meta["duration"] == 2.0 and meta["language"] == "fr"
-    # Parakeet is auto-detect only: no language or Whisper options reach generate().
-    assert model.calls[-1][1] == {}
+    # Parakeet is auto-detect only: no language or Whisper options reach generate(), only the long-audio windows.
+    assert set(model.calls[-1][1]) == {"chunk_duration", "overlap_duration"}
     assert model.calls[0][1] == {}  # warmup
 
 
@@ -839,9 +839,9 @@ def test_models_endpoint_reports_runtime_capabilities_and_hides_candidates(monke
     assert body["runtime_capabilities"]["faster-whisper"]["computeTypes"] is True
     ids = {model["id"] for model in body["models"]}
     assert "small" in ids
-    # Only the validated MLX conversion (Qwen3-ASR) is offered; the Parakeet candidate stays hidden.
+    # Both validated MLX conversions are offered.
     mlx_families = {model["family"] for model in body["models"] if model["runtime"] == "mlx-audio"}
-    assert mlx_families == {"Qwen3-ASR (MLX conversion)"}
+    assert mlx_families == {"Qwen3-ASR (MLX conversion)", "Parakeet (MLX conversion)"}
     small = next(model for model in body["models"] if model["id"] == "small")
     assert small["capabilities"]["vad"] is True
 

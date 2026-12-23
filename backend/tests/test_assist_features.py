@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 import backend.app as app_module
 from backend import nim, vocabulary
+from backend.job_store import StorageError
 
 
 class Manager:
@@ -158,6 +159,24 @@ def test_a_translation_with_missing_lines_fails_and_nothing_is_saved(client, mon
     assert client.get(f"/api/jobs/{job['id']}").json()["ai_results"] == []
     monkeypatch.setattr(nim, "configured_keys", lambda: [])
     assert client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"}).status_code == 503
+
+
+def test_a_translation_that_cannot_be_saved_is_still_returned(client, monkeypatch):
+    job = submit(client)
+    monkeypatch.setattr(nim, "send_chat", lambda *a, **k: "<<1>> bonjour")
+    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    kept = client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"}).json()
+
+    def refuse(_job):
+        raise StorageError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(client.app.state.store, "save_job", refuse)
+        reply = client.post(f"/api/jobs/{job['id']}/translation", json={"language": "de"})
+    assert reply.status_code == 200
+    assert reply.json()["text"] == "bonjour" and reply.json()["saved"] is False and reply.json()["warning"]
+    # Only what reached the database is reported.
+    assert client.get(f"/api/jobs/{job['id']}").json()["ai_results"] == [kept]
 
 
 def test_long_transcripts_are_translated_in_batches(monkeypatch):

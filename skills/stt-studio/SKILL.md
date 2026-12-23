@@ -156,11 +156,12 @@ with `batch export`.
 - `tiny` and `base` are faster but mishear names and numbers. Use them for drafts, not for
   anything the user will publish. `medium`, `large-v3` and `large-v3-turbo` are more accurate
   and much slower on CPU; check what is already cached with `models`.
-- **`Qwen3-ASR (MLX conversion)`** — Apple Silicon only, needs the optional `mlx-audio`
-  runtime. It is fast and accurate but returns **one untimed segment**, so SRT/VTT contain a
-  single caption spanning the whole file. Say this to the user before they choose it. For timed captions, use faster-whisper (its `small` and larger models give timed segments and support speaker labels); the MLX route stays untimed by decision.
-- **Parakeet MLX is not available.** The installed `mlx-audio` cannot load its config. Do not
-  offer it or claim it works.
+- **`Parakeet (MLX conversion)`** — Apple Silicon only, needs the optional `mlx-audio` runtime.
+  Very fast, times each sentence, detects the language itself (25 European languages).
+- **`Qwen3-ASR (MLX conversion)`** — same runtime. It gives no timestamps, so the recording is cut at
+  pauses and each line's **times are approximate** (`info.warnings` has `approximate_times`). Say this
+  before the user relies on its SRT/VTT for subtitles.
+- Neither MLX model offers speaker labels, translation or a vocabulary hint; use faster-whisper for those.
 - A custom Hugging Face `owner/model` is only usable if it contains a CTranslate2
   faster-whisper model. Transformers checkpoints are not interchangeable.
 
@@ -421,7 +422,7 @@ exit code 1 for every API failure. It never prints a traceback for expected fail
   `Interrupted by a server restart`; re-submit that file. `GET /api/storage` shows where results are kept
   (a folder name, never an absolute path).
 - Cancellation stops audio inspection, the pause scan, and ffmpeg decode at once. faster-whisper
-  then stops between segments. The MLX runtime cannot be interrupted mid-`generate`. Speaker-label
+  then stops between segments. The MLX runtime stops between Parakeet windows or Qwen3-ASR pieces. Speaker-label
   audio preparation stops at once; the labeller stops within about a second.
 - Speaker labels are **anonymous** ("Speaker 1", "Speaker 2"). They never give real names; say so
   if the user asks who a speaker is. Labels come from a local pyannote model and are only as good

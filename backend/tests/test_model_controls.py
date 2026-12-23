@@ -86,7 +86,8 @@ def _wait_for(predicate, timeout=5.0):
 def _mlx_client(model=None):
     fake = model or FakeMlx()
     adapter = MlxAudioAdapter(snapshot=lambda repo: f"/cache/{repo}", loader=lambda path: fake,
-                              to_array=lambda audio: ("array", len(audio)))
+                              to_array=lambda audio: ("array", len(audio)),
+                              speech=lambda audio: [(0.0, len(audio) / 16000)])
     client = TestClient(create_app(ModelManager(adapters={"mlx-audio": adapter})),
                         base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
     return client, fake
@@ -253,7 +254,7 @@ def test_runtime_flags_match_what_each_adapter_applies():
     assert whisper["emits"]["detectedLanguage"] and whisper["emits"]["segments"]
     qwen = entries["qwen3-asr-0.6b-mlx-8bit"]
     assert qwen["controls"]["language"] and not qwen["controls"]["vad"] and not qwen["controls"]["initialPrompt"]
-    assert not qwen["cancellation"]
+    assert qwen["cancellation"]  # between the pieces it is cut into
     # Nothing in this catalog asks the runtimes for word timestamps or hotwords.
     assert not any(model["controls"]["wordTimestamps"] or model["controls"]["hotwords"]
                    for _family, model in _catalog_entries())

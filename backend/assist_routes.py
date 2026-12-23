@@ -13,6 +13,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from backend import exporters, nim, vocabulary
+from backend.job_store import StorageError
 from backend.transcript_digest import transcript_digest
 from backend.model_catalog import MLX_LANGUAGE_NAMES
 from backend.request_checks import _spoken_language
@@ -21,6 +22,8 @@ logger = logging.getLogger("backend.app")
 
 MAX_LIVE_BYTES = 4 * 1024 * 1024  # about two minutes of 16 kHz mono sound
 MAX_LIVE_SECONDS = 60
+NOT_SAVED_MESSAGE = ("The translation could not be saved on this computer. Copy or download it now: "
+                     "it will be gone when you reload.")
 
 
 @dataclass(frozen=True)
@@ -142,10 +145,19 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
         result = {"mode": "translation", "language": code, "text": "\n".join(texts), "items": items, "model": model,
                   "created_at": time.time(), "source_digest": transcript_digest(rows)}
         with api.state.jobs_lock:
-            job = deps.find_job(job_id)
-            if job is None:
-                raise HTTPException(404, "Job not found")
-            job.ai_results = [item for item in job.ai_results
-                              if (item.get("mode"), item.get("language")) != ("translation", code)] + [result]
-            api.state.store.save_job(job)
+            job = previous = None
+            try:
+                job = deps.find_job(job_id)
+                if job is None:
+                    raise HTTPException(404, "Job not found")
+                previous = job.ai_results
+                job.ai_results = [item for item in previous
+                                  if (item.get("mode"), item.get("language")) != ("translation", code)] + [result]
+                api.state.store.save_job(job)
+            except StorageError:
+                # The translation took minutes to make, so hand it over even though it could not be kept.
+                logger.exception("Could not save the translation of job %s", job_id)
+                if previous is not None:
+                    job.ai_results = previous  # memory must not hold what the database does not
+                return {**result, "saved": False, "warning": NOT_SAVED_MESSAGE}
         return result

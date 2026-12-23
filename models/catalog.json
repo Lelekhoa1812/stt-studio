@@ -565,10 +565,10 @@
       "publisherProfile": "https://huggingface.co/nvidia",
       "familySource": "https://github.com/NVIDIA/NeMo",
       "modelCardSource": "https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3",
-      "runtimeStatus": "candidate",
+      "runtimeStatus": "supported",
       "runtimeId": "mlx-audio",
       "runtime": "MLX-Audio",
-      "runtimeNote": "Apple Silicon conversion published by mlx-community. The model card documents loading through MLX-Audio; it is not loadable by the current faster-whisper backend.",
+      "runtimeNote": "Apple Silicon conversion published by mlx-community; runs through the optional MLX-Audio runtime (mlx-audio). Detects the language itself and times each sentence. Long recordings are read in two-minute windows. No speaker labels, translation or vocabulary hint.",
       "models": [
         {
           "id": "parakeet-tdt-0.6b-v3-mlx",
@@ -596,11 +596,13 @@
             "wordTimestamps": false,
             "detectedLanguage": false
           },
-          "cancellation": false
+          "cancellation": true
         }
       ],
       "capabilities": {
-        "languageHint": "auto"
+        "languageHint": "auto",
+        "timedSegments": true,
+        "longAudioWindows": true
       }
     },
     {
@@ -786,7 +788,7 @@
       "runtimeStatus": "supported",
       "runtimeId": "mlx-audio",
       "runtime": "MLX-Audio",
-      "runtimeNote": "Apple Silicon 8-bit conversion published by mlx-community; runs through the optional MLX-Audio runtime (Apple Silicon only, requires mlx-audio). Smoke-tested on Apple Silicon for load, warmup, transcription, cache detection and repeated reloads. Output has no per-segment timestamps: the whole file is returned as one segment, so SRT/VTT export produces a single caption.",
+      "runtimeNote": "Apple Silicon 8-bit conversion published by mlx-community; runs through the optional MLX-Audio runtime (Apple Silicon only, requires mlx-audio). The model gives no timestamps, so the recording is cut at pauses and each line's times are approximate. No speaker labels, translation or vocabulary hint.",
       "models": [
         {
           "id": "qwen3-asr-0.6b-mlx-8bit",
@@ -812,13 +814,14 @@
           "emits": {
             "segments": true,
             "wordTimestamps": false,
-            "detectedLanguage": false
+            "detectedLanguage": true
           },
-          "cancellation": false
+          "cancellation": true
         }
       ],
       "capabilities": {
-        "languageHint": "names"
+        "languageHint": "names",
+        "approximateTimes": true
       }
     },
     {

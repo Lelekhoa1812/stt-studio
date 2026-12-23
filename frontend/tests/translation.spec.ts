@@ -41,6 +41,16 @@ test('translates when asked, then copies and downloads the lines', async ({ page
   expect(rendered.segments[1]).toEqual({ start: 2, end: 4, text: 'zweite Zeile' })
 })
 
+test('keeps a translation the engine could not save on screen and says so', async ({ page }) => {
+  const warning = 'The translation could not be saved on this computer. Copy or download it now.'
+  await open(page, {}, true, route => route.fulfill({ json: { ...french, source_digest: undefined, saved: false, warning } }))
+  await page.getByRole('combobox', { name: 'Translation language' }).selectOption('fr')
+  await page.getByRole('button', { name: 'Translate', exact: true }).click()
+  await expect(page.getByRole('list', { name: 'Translated lines' })).toContainText('bonjour')
+  await expect(page.locator('.translation').getByRole('alert')).toContainText(warning)
+  await expect(page.locator('.translation summary')).not.toContainText('saved')
+})
+
 test('shows a saved translation without asking again and flags it when out of date', async ({ page }) => {
   await open(page, { ai_results: [french] })
   await expect(page.getByRole('list', { name: 'Translated lines' })).toContainText('bonjour')

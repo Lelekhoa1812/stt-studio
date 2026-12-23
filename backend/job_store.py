@@ -44,6 +44,10 @@ class JobControl:
         self.batched = False  # the request asks for faster-whisper's batched pipeline
         self.sparse: list[tuple[float, float]] = []  # stretches of speech with suspiciously little text
         self.heard_speech = False
+        # Asked for by the OpenAI-compatible routes.
+        self.temperature = 0.0  # 0 keeps the model's own fallback schedule
+        self.word_timestamps = False
+        self.segment_detail = False
         self.on_segment: Callable[[dict[str, Any], float], None] | None = None
         self.on_part: Callable[[], None] | None = None
 
@@ -109,6 +113,7 @@ class Job:
     # A voice fingerprint per speaker label. Biometric data: kept in the database only, never sent to a client or a backup.
     speaker_embeddings: dict[str, list[float]] = field(default_factory=dict)
     control: JobControl = field(default_factory=JobControl, repr=False)
+    ephemeral: bool = False  # answered directly and never written to the database
 
     def as_dict(self) -> dict[str, Any]:
         keys = ("id", "status", "created_at", "model", "runtime", "compute_type", "language", "beam_size",

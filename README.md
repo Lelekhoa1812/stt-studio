@@ -22,7 +22,7 @@ In History and the run settings you can also:
 - **Text so far in batches:** open the running file to read what has been transcribed.
 - **Translate a transcript:** choose a language on a finished transcript, then copy the result or download it as SRT, VTT or TXT. The transcript text goes to NVIDIA NIM when you ask.
 
-The runnable catalog includes Whisper size/language variants, compatible Distil-Whisper conversions, and Qwen3-ASR 0.6B (8-bit MLX) on Apple Silicon when `mlx-audio` is installed; custom CTranslate2 Whisper repositories are supported too. Other ASR families are documented as adapter candidates and are not presented as runnable yet. You can explicitly save and reopen projects in the browser, including their audio, edited transcript, and settings, or export a portable `.sttproj` file. With faster-whisper, segments and measured progress appear while a job runs.
+The runnable catalog includes Whisper size/language variants, compatible Distil-Whisper conversions, and, on Apple Silicon when `mlx-audio` is installed, Parakeet TDT 0.6B v3 (timed sentences, 25 European languages) and Qwen3-ASR 0.6B 8-bit (approximate times); custom CTranslate2 Whisper repositories are supported too. Other ASR families are documented as adapter candidates and are not presented as runnable yet. You can explicitly save and reopen projects in the browser, including their audio, edited transcript, and settings, or export a portable `.sttproj` file. With faster-whisper and Qwen3-ASR, segments and measured progress appear while a job runs.
 
 ## Run locally
 
@@ -59,6 +59,16 @@ The API lists models with `GET /api/models`, shows the local cache with `GET /ap
 Optional speaker labels (`--diarize` or `diarize=true`, on faster-whisper jobs only) run a local pyannote model. Set them up once with `scripts/setup-diarizer.sh` and put `HF_TOKEN` in `.env`, after accepting the terms of `pyannote/speaker-diarization-3.1` and `pyannote/segmentation-3.0` on Hugging Face. If the token cannot access those gated repositories, the job's diarization status says so. Labels are anonymous and their accuracy depends on the recording; see [backend/README.md](backend/README.md#speaker-labels-optional).
 
 You can also have known speakers recognised: turn on **Known speakers** in the app (or run `stt_cli.py voices on`), name a speaker, and choose **Remember this voice**. It is off by default, because a voice fingerprint is biometric data; it is stored only on this computer, and turning it off deletes every fingerprint. A recognised name can be wrong, so check it.
+
+## OpenAI-compatible API
+
+Apps that speak the OpenAI audio API can use this engine: set their base URL to `http://127.0.0.1:8765/v1` and give any API key (it is ignored).
+
+```sh
+curl http://127.0.0.1:8765/v1/audio/transcriptions -F file=@talk.mp3 -F model=whisper-1
+```
+
+It serves transcriptions, translations into English and the model list. It uses only models you have already downloaded and saves nothing to History. See [backend/README.md](backend/README.md#openai-compatible-api).
 
 ## Command-line client
 
@@ -154,7 +164,7 @@ CI (`.github/workflows/ci.yml`) runs these same checks on pushes and pull reques
 
 ## Current limits and planned work
 
-The backend serializes work to one active transcription at a time, defaults to a two-hour audio limit, and shows partial segments only for faster-whisper, and progress is measured by segment for that runtime alone; the MLX runtime shows an indeterminate state. Long recordings can still require substantial memory; see [backend/README.md](backend/README.md) for resource limits. Browser-saved projects are local to this browser; exported `.sttproj` files are portable but do not resume backend jobs. Jobs, batches and transcripts persist until deleted, and a job running at a restart is marked failed rather than resumed. Live captions are a preview: a microphone recording is transcribed again after it stops. The on-device translation while transcribing goes to English only (other languages use NVIDIA NIM), and splitting a line estimates the new time from the text, because the engine times whole segments.
+The backend serializes work to one active transcription at a time, defaults to a two-hour audio limit, and shows partial segments and measured progress for faster-whisper and Qwen3-ASR; Parakeet shows an indeterminate state. Long recordings can still require substantial memory; see [backend/README.md](backend/README.md) for resource limits. Browser-saved projects are local to this browser; exported `.sttproj` files are portable but do not resume backend jobs. Jobs, batches and transcripts persist until deleted, and a job running at a restart is marked failed rather than resumed. Live captions are a preview: a microphone recording is transcribed again after it stops. The on-device translation while transcribing goes to English only (other languages use NVIDIA NIM), and splitting a line estimates the new time from the text, because the engine times whole segments.
 
 ## Attribution
 

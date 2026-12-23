@@ -67,6 +67,7 @@ from backend.job_routes import register_job_routes
 from backend.known_speakers import register_known_speaker_routes
 from backend.transcript_routes import register_transcript_routes
 from backend.library_routes import register_library_routes
+from backend.openai_routes import OpenAIDeps, register_openai_routes
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,9 @@ API_ENDPOINTS = (
     {"method": "PUT", "path": "/api/vocabulary", "purpose": "Replace them, e.g. {\"terms\": [\"Kubernetes\"], \"replacements\": [{\"from\": \"cube ernetes\", \"to\": \"Kubernetes\"}]}"},
     {"method": "POST", "path": "/api/live", "purpose": "Words in a short piece (up to 60 s) of a recording still being made; nothing is saved (429 while a job runs)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/translation", "purpose": "Translate a finished transcript, e.g. {\"language\": \"fr\"}, via NVIDIA NIM; sends transcript text only (503 without a key)"},
+    {"method": "POST", "path": "/v1/audio/transcriptions", "purpose": "OpenAI-compatible transcription: waits for the result and saves nothing; downloaded models only"},
+    {"method": "POST", "path": "/v1/audio/translations", "purpose": "OpenAI-compatible translation into English"},
+    {"method": "GET", "path": "/v1/models", "purpose": "OpenAI-compatible list of downloaded models"},
     {"method": "GET", "path": "/api/storage", "purpose": "Where jobs, transcripts and kept recordings are stored, with counts and bytes"},
 )
 ACCEPTED_EXTENSIONS = ("wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "wma", "mp4", "m4v", "mov", "mkv", "webm")
@@ -201,6 +205,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     api.state.jobs_lock = threading.Lock()
     api.state.ai_in_flight = set()  # (job id, mode) pairs with a NIM call running
     api.state.executor = SerialWorker("whisper-job")
+    api.state.downloader = SerialWorker("model-wait")  # jobs whose model is still to be downloaded wait here
     api.state.stopping = False
     uploads: dict[str, Path] = {}  # temporary recording of each queued or running job
     data_label = _data_dir_label(api.state.store.data_dir)
@@ -304,6 +309,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         api.state.store.save_job(replace(job, cancel_requested=True, status="cancelled"))
         job.cancel_requested = True
         job.status = "cancelled"
+        job.control.cancel()  # stops a wait for a download
         api.state.jobs.pop(job.id, None)
 
     def start_job(job: Job, path: Path) -> None:
@@ -311,6 +317,16 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         uploads[job.id] = path
         if job.keep_audio:
             keep_unstarted(job.id, path)  # while it waits, too: a crash must not cost the recording
+        if getattr(api.state.models, "needs_download", lambda *_: False)(job.model, job.runtime):
+            api.state.downloader.submit(queue_when_downloaded, job, path)  # jobs with a model on disk go ahead
+        else:
+            api.state.executor.submit(run_job, job, path)
+
+    def queue_when_downloaded(job: Job, path: Path) -> None:
+        try:
+            api.state.models.fetch(job.model, job.compute_type, job.runtime, job.control)
+        except Exception:
+            pass  # cancelled, or the download failed: run_job settles the job and reports why
         api.state.executor.submit(run_job, job, path)
 
     def stop_work() -> None:
@@ -323,9 +339,10 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         with api.state.jobs_lock:
             for job in api.state.jobs.values():
                 job.control.cancel()
-                if job.status == "running":
+                if job.status == "running" and not job.ephemeral:
                     save_with_retry(job)  # the lines shown so far; the process may end before the job's own thread does
         diarization.stop_for_shutdown()
+        api.state.downloader.shutdown(timeout=SHUTDOWN_GRACE_SECONDS)  # cancelled above, so these settle at once
         if not api.state.executor.shutdown(timeout=SHUTDOWN_GRACE_SECONDS):
             for job_id, path in list(uploads.items()):
                 job = api.state.jobs.get(job_id)
@@ -372,8 +389,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 "task=translate returns English text from a multilingual Whisper model, on this machine. The turbo, distil "
                 "and English-only models cannot translate and are refused.",
                 "Video files are accepted directly; ffmpeg extracts the audio track.",
-                "The supported MLX model (Qwen3-ASR) returns one untimed segment, so srt and vtt exports "
-                "contain a single caption.",
+                "On the mlx-audio runtime, Parakeet times each sentence. Qwen3-ASR gives no times, so it is cut at "
+                "pauses and its times are approximate (info.warnings says so). Neither offers speaker labels.",
                 "diarize=true adds speaker labels (pyannote, local). It needs HF_TOKEN and the diarizer "
                 "environment, runs after transcription, and a failure keeps the transcript with a reason in "
                 "info.diarization. Speaker numbering is per job, so do not split a file when diarizing.",
@@ -485,8 +502,10 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                         info = {**info, "batched": True}
                     heard = job.control.heard_speech and any(row.get("text") for row in rows)
                     if warnings := transcript_checks.warnings_for(
-                            _spoken_language(job.model, job.language), info, job.control.sparse, heard):
+                            _spoken_language(job.model, job.language), info, job.control.sparse, heard, rows):
                         info = {**info, "warnings": warnings}
+                elif rows and (MODEL_CATALOG_BY_ID.get(job.model) or {}).get("capabilities", {}).get("approximateTimes"):
+                    info = {**info, "warnings": [transcript_checks.APPROXIMATE_TIMES_WARNING]}
                 if job.control.audio_damaged:
                     info = {**info, "audio_damaged": audio_timeline.DAMAGED_MESSAGE}
                 job.segments, job.info = rows, info
@@ -545,6 +564,16 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         require_model_language=_require_model_language, check_initial_prompt=_check_initial_prompt,
         require_diarization=_require_diarization, accept_controls=_accept_controls,
         default_model=DEFAULT_MODEL, max_batch_files=MAX_BATCH_FILES, terminal_statuses=TERMINAL_STATUSES))
+
+    register_openai_routes(api, OpenAIDeps(
+        job_type=Job, uploads=uploads, ensure_job_slot=ensure_job_slot, store_upload=_store_upload,
+        track_upload=_track_upload, untrack_upload=_untrack_upload, require_audio=_require_audio,
+        validate_model_settings=_validate_model_settings, normalize_language=_normalize_language,
+        require_model_language=_require_model_language, normalize_task=_normalize_task,
+        check_initial_prompt=_check_initial_prompt, accept_controls=_accept_controls,
+        spoken_language=_spoken_language, public_error=_public_error, model_is_cached=_model_is_cached,
+        catalog=MODEL_CATALOG, default_model=DEFAULT_MODEL, max_active_jobs=MAX_ACTIVE_JOBS,
+        max_prompt_chars=MAX_INITIAL_PROMPT_CHARS))
 
     @api.get("/api/storage")
     def storage():

@@ -13,14 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from backend import transcript_checks
+from backend import mlx_chunks, transcript_checks
 from backend.job_store import JobControl
 from backend.live_config import live
 from backend.media import (DecodeFailed, NoSamples, _PCM_RATE, _bounded_decode_command, _decode, _find_cut_points,
                            _map_pcm, _part_decode_command, _part_spans, _pcm_directory, _probe_audio_duration,
                            _require_decode_space)
 from backend.model_catalog import (MLX_LANGUAGE_CODES, MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID,
-                                   model_capabilities)
+                                   _model_is_cached, model_capabilities)
 
 # The name stays backend.app, so log filters written for it still match.
 logger = logging.getLogger("backend.app")
@@ -75,6 +75,18 @@ class _TimelineControl:
     def batched(self) -> bool:
         return self._control is not None and self._control.batched
 
+    @property
+    def temperature(self) -> float:
+        return self._control.temperature if self._control is not None else 0.0
+
+    @property
+    def word_timestamps(self) -> bool:
+        return self._control is not None and self._control.word_timestamps
+
+    @property
+    def segment_detail(self) -> bool:
+        return self._control is not None and self._control.segment_detail
+
 
 class InferenceAdapter(Protocol):
     """Runtime contract: load, warm, and return normalized transcript data."""
@@ -107,6 +119,21 @@ class FasterWhisperAdapter:
     def __init__(self, factory: Callable[[str, str], Any] = _model_factory):
         self.factory = factory
 
+    def download(self, model: str) -> None:
+        """Fetch the files of a model that has none yet. ModelManager runs this without holding its lock."""
+        if self.missing(model):
+            from faster_whisper.utils import download_model
+
+            download_model(MODEL_ALIASES.get(model, model), cache_dir=str(live().MODEL_CACHE))
+
+    def missing(self, model: str) -> bool:
+        if self.factory is not _model_factory:
+            return False
+        from faster_whisper.utils import _MODELS
+
+        name = MODEL_ALIASES.get(model, model)
+        return not os.path.isdir(name) and not _model_is_cached(_MODELS.get(name, name))
+
     def load(self, model: str, compute_type: str) -> Any:
         return self.factory(model, compute_type)
 
@@ -122,7 +149,9 @@ class FasterWhisperAdapter:
         mark = control is not None and control.mark_unsure
         options: dict[str, Any] = dict(language=language, beam_size=beam_size, vad_filter=vad_filter,
                                        initial_prompt=initial_prompt, task=task,
-                                       **({"word_timestamps": True} if mark else {}))
+                                       **({"word_timestamps": True} if mark or (control is not None and control.word_timestamps) else {}))
+        if control is not None and control.temperature:
+            options["temperature"] = control.temperature
         transcriber = instance
         if control is not None and control.batched:
             from faster_whisper import BatchedInferencePipeline
@@ -141,6 +170,12 @@ class FasterWhisperAdapter:
                    "avg_logprob": float(s.avg_logprob), "no_speech_prob": float(s.no_speech_prob)}
             if mark and (unsure := _unsure_words(s)):
                 row["unsure"] = unsure
+            if control is not None and control.segment_detail:
+                row.update({key: getattr(s, key) for key in ("seek", "tokens", "temperature", "compression_ratio")
+                            if getattr(s, key, None) is not None})
+            if control is not None and control.word_timestamps:
+                row["words"] = [{"word": str(w.word).strip(), "start": float(w.start), "end": float(w.end)}
+                                for w in s.words or []]
             rows.append(row)
             if control is not None:
                 control.report(row, duration)
@@ -168,8 +203,12 @@ def _mlx_snapshot(repository: str) -> str:
 
 def _mlx_loader(path: str) -> Any:
     from mlx_audio.stt import load
+    from mlx_audio.utils import get_model_name_parts
 
-    return load(path)
+    # A checkpoint such as Parakeet names no model type in its config, so mlx-audio reads it from the model's name.
+    # Given a snapshot folder it would read the commit hash instead, so pass the repository's name.
+    folder = next((part for part in reversed(Path(path).parts) if part.startswith("models--")), Path(path).name)
+    return load(path, model_name_parts=get_model_name_parts(folder.split("--")[-1]))
 
 
 def _mlx_to_array(audio: Any) -> Any:
@@ -203,11 +242,23 @@ def _mlx_rows(result: Any, duration: float) -> list[dict[str, Any]]:
     return [row(0.0, duration, text)] if text else []
 
 
+def _mlx_language(result: Any) -> str | None:
+    """The language code a result names, if any."""
+    detected = getattr(result, "language", None)
+    if isinstance(detected, (list, tuple)):
+        detected = detected[0] if detected else None
+    if not isinstance(detected, str) or not detected or detected.lower() == "none":
+        return None
+    return MLX_LANGUAGE_CODES.get(detected.lower(), detected.lower())
+
+
 @dataclass
 class _MlxInstance:
     repository: str
     model: Any
     language_hint: str
+    approximate_times: bool = False  # the model gives no times, so it is fed one stretch of speech at a time
+    long_audio_windows: bool = False  # the model can transcribe a long recording in overlapping windows
 
 
 class MlxAudioAdapter:
@@ -221,19 +272,32 @@ class MlxAudioAdapter:
     device = "metal"  # MLX runs on Apple's Metal GPU backend
     WARMUP_SAMPLES = 16000
     SAMPLE_RATE = 16000
+    WINDOW_SECONDS = 120.0  # keeps memory bounded on long recordings
+    OVERLAP_SECONDS = 15.0
 
     def __init__(self, snapshot: Callable[[str], str] = _mlx_snapshot,
                  loader: Callable[[str], Any] = _mlx_loader,
-                 to_array: Callable[[Any], Any] = _mlx_to_array):
+                 to_array: Callable[[Any], Any] = _mlx_to_array,
+                 speech: Callable[[Any], list[tuple[float, float]]] = mlx_chunks.speech_spans):
         self.snapshot = snapshot
         self.loader = loader
         self.to_array = to_array
+        self.speech = speech
+
+    def download(self, model: str) -> None:
+        if self.missing(model):
+            self.snapshot(model)
+
+    def missing(self, model: str) -> bool:
+        return not _model_is_cached(model)
 
     def load(self, model: str, compute_type: str) -> Any:
         del compute_type  # CTranslate2 quantization does not apply to MLX checkpoints.
         loaded = self.loader(self.snapshot(model))
         capabilities = model_capabilities(self.runtime_id, (MODEL_CATALOG_BY_ID.get(model) or {}).get("capabilities"))
-        return _MlxInstance(repository=model, model=loaded, language_hint=capabilities["languageHint"])
+        return _MlxInstance(repository=model, model=loaded, language_hint=capabilities["languageHint"],
+                            approximate_times=bool(capabilities.get("approximateTimes")),
+                            long_audio_windows=bool(capabilities.get("longAudioWindows")))
 
     def warmup(self, instance: Any) -> None:
         import numpy as np
@@ -261,20 +325,44 @@ class MlxAudioAdapter:
         if language_name:
             kwargs["language"] = language_name
         duration = len(audio) / self.SAMPLE_RATE
+        if instance.approximate_times:
+            rows, detected = self._transcribe_at_pauses(instance, audio, kwargs, duration, control)
+        else:
+            if control is not None:
+                control.check()
+            if instance.long_audio_windows:
+                kwargs.update(chunk_duration=self.WINDOW_SECONDS, overlap_duration=self.OVERLAP_SECONDS)
+                if control is not None:
+                    kwargs["chunk_callback"] = lambda *_: control.check()  # cancels between windows
+            result = instance.model.generate(self.to_array(audio), **kwargs)
+            rows, detected = _mlx_rows(result, duration), _mlx_language(result)
         if control is not None:
             control.check()
-        # generate() is a single call with no per-segment hook, so cancellation can only be
-        # honoured before and after it. Progress is reported as indeterminate for this runtime.
-        result = instance.model.generate(self.to_array(audio), **kwargs)
-        if control is not None:
-            control.check()
-        detected = getattr(result, "language", None)
-        if isinstance(detected, (list, tuple)):
-            detected = detected[0] if detected else None
-        if isinstance(detected, str) and detected:
-            detected = MLX_LANGUAGE_CODES.get(detected.lower(), detected.lower())
         metadata = {"language": detected or language, "language_probability": None, "duration": duration}
-        return _mlx_rows(result, duration), metadata
+        return rows, metadata
+
+    def _transcribe_at_pauses(self, instance: _MlxInstance, audio: Any, kwargs: dict[str, Any], duration: float,
+                              control: JobControl | None) -> tuple[list[dict[str, Any]], str | None]:
+        """One row per stretch of speech, and the language heard for the most speech."""
+        chunks = mlx_chunks.plan_chunks(self.speech(audio))
+        rows: list[dict[str, Any]] = []
+        heard: dict[str, float] = {}
+        for index, (start, end) in enumerate(chunks):
+            if control is not None:
+                control.check()
+            piece = audio[mlx_chunks.padded_samples(chunks, index, len(audio))]
+            result = instance.model.generate(self.to_array(piece), **kwargs)
+            if language := _mlx_language(result):
+                heard[language] = heard.get(language, 0.0) + end - start
+            text = str(getattr(result, "text", "") or "").strip()
+            if not text:
+                continue
+            row = {"start": start, "end": min(end, duration), "text": text,
+                   "avg_logprob": None, "no_speech_prob": None}
+            rows.append(row)
+            if control is not None:
+                control.report(row, duration)
+        return rows, max(heard, key=heard.__getitem__) if heard else None
 
 
 def _default_adapters(factory: Callable[[str, str], Any]) -> dict[str, InferenceAdapter]:
@@ -296,6 +384,8 @@ def _with_offset(rows: list[dict[str, Any]], offset: float) -> list[dict[str, An
             continue
         kept.append({**row, "start": float(row["start"]) + offset,
                      "end": float(row["end"]) + offset, "text": text})
+        if words := row.get("words"):
+            kept[-1]["words"] = [{**w, "start": w["start"] + offset, "end": w["end"] + offset} for w in words]
     return kept
 
 
@@ -326,6 +416,12 @@ def _check_part(audio: Any, rows: list[dict[str, Any]], control: Any) -> None:
         logger.warning("Could not check the transcript for missing text", exc_info=True)
 
 
+class _Download:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.error: BaseException | None = None
+
+
 class ModelManager:
     def __init__(self, factory: Callable[[str, str], Any] = _model_factory,
                  adapters: dict[str, InferenceAdapter] | None = None):
@@ -333,6 +429,51 @@ class ModelManager:
         self._models: dict[tuple[str, str, str], Any] = {}
         self._state_lock = threading.Lock()
         self._operation_lock = threading.RLock()
+        self._downloads: dict[tuple[str, str], _Download] = {}  # (model, runtime) being fetched
+
+    def downloading(self, model: str) -> bool:
+        with self._state_lock:
+            return any(key[0] == model for key in self._downloads)
+
+    def needs_download(self, model: str, runtime: str = "faster-whisper") -> bool:
+        missing = getattr(self.adapters.get(runtime), "missing", None)
+        return bool(missing and missing(model))
+
+    def fetch(self, model: str, compute_type: str, runtime: str, control: JobControl | None = None) -> None:
+        self._fetch_files(model, compute_type, runtime, control)
+
+    def _fetch_files(self, model: str, compute_type: str, runtime: str, control: JobControl | None = None) -> None:
+        """Download a model that is not on disk before taking the operation lock, so other models keep working.
+
+        Callers wanting the same model share one download. A cancelled job stops waiting; the download itself cannot
+        be interrupted, so it finishes in the background and is there for next time.
+        """
+        download = getattr(self.adapters.get(runtime), "download", None)
+        if download is None:
+            return
+        with self._state_lock:
+            if (model, compute_type, runtime) in self._models:
+                return
+            flight = self._downloads.get((model, runtime))
+            if flight is None:
+                flight = self._downloads[(model, runtime)] = _Download()
+
+                def run() -> None:
+                    try:
+                        download(model)
+                    except BaseException as exc:
+                        flight.error = exc
+                    finally:
+                        with self._state_lock:
+                            del self._downloads[(model, runtime)]
+                        flight.done.set()
+
+                threading.Thread(target=run, name="model-download", daemon=True).start()
+        while not flight.done.wait(0.1):
+            if control is not None:
+                control.check()
+        if flight.error is not None:
+            raise flight.error
 
     @contextmanager
     def exclusive(self):
@@ -374,6 +515,7 @@ class ModelManager:
             return instance
 
     def load(self, model: str, compute_type: str, runtime: str = "faster-whisper") -> dict[str, Any]:
+        self._fetch_files(model, compute_type, runtime)
         # Keep the lock through replacement and warmup so another request cannot
         # evict this model while its native runtime is initializing.
         with self._operation_lock:
@@ -402,6 +544,7 @@ class ModelManager:
         if control is not None:
             control.check()
         duration = _probe_audio_duration(path, control)
+        self._fetch_files(model, compute_type, runtime, control)
         kwargs = dict(model=model, compute_type=compute_type, runtime=runtime, control=control,
                       options=dict(language=language, beam_size=beam_size, vad_filter=vad_filter,
                                    initial_prompt=initial_prompt, task=task))

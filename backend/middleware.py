@@ -4,11 +4,13 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+from functools import partial
 
 from fastapi import HTTPException
 
 from backend.history_routes import MAX_RESTORE_BYTES
 from backend.live_config import live
+from backend.openai_routes import TRANSCRIPTIONS_PATH, TRANSLATIONS_PATH, error_body
 from backend.transcript_import import MAX_IMPORT_BYTES
 
 
@@ -25,8 +27,8 @@ class LocalAndBoundedUploadMiddleware:
         self.app = app
 
     @staticmethod
-    async def _reject(send, status: int, detail: str):
-        body = json.dumps({"detail": detail}).encode("utf-8")
+    async def _reject(send, status: int, detail: str, openai: bool = False):
+        body = json.dumps(error_body(status, detail) if openai else {"detail": detail}).encode("utf-8")
         await send({"type": "http.response.start", "status": status,
                     "headers": [(b"content-type", b"application/json"),
                                 (b"content-length", str(len(body)).encode("ascii"))]})
@@ -37,14 +39,15 @@ class LocalAndBoundedUploadMiddleware:
             await self.app(scope, receive, send)
             return
 
+        reject = partial(self._reject, send, openai=scope.get("path", "").startswith("/v1/"))
         headers = {key.lower(): value for key, value in scope.get("headers", [])}
         peer = (scope.get("client") or ("", 0))[0]
         try:
             if not ipaddress.ip_address(peer).is_loopback:
-                await self._reject(send, 403, "This API only accepts local connections")
+                await reject(403, "This API only accepts local connections")
                 return
         except ValueError:
-            await self._reject(send, 403, "This API only accepts local connections")
+            await reject(403, "This API only accepts local connections")
             return
 
         from urllib.parse import urlsplit
@@ -54,7 +57,7 @@ class LocalAndBoundedUploadMiddleware:
         except ValueError:
             local_host = False
         if not local_host:
-            await self._reject(send, 403, "Host must be localhost or a loopback address")
+            await reject(403, "Host must be localhost or a loopback address")
             return
 
         if scope.get("method") in {"POST", "PUT", "PATCH", "DELETE"}:
@@ -65,10 +68,11 @@ class LocalAndBoundedUploadMiddleware:
                 except ValueError:
                     origin_host = ""
                 if origin_host not in {"localhost", "127.0.0.1", "::1"}:
-                    await self._reject(send, 403, "Mutations are only allowed from a local origin")
+                    await reject(403, "Mutations are only allowed from a local origin")
                     return
 
-        is_upload = (scope.get("method") == "POST" and scope.get("path") in {"/api/jobs", "/api/batches", "/api/probe", "/api/restore", "/api/live", "/api/import"}
+        is_upload = (scope.get("method") == "POST" and scope.get("path") in {"/api/jobs", "/api/batches", "/api/probe", "/api/restore", "/api/live", "/api/import",
+                                                                          TRANSCRIPTIONS_PATH, TRANSLATIONS_PATH}
                      and headers.get(b"content-type", b"").lower().startswith(b"multipart/form-data"))
         if is_upload:
             total_limit = {"/api/batches": live().MAX_BATCH_UPLOAD_BYTES,
@@ -85,10 +89,10 @@ class LocalAndBoundedUploadMiddleware:
             try:
                 declared_size = int(declared)
             except ValueError:
-                await self._reject(send, 400, "Invalid Content-Length header")
+                await reject(400, "Invalid Content-Length header")
                 return
             if declared_size > request_limit:
-                await self._reject(send, 413, f"{label} exceeds {request_limit} byte limit")
+                await reject(413, f"{label} exceeds {request_limit} byte limit")
                 return
         received = 0
 

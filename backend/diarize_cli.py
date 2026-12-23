@@ -17,6 +17,8 @@ import sys
 import threading
 import traceback
 import warnings
+import wave
+from collections import namedtuple
 
 
 def _exit_when_orphaned(parent_pid: int, poll_seconds: float = 1.0) -> threading.Event:
@@ -36,8 +38,36 @@ def _exit_when_orphaned(parent_pid: int, poll_seconds: float = 1.0) -> threading
     return stop
 
 
+def _patch_torchaudio(torchaudio) -> None:
+    """pyannote.audio 3.4 names two APIs that torchaudio 2.9 removed, and fails to import without them.
+
+    Nothing reads a file through them: _read_wav passes the audio to the pipeline in memory.
+    """
+    if not hasattr(torchaudio, "AudioMetaData"):
+        torchaudio.AudioMetaData = namedtuple(
+            "AudioMetaData", "sample_rate num_frames num_channels bits_per_sample encoding")
+    if not hasattr(torchaudio, "list_audio_backends"):
+        torchaudio.list_audio_backends = lambda: ["soundfile"]
+
+
+def _read_wav(path: str) -> dict:
+    """The 16-bit WAV the backend prepared, as pyannote's in-memory input, so torchaudio needs no file decoder."""
+    import torch
+
+    with wave.open(path, "rb") as source:
+        if source.getsampwidth() != 2:
+            raise ValueError("expected 16-bit PCM audio")
+        rate, channels = source.getframerate(), source.getnchannels()
+        frames = bytearray(source.readframes(source.getnframes()))
+    samples = torch.frombuffer(frames, dtype=torch.int16).reshape(-1, channels)
+    return {"waveform": samples.T.float() / 32768.0, "sample_rate": rate}
+
+
 def load(token: str):
     import torch
+    import torchaudio
+
+    _patch_torchaudio(torchaudio)
     from pyannote.audio import Pipeline
     from pyannote.audio.core.task import Problem, Resolution, Specifications
 
@@ -62,7 +92,8 @@ def load(token: str):
 
 def diarize(pipeline, device: str, audio: str, out: str, embeddings: bool = False) -> None:
     # Voice fingerprints are biometric data, so they are only computed and written when the request asks.
-    result, vectors = pipeline(audio, return_embeddings=True) if embeddings else (pipeline(audio), None)
+    source = _read_wav(audio)
+    result, vectors = pipeline(source, return_embeddings=True) if embeddings else (pipeline(source), None)
     names: dict[str, str] = {}
     turns = []
     for segment, _track, label in result.itertracks(yield_label=True):

@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -164,6 +165,7 @@ def test_plain_jobs_never_touch_the_diarizer(monkeypatch):
 FAKE_WORKER = '''
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -410,7 +412,7 @@ def test_untimed_runtimes_refuse_speaker_labels_with_the_reason():
 
     with pytest.raises(HTTPException) as caught:
         app_module._require_diarization(True, "mlx-audio")
-    assert caught.value.status_code == 422 and "untimed segment" in caught.value.detail
+    assert caught.value.status_code == 422 and "not offered" in caught.value.detail
     app_module._require_diarization(False, "mlx-audio")  # not requested: nothing to check
     assert app_module.RUNTIME_CAPABILITIES["faster-whisper"]["timedSegments"] is True
     assert app_module.RUNTIME_CAPABILITIES["mlx-audio"]["timedSegments"] is False
@@ -437,3 +439,19 @@ def test_attach_speakers_flags_overlap_and_fills_short_gaps():
     assert segs[0].get("overlap") is True
     assert segs[1]["speaker"] and "overlap" not in segs[1]  # filled from the nearest turn
     assert "speaker" not in segs[2]  # too far from any turn
+
+
+def test_torchaudio_gets_back_the_names_pyannote_still_uses():
+    from backend import diarize_cli
+
+    torchaudio = SimpleNamespace()
+    diarize_cli._patch_torchaudio(torchaudio)
+    assert torchaudio.list_audio_backends() == ["soundfile"]
+    assert torchaudio.AudioMetaData(16000, 1, 1, 16, "PCM_S").sample_rate == 16000
+
+
+def test_the_diarizer_environment_pins_a_patched_torch():
+    script = (diarization.ROOT_DIR / "scripts" / "setup-diarizer.sh").read_text(encoding="utf-8")
+    pins = dict(re.findall(r'"(torch|torchaudio)==([0-9.]+)"', script))
+    assert tuple(int(part) for part in pins["torch"].split(".")) >= (2, 10, 0)  # GHSA-63cw-57p8-fm3p
+    assert pins["torchaudio"] == pins["torch"]
