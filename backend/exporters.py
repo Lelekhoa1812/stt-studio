@@ -54,10 +54,10 @@ LINE_CHARS, WIDE_LINE_CHARS, CUE_LINES = 42, 21, 2
 _UNSPACED = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
 
 
-def _wrap(text: str) -> list[str]:
+def _wrap(text: str, width: int = 0) -> list[str]:
     """The text as subtitle lines. A word is cut only in an unspaced script; a long link or number stays whole."""
     unspaced = _UNSPACED.search(text) is not None
-    limit = WIDE_LINE_CHARS if unspaced else LINE_CHARS
+    limit = width or (WIDE_LINE_CHARS if unspaced else LINE_CHARS)
     if len(text) <= limit:
         return [text]
     lines: list[str] = []
@@ -74,13 +74,28 @@ def _wrap(text: str) -> list[str]:
 MIN_CUE_SECONDS = 0.3
 
 
+def _even(text: str, lines: list[str]) -> list[str]:
+    """When the last cue would hold only a few words, the narrowest lines that give the same number of lines."""
+    limit = WIDE_LINE_CHARS if _UNSPACED.search(text) else LINE_CHARS
+    if len(lines) <= CUE_LINES or len(lines) % CUE_LINES != 1 or len(lines[-1]) >= limit // 2:
+        return lines
+    for width in range(-(-sum(map(len, lines)) // len(lines)), limit):
+        narrower = _wrap(text, width)
+        if len(narrower) == len(lines):
+            return narrower
+    return lines
+
+
 def _cues(text: str, start: float, end: float, prefix: str = "") -> list[tuple[float, float, list[str]]]:
     """(start, end, lines) for one segment. A segment too long for one cue becomes several, and its time is shared out
     by the length of each part. No cue is shorter than MIN_CUE_SECONDS (a short segment gets fuller cues instead), and
     a speaker `prefix` is never a cue on its own. `text` is what follows the prefix."""
-    lines = _wrap(f"{prefix} {text}" if prefix else text)
+    whole = f"{prefix} {text}" if prefix else text
+    lines = _wrap(whole)
     if prefix and len("".join("".join(lines[:CUE_LINES]).split())) <= len("".join(prefix.split())):
         lines = [prefix, *_wrap(text)]  # a long name stays on one line, with the first words under it
+    else:
+        lines = _even(whole, lines)
     groups = [lines[i:i + CUE_LINES] for i in range(0, len(lines), CUE_LINES)]
     if len(groups) < 2 or end <= start:  # no time to share: every part keeps the segment's own times
         return [(start, end, group) for group in groups]

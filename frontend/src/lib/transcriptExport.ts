@@ -52,9 +52,9 @@ const PY_SPLIT = new RegExp(`[${PY_WHITESPACE}]+`, 'g')
 // Python counts characters; .length would count an emoji or a rare ideograph twice.
 const chars = (value: string) => [...value].length
 
-function wrap(text: string): string[] {
+function wrap(text: string, width = 0): string[] {
   const unspaced = UNSPACED.test(text)
-  const limit = unspaced ? WIDE_LINE_CHARS : LINE_CHARS
+  const limit = width || (unspaced ? WIDE_LINE_CHARS : LINE_CHARS)
   if (chars(text) <= limit) return [text]
   const lines: string[] = []
   for (const word of text.split(PY_SPLIT).filter(Boolean)) {
@@ -71,13 +71,25 @@ function wrap(text: string): string[] {
   return lines
 }
 
+// When the last cue would hold only a few words, the narrowest lines that give the same number of lines.
+function even(text: string, lines: string[]): string[] {
+  const limit = UNSPACED.test(text) ? WIDE_LINE_CHARS : LINE_CHARS
+  if (lines.length <= CUE_LINES || lines.length % CUE_LINES !== 1 || chars(lines[lines.length - 1]) >= Math.floor(limit / 2)) return lines
+  for (let width = Math.ceil(lines.reduce((sum, line) => sum + chars(line), 0) / lines.length); width < limit; width++) {
+    const narrower = wrap(text, width)
+    if (narrower.length === lines.length) return narrower
+  }
+  return lines
+}
+
 const MIN_CUE_SECONDS = 0.3
 
 // No cue is shorter than MIN_CUE_SECONDS, and a speaker prefix is never a cue on its own. `text` follows the prefix.
 function cues(text: string, start: number, end: number, prefix = ''): { start: number; end: number; lines: string[] }[] {
   const dense = (value: string) => chars(value.split(PY_SPLIT).join(''))
-  let lines = wrap(prefix ? `${prefix} ${text}` : text)
-  if (prefix && dense(lines.slice(0, CUE_LINES).join('')) <= dense(prefix)) lines = [prefix, ...wrap(text)]
+  const whole = prefix ? `${prefix} ${text}` : text
+  let lines = wrap(whole)
+  lines = prefix && dense(lines.slice(0, CUE_LINES).join('')) <= dense(prefix) ? [prefix, ...wrap(text)] : even(whole, lines)
   let groups = Array.from({ length: Math.ceil(lines.length / CUE_LINES) }, (_, i) => lines.slice(i * CUE_LINES, (i + 1) * CUE_LINES))
   if (groups.length < 2 || end <= start) return groups.map(group => ({ start, end, lines: group }))
   const count = Math.max(1, Math.floor((end - start) / MIN_CUE_SECONDS + 1e-9))

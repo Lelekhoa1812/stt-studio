@@ -42,6 +42,7 @@ Git: branch `main`. No servers of ours are left running.
 ## 4. Failed Attempts & Gotchas
 
 - **Real AI client (passed 2026-12-24):** headless Claude Code (model Haiku) used `scripts/stt_mcp.py` against a throwaway engine to transcribe, wait, read, list and export a made-up recording. It was not added to the user's own Claude settings.
+- **Registered server tested 2026-12-24:** the user added `stt-studio` (local scope, this project). All five tools, speaker labels, French video, search, exports and bad inputs passed against a throwaway engine on port 8765. Fixed from that run: a few leftover words got a subtitle cue of their own.
 - **Login service (passed 2026-12-24, then removed):** started with `launchctl bootstrap`, served the app, transcribed, and wrote its database inside `Downloads`. The log's two `getcwd ... Operation not permitted` lines are harmless. An actual log-out and log-in was not tried. To test again, add `WHISPER_DATA_DIR` to the plist's `EnvironmentVariables` so the real `data/` is not upgraded, and use a free port.
 - Never start the engine or import `backend.app` without `WHISPER_DATA_DIR` outside the repo.
 - Never print or commit values from `.env`.
@@ -55,7 +56,7 @@ Git: branch `main`. No servers of ours are left running.
 
 ## 5. Next Steps
 
-None. To use the agent access day to day, with the engine running: `claude mcp add stt-studio -- <repo>/.venv/bin/python <repo>/scripts/stt_mcp.py`.
+None. The agent access is registered; the engine must be running (`./scripts/start.sh`). The first start on the real `data/` upgrades it to schema version 8.
 
 ## 6. Relevant Files & Skills
 

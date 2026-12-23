@@ -45,3 +45,10 @@ def test_a_segment_without_a_length_keeps_two_lines_a_cue_at_the_same_times():
     cues = _cues(exporters.to_srt([{"start": 3, "end": 3, "text": LONG}]))
     assert len(cues) == 2 and {cue[1] for cue in cues} == {"00:00:03,000 --> 00:00:03,000"}
     assert all(len(cue) <= 4 for cue in cues) and " ".join(line for cue in cues for line in cue[2:]) == LONG
+
+
+def test_a_few_leftover_words_do_not_get_a_cue_of_their_own():
+    text = ("Good morning everyone, the release is planned for Friday afternoon, Priya will update the")
+    cues = _cues(exporters.to_srt([{"start": 0, "end": 4.76, "text": text}]))
+    assert len(cues) == 2 and len(" ".join(cues[-1][2:])) >= 21
+    assert " ".join(line for cue in cues for line in cue[2:]) == text

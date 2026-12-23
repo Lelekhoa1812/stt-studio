@@ -2,7 +2,7 @@
 """Command-line client for a running STT Studio backend, built for scripts and AI agents.
 
 Standard library only. It talks to the local HTTP API and uses ffmpeg/ffprobe on PATH for media
-planning. Start the backend first (./scripts/dev.sh, or uvicorn on 127.0.0.1:8765). Set
+planning. Start the backend first (./scripts/start.sh, or uvicorn on 127.0.0.1:8765). Set
 STT_STUDIO_URL to use another loopback address.
 
 Examples:
@@ -162,7 +162,7 @@ def call(method: str, path: str, *, params: dict[str, object] | None = None, fie
         raise CliError(_detail(exc.read()) or f"HTTP {exc.code} from {path}", status=exc.code) from None
     except urllib.error.URLError as exc:
         raise ServerUnreachable(f"Cannot reach STT Studio at {base_url()} ({exc.reason}). Start it with "
-                                "./scripts/dev.sh or set STT_STUDIO_URL.") from None
+                                "./scripts/start.sh or set STT_STUDIO_URL.") from None
     except (OSError, http.client.HTTPException) as exc:  # socket timeouts, resets and broken replies
         raise ServerUnreachable(f"Request to {path} failed: {exc}") from None
     finally:
