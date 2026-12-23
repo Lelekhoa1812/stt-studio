@@ -33,6 +33,8 @@ It builds the web app and serves it from the engine at http://127.0.0.1:8765. Se
 
 The launcher creates the Python environment, installs backend and frontend dependencies when needed, and binds the services to loopback. On Apple Silicon it also tries to install the optional MLX-Audio runtime. It requires Python 3.12, Node.js, npm, `ffmpeg`, and `ffprobe`; on macOS you can install missing tools with `brew install python@3.12 node ffmpeg`. Keep the terminal open while using the app and press Ctrl+C to stop both services.
 
+Optionally, on macOS, STT Studio can start when you log in. Run `./scripts/start.sh` once, stop it, then run `./scripts/login-service.sh install`. It writes `~/Library/LaunchAgents/com.sttstudio.server.plist`, which serves the already built web app on the same address (`STT_STUDIO_PORT` is read at install time) and logs to `~/Library/Logs/stt-studio/server.log`. It does not load the agent: it starts at your next login, or now with the `launchctl bootstrap` command it prints. It reads `.env`, but not variables exported in your shell. It is restarted only after a crash. macOS may block background services from reading a project kept in Desktop, Documents or Downloads. `status` and `uninstall` show and remove it.
+
 To start the services manually, run the backend from the repository root:
 
 ```sh
