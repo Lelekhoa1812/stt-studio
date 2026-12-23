@@ -25,6 +25,8 @@ export default defineConfig({
       : `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`,
     url: baseURL,
     reuseExistingServer: !process.env.CI,
+    // A request the specs do not mock (a download link bypasses page.route) must not reach whatever is running here.
+    env: { STT_STUDIO_URL: 'http://127.0.0.1:1' },
     timeout: 30_000,
   },
 })

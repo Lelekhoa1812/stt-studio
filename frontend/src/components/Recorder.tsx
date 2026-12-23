@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Mic2, Square } from 'lucide-react'
 import { timecode } from '@/lib/transcript'
+import { useCaptions, type CaptionSettings } from '@/lib/useCaptions'
 
 const TYPES: Array<[string, string]> = [['audio/webm;codecs=opus', 'webm'], ['audio/mp4', 'm4a'], ['audio/ogg;codecs=opus', 'ogg']]
 
@@ -18,13 +19,17 @@ function recordingName(extension: string): string {
 }
 
 /** Records the microphone into a file that is handled exactly like a chosen one. Nothing leaves the browser until it is transcribed. */
-export function Recorder({ disabled, onRecorded, onError, onActiveChange }: { disabled: boolean; onRecorded: (file: File) => void; onError: (message: string) => void; onActiveChange: (active: boolean) => void }) {
+export function Recorder({ disabled, captions, onRecorded, onError, onActiveChange }: { disabled: boolean; captions: CaptionSettings; onRecorded: (file: File) => void; onError: (message: string) => void; onActiveChange: (active: boolean) => void }) {
   const recorder = useRef<MediaRecorder | null>(null)
   // A recording can run for an hour, so it must end in the page as it is then, not as it was at the start.
   const callbacks = useRef({ onRecorded, onError })
   callbacks.current = { onRecorded, onError }
   const [state, setState] = useState<'idle' | 'starting' | 'recording'>('idle')
   const [seconds, setSeconds] = useState(0)
+  const [showCaptions, setShowCaptions] = useState(false), [stream, setStream] = useState<MediaStream | null>(null)
+  const preview = useCaptions(stream, showCaptions, captions)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight }, [preview.lines, preview.latest])
   useEffect(() => { onActiveChange(state !== 'idle') }, [state])
   useEffect(() => {
     if (state !== 'recording') return
@@ -35,7 +40,11 @@ export function Recorder({ disabled, onRecorded, onError, onActiveChange }: { di
     window.addEventListener('beforeunload', warn)
     return () => { window.clearInterval(timer); window.removeEventListener('beforeunload', warn) }
   }, [state])
-  useEffect(() => () => recorder.current?.stream.getTracks().forEach(track => track.stop()), [])
+  const unmounted = useRef(false)
+  useEffect(() => {
+    unmounted.current = false
+    return () => { unmounted.current = true; recorder.current?.stream.getTracks().forEach(track => track.stop()) }
+  }, [])
 
   if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) return null
 
@@ -43,6 +52,7 @@ export function Recorder({ disabled, onRecorded, onError, onActiveChange }: { di
     setState('starting'); setSeconds(0)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (unmounted.current) { stream.getTracks().forEach(track => track.stop()); return }
       const [type, extension] = TYPES.find(([value]) => MediaRecorder.isTypeSupported(value)) ?? ['', 'webm']
       const active = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
       const parts: Blob[] = []
@@ -50,18 +60,33 @@ export function Recorder({ disabled, onRecorded, onError, onActiveChange }: { di
       // Also runs when the microphone is unplugged, so what was recorded until then is kept.
       active.onstop = () => {
         stream.getTracks().forEach(track => track.stop())
-        recorder.current = null; setState('idle')
+        recorder.current = null; setState('idle'); setStream(null)
         const blob = new Blob(parts, { type: (type || 'audio/webm').split(';')[0] })
         if (blob.size) callbacks.current.onRecorded(new File([blob], recordingName(extension), { type: blob.type }))
         else callbacks.current.onError('The recording is empty. Check the microphone, then try again.')
       }
       recorder.current = active
       active.start(1000)
-      setState('recording')
+      setState('recording'); setStream(stream)
     } catch (error) { setState('idle'); onError(micError(error)) }
   }
 
-  return state === 'recording'
-    ? <div className="recorder is-recording"><span className="record-dot" aria-hidden="true"/><span role="status">Recording</span><span className="record-time">{timecode(seconds)}</span><button type="button" className="button-secondary" onClick={() => recorder.current?.stop()}><Square size={13} fill="currentColor"/> Stop recording</button></div>
-    : <div className="recorder"><button id="record-button" type="button" className="button-secondary" onClick={() => void start()} disabled={disabled || state === 'starting'}><Mic2 size={15}/> {state === 'starting' ? 'Waiting for the microphone…' : 'Record with the microphone'}</button></div>
+  const recording = state === 'recording', canCaption = typeof AudioContext !== 'undefined'
+  return <>
+    {recording
+      ? <div className="recorder is-recording"><span className="record-dot" aria-hidden="true"/><span role="status">Recording</span><span className="record-time">{timecode(seconds)}</span><button type="button" className="button-secondary" onClick={() => recorder.current?.stop()}><Square size={13} fill="currentColor"/> Stop recording</button></div>
+      : <div className="recorder"><button id="record-button" type="button" className="button-secondary" onClick={() => void start()} disabled={disabled || state === 'starting'}><Mic2 size={15}/> {state === 'starting' ? 'Waiting for the microphone…' : 'Record with the microphone'}</button></div>}
+    {canCaption && <div className="captions">
+      <label className="check-label"><input type="checkbox" checked={showCaptions} onChange={e => setShowCaptions(e.target.checked)} aria-describedby="captions-hint"/><span>Show captions while recording</span></label>
+      <p className="field-hint" id="captions-hint">A rough preview made on this Mac. The transcript is still made from the whole recording when you transcribe it.</p>
+      {showCaptions && captions.needsDownload && <p className="field-hint first-download-note">The first caption downloads {captions.modelName} from Hugging Face.</p>}
+      {recording && showCaptions && <>
+        {preview.error && <div className="dialog-error" role="alert">{preview.error}</div>}
+        <p className="field-hint" role="status">{preview.status}</p>
+        {(preview.lines.length > 0 || preview.latest) && <div className="caption-box" ref={box} role="region" aria-label="Live captions" tabIndex={0} dir="auto">
+          {preview.lines.map((line, index) => <span key={index}>{line} </span>)}<span className="caption-latest">{preview.latest}</span>
+        </div>}
+      </>}
+    </div>}
+  </>
 }

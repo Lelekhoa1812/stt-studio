@@ -149,11 +149,6 @@ test('confirms before setting a limit on kept recordings', async ({ page }) => {
 
 test('downloads a backup with or without recordings and restores one', async ({ page }) => {
   const state = await mockApi(page)
-  const asked: string[] = []
-  await page.route('**/api/backup*', route => {
-    asked.push(new URL(route.request().url()).search)
-    return route.fulfill({ body: 'PK', contentType: 'application/zip', headers: { 'content-disposition': 'attachment; filename="stt-studio-backup-2026-12-23.zip"' } })
-  })
   await page.route('**/api/restore', route => {
     expect(route.request().postData()).toContain('name="file"')
     state.jobs.push(job('r', 'restored.wav'))
@@ -161,24 +156,22 @@ test('downloads a backup with or without recordings and restores one', async ({ 
   })
   await openHistory(page)
   await page.locator('summary').filter({ hasText: 'Recordings and backup' }).click()
-  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download backup' }).click()])
-  expect(download.suggestedFilename()).toBe('stt-studio-backup-2026-12-23.zip')
+  // The browser streams the backup from a plain link, so the page only chooses its address.
+  const link = page.getByRole('link', { name: 'Download backup' })
+  await expect(link).toHaveAttribute('href', '/api/backup')
+  await expect(link).toHaveAttribute('download', '')
   await page.getByRole('checkbox', { name: 'Include kept recordings' }).check()
-  await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download backup' }).click()])
-  expect(asked).toEqual(['', '?include_audio=true'])
+  await expect(link).toHaveAttribute('href', '/api/backup?include_audio=true')
   await page.getByLabel('Backup file to restore').setInputFiles({ name: 'backup.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') })
   await expect(page.getByText('Restored 1 transcript and 1 recording. 2 already here.')).toBeVisible()
   await expect(page.locator('.history-item')).toHaveCount(3)
 })
 
-test('explains a failed backup and a refused restore', async ({ page }) => {
+test('explains a refused restore', async ({ page }) => {
   await mockApi(page)
-  await page.route('**/api/backup*', route => route.fulfill({ status: 503, json: { detail: 'The backup could not be written; check disk space' } }))
   await page.route('**/api/restore', route => route.fulfill({ status: 422, json: { detail: 'This is not an STT Studio backup' } }))
   await openHistory(page)
   await page.locator('summary').filter({ hasText: 'Recordings and backup' }).click()
-  await page.getByRole('button', { name: 'Download backup' }).click()
-  await expect(page.locator('.history-tools').getByRole('alert')).toContainText('check disk space')
   await page.getByLabel('Backup file to restore').setInputFiles({ name: 'other.zip', mimeType: 'application/zip', buffer: Buffer.from('PK') })
   await expect(page.locator('.history-tools').getByRole('alert')).toContainText('not an STT Studio backup')
 })

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { ChevronDown, Download, LoaderCircle, Upload } from 'lucide-react'
 import { Modal } from '@/components/Modal'
-import { api, responseError, saveBlob, sendJson } from '@/lib/api'
+import { api, sendJson } from '@/lib/api'
 import { readableError } from '@/lib/errors'
 
 const CHOICES = [7, 30, 90, 365]
@@ -10,11 +10,11 @@ const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 type Restored = { restored: number; already_present: number; recordings: number }
 
 /** How long kept recordings last, and backing History up or bringing it back. */
-export function HistoryStorage({ onRecordingsDeleted, onRestored }: { onRecordingsDeleted: () => void; onRestored: () => void }) {
+export function HistoryStorage({ online, onRecordingsDeleted, onRestored }: { online: boolean; onRecordingsDeleted: () => void; onRestored: () => void }) {
   // undefined until the engine has said what is set, so the list never claims "Never" by guessing.
   const [days, setDays] = useState<number | null>()
   const [pending, setPending] = useState<{ days: number; wouldDelete: number } | null>(null)
-  const [busy, setBusy] = useState<'' | 'limit' | 'backup' | 'restore'>('')
+  const [busy, setBusy] = useState<'' | 'limit' | 'restore'>('')
   const [message, setMessage] = useState(''), [error, setError] = useState(''), [withAudio, setWithAudio] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
 
@@ -22,7 +22,7 @@ export function HistoryStorage({ onRecordingsDeleted, onRestored }: { onRecordin
     try { setDays((await api<{ audio_retention_days: number | null }>('/api/settings')).audio_retention_days ?? null) }
     catch { setDays(undefined) }
   }
-  useEffect(() => { void load() }, [])
+  useEffect(() => { if (online) void load() }, [online])
 
   const run = async (kind: typeof busy, action: () => Promise<void>) => {
     setBusy(kind); setMessage(''); setError('')
@@ -42,13 +42,6 @@ export function HistoryStorage({ onRecordingsDeleted, onRestored }: { onRecordin
       setPending({ days: Number(value), wouldDelete: preview.would_delete })
     })
   }
-  const backUp = () => run('backup', async () => {
-    // No time limit: a backup with recordings can take minutes to write.
-    const response = await fetch(`/api/backup${withAudio ? '?include_audio=true' : ''}`)
-    if (!response.ok) throw await responseError(response)
-    saveBlob(await response.blob(), response.headers.get('content-disposition')?.match(/filename="?([^";]+)/)?.[1] ?? 'stt-studio-backup.zip')
-    setMessage('Backup downloaded.')
-  })
   const restore = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]; event.target.value = ''
     if (!file) return
@@ -74,11 +67,15 @@ export function HistoryStorage({ onRecordingsDeleted, onRestored }: { onRecordin
       </label>
       {days === undefined && <button type="button" className="text-button" onClick={() => void load()}>Try reading the setting again</button>}
       <div className="backup-row">
-        <button type="button" className="button-secondary" onClick={() => void backUp()} disabled={Boolean(busy)}><Download size={14}/>{busy === 'backup' ? 'Preparing…' : 'Download backup'}</button>
+        {/* A plain link, so the browser writes the file to disk as it arrives instead of holding it in the page. */}
+        {online && !busy
+          ? <a className="button-secondary" href={`/api/backup${withAudio ? '?include_audio=true' : ''}`} download
+              onClick={() => { setError(''); setMessage('The engine builds the file first, so a large backup takes a while to appear in your downloads. If it fails there, check disk space.') }}><Download size={14}/>Download backup</a>
+          : <button type="button" className="button-secondary" disabled><Download size={14}/>Download backup</button>}
         <label className="check-label"><input type="checkbox" checked={withAudio} onChange={e => setWithAudio(e.target.checked)}/><span>Include kept recordings</span></label>
       </div>
       <div className="backup-row">
-        <button type="button" className="button-secondary" onClick={() => picker.current?.click()} disabled={Boolean(busy)}><Upload size={14}/>{busy === 'restore' ? 'Restoring…' : 'Restore a backup'}</button>
+        <button type="button" className="button-secondary" onClick={() => picker.current?.click()} disabled={Boolean(busy) || !online}><Upload size={14}/>{busy === 'restore' ? 'Restoring…' : 'Restore a backup'}</button>
         <span className="field-hint">Adds what is in a backup .zip. Nothing here is replaced.</span>
         <input ref={picker} type="file" accept=".zip,application/zip" hidden aria-label="Backup file to restore" onChange={restore}/>
       </div>

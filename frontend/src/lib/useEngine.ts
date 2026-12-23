@@ -21,6 +21,7 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
   const [loadedModels, setLoadedModels] = useState<LoadedModel[]>([])
   const [mediaCaps, setMediaCaps] = useState<MediaCaps | null>(null), [engineLimits, setEngineLimits] = useState<EngineLimits | null>(null)
   const [languages, setLanguages] = useState<string[]>(), [activeJobs, setActiveJobs] = useState<number | null>(null)
+  const [translationLanguages, setTranslationLanguages] = useState<Record<string, string>>({})
   const [speakerSupport, setSpeakerSupport] = useState<SpeakerSupport>(UNKNOWN_SPEAKER_SUPPORT)
   const [aiSupport, setAiSupport] = useState<AiSupport>({ checked: false, available: false, reason: null })
 
@@ -50,6 +51,7 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
         reason: speakers?.reason || (speakers?.available ? null : 'Speaker labels are not available on this server.') })
       setAiSupport({ checked: true, available: Boolean(ai?.available), reason: ai?.reason || (ai?.available ? null : 'AI modes are not available on this server.') })
       setMediaCaps({ accepted_extensions: data.accepted_extensions, accepts_any_ffmpeg_decodable_media: data.accepts_any_ffmpeg_decodable_media })
+      if (data.translation_languages && typeof data.translation_languages === 'object') setTranslationLanguages(data.translation_languages)
       setEngineLimits(data.limits ?? null); if (Array.isArray(data.languages)) setLanguages(data.languages)
     } catch {
       setSpeakerSupport({ checked: true, available: false, reason: 'Could not read speaker label support from the local engine.' })
@@ -71,7 +73,7 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
     return true
   }
   return {
-    health, models, modelsError, computeTypes, loadedModels, mediaCaps, languages, speakerSupport, aiSupport, refresh, rememberCustomModel, addCustomModel,
+    health, translationLanguages, models, modelsError, computeTypes, loadedModels, mediaCaps, languages, speakerSupport, aiSupport, refresh, rememberCustomModel, addCustomModel,
     beamMax, maxBatchFiles: engineLimits?.max_batch_files ?? 25,
     engineBusy: activeJobs !== null && engineLimits?.max_active_jobs !== undefined && activeJobs >= engineLimits.max_active_jobs,
   }

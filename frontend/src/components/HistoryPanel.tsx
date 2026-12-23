@@ -13,6 +13,8 @@ type StorageSummary = { jobs: number; batches: number; bytes: number; audio_file
 type HistoryPage = { jobs: HistoryItem[]; total: number }
 
 const PAGE_SIZE = 50
+const COLLECT_SIZE = 200  // the most one list request returns
+const REFRESH_MS = 2000
 const BULK_LIMIT = 500  // the most one bulk delete request takes
 const isBusy = (item: { status: string }) => /^(queued|running)$/.test(item.status)
 type TagCount = { tag: string; count: number }
@@ -62,6 +64,11 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
   const [tags, setTags] = useState<TagCount[]>([]), [tag, setTag] = useState(''), [searchedTag, setSearchedTag] = useState('')
   const [selecting, setSelecting] = useState(false), [selected, setSelected] = useState<Set<string>>(new Set()), [bulkOpen, setBulkOpen] = useState(false)
   const noticeTimer = useRef(0)
+  // Every transcript matching the search and tag, fetched only when the person asks to select all of them.
+  const [allMatching, setAllMatching] = useState<HistoryItem[] | null>(null), [collecting, setCollecting] = useState(false), [collectError, setCollectError] = useState('')
+  const collection = useRef(0)
+  const listPath = (limit: number, offset: number, query = searched, label = searchedTag) =>
+    `/api/jobs?limit=${limit}&offset=${offset}${query ? `&q=${encodeURIComponent(query)}` : ''}${label ? `&tag=${encodeURIComponent(label)}` : ''}`
 
   const flash = (message: string, duration = 4000) => { window.clearTimeout(noticeTimer.current); setNotice(message); noticeTimer.current = window.setTimeout(() => setNotice(''), duration) }
 
@@ -86,7 +93,7 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
     setLoading(true); setLoadError('')
     try {
       await beforeRead()  // an edit still being saved must show in the results
-      const data = await request<HistoryPage>(`/api/jobs?limit=${PAGE_SIZE}&offset=${offset}${query ? `&q=${encodeURIComponent(query)}` : ''}${label ? `&tag=${encodeURIComponent(label)}` : ''}`)
+      const data = await request<HistoryPage>(listPath(PAGE_SIZE, offset, query, label))
       if (turn !== newest.current) return
       setItems(current => offset ? [...current, ...data.jobs.filter(job => !current.some(item => item.id === job.id))] : data.jobs)
       setTotal(data.total); setLoaded(true); setSearched(query); setSearchedTag(label)
@@ -129,6 +136,26 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
     seenReload.current = reloadKey
     setTerm(''); setTag(''); void loadPage('', 0, ''); void loadStorage()
   }, [reloadKey])
+  // Queued and running jobs move on by themselves. Only the list summaries are read, never the transcripts.
+  const busyKey = items.filter(isBusy).map(item => item.id).join()
+  useEffect(() => {
+    if (!online || !busyKey) return
+    let stopped = false, timer: number | undefined
+    const refresh = async () => {
+      try {
+        const data = await request<HistoryPage>(listPath(COLLECT_SIZE, 0))
+        if (stopped) return
+        const found = new Map(data.jobs.map(job => [job.id, job]))
+        setItems(current => current.map(item => isBusy(item) ? found.get(item.id) ?? item : item))
+        if (busyKey.split(',').some(id => { const job = found.get(id); return job && !isBusy(job) })) { void loadStorage(); void loadTags() }
+      } catch { /* tried again shortly */ }
+      if (!stopped) timer = window.setTimeout(refresh, REFRESH_MS)
+    }
+    timer = window.setTimeout(refresh, REFRESH_MS)
+    return () => { stopped = true; window.clearTimeout(timer) }
+  }, [online, busyKey, searched, searchedTag])
+  // A selection made for one search or tag does not carry to another.
+  useEffect(() => { collection.current += 1; setAllMatching(null); setCollecting(false); setCollectError(''); setSelected(new Set()) }, [searched, searchedTag])
   // Searches shortly after the last keystroke.
   useEffect(() => {
     if (!online || !loaded || term.trim() === searched) return
@@ -171,10 +198,28 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
   }
 
   const chooseTag = (label: string) => { setTag(label); setSelected(new Set()); void loadPage(term.trim(), 0, label) }
-  // Only rows on screen can be deleted, so a search never leaves something hidden selected.
-  const picked = items.filter(item => selected.has(item.id) && !isBusy(item))
+  // Rows not on screen can only be selected by asking for every match, and a new search or tag drops that selection.
+  const picked = (allMatching ?? items).filter(item => selected.has(item.id) && !isBusy(item))
+  const onScreen = new Set(items.map(item => item.id)), unshown = picked.filter(item => !onScreen.has(item.id)).length
   const toggle = (id: string) => setSelected(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next })
-  const stopSelecting = () => { setSelecting(false); setSelected(new Set()) }
+  const stopSelecting = () => { collection.current += 1; setSelecting(false); setSelected(new Set()); setAllMatching(null); setCollecting(false); setCollectError('') }
+  const selectMatching = async () => {
+    if (collecting) return
+    const turn = ++collection.current
+    setCollecting(true); setCollectError('')
+    try {
+      const found = new Map<string, HistoryItem>()
+      for (let offset = 0; ; offset += COLLECT_SIZE) {
+        const data = await request<HistoryPage>(listPath(COLLECT_SIZE, offset))
+        if (turn !== collection.current) return
+        data.jobs.forEach(job => found.set(job.id, job))
+        if (!data.jobs.length || offset + data.jobs.length >= data.total) break
+      }
+      const all = [...found.values()]
+      setAllMatching(all); setSelected(new Set(all.filter(item => !isBusy(item)).map(item => item.id)))
+    } catch (e) { if (turn === collection.current) setCollectError(readableError(e)) }
+    finally { if (turn === collection.current) setCollecting(false) }
+  }
   // Select and Done each remove the button that was pressed, so the keyboard focus moves to what replaced it.
   const selectToggle = useRef<HTMLButtonElement>(null), selectAll = useRef<HTMLButtonElement>(null), wasSelecting = useRef(false)
   useEffect(() => {
@@ -209,7 +254,7 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
     <div className="panel-heading"><div className="step-icon"><History size={13}/></div><div><h2 id="history-heading">Saved transcripts</h2><p>Kept on this Mac until you delete them.</p></div></div>
     {messages}
     {storage && <p className="history-storage" aria-label="Storage summary"><span>{storage.jobs} {storage.jobs === 1 ? 'transcript' : 'transcripts'}</span><i/><span>{storage.batches} {storage.batches === 1 ? 'batch' : 'batches'}</span><i/><span>{fmtBytes(storage.bytes)} used</span>{Boolean(storage.audio_files) && <><i/><span>{storage.audio_files} kept audio, {fmtBytes(storage.audio_bytes ?? 0)}</span></>}</p>}
-    {online && <HistoryStorage onRecordingsDeleted={() => { onRecordingsDeleted(); void loadFirstPage() }} onRestored={() => void loadFirstPage()}/>}
+    <HistoryStorage online={online} onRecordingsDeleted={() => { onRecordingsDeleted(); void loadFirstPage() }} onRestored={() => void loadFirstPage()}/>
     {online && (loaded || term) && <div className="search-box history-search"><Search size={15}/><input type="text" aria-label="Search saved transcripts" placeholder="Search names and transcript text…" value={term} maxLength={200} onChange={e => setTerm(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && term) { e.preventDefault(); setTerm('') } }}/>{term && <button type="button" onClick={() => setTerm('')} aria-label="Clear the search"><X size={14}/></button>}</div>}
     {online && loaded && (tags.length > 0 || tag || items.length > 0) && <div className="history-toolbar">
       {(tags.length > 0 || tag) && <span className="select-wrap tag-filter"><select aria-label="Filter by tag" value={tag} onChange={e => chooseTag(e.target.value)}>
@@ -218,11 +263,13 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
       </select><ChevronDown size={15}/></span>}
       {!selecting && items.length > 0 && <button type="button" ref={selectToggle} className="button-secondary select-toggle" onClick={() => setSelecting(true)}><ListChecks size={14}/> Select</button>}
       {selecting && <div className="bulk-bar" role="group" aria-label="Selected transcripts">
-        <span role="status">{picked.length} selected</span>
-        <button type="button" ref={selectAll} className="button-secondary" onClick={() => setSelected(new Set(items.filter(item => !isBusy(item)).map(item => item.id)))}>Select all shown</button>
-        <button type="button" className="button-danger" disabled={!picked.length} onClick={() => { setDeleteError(''); setBulkOpen(true) }}><Trash2 size={14}/> Delete selected</button>
+        <span role="status">{collecting ? 'Selecting…' : `${picked.length} selected${unshown ? `, ${unshown} of them not shown` : ''}`}</span>
+        <button type="button" ref={selectAll} className="button-secondary" onClick={() => { collection.current += 1; setCollecting(false); setAllMatching(null); setSelected(new Set(items.filter(item => !isBusy(item)).map(item => item.id))) }}>Select all shown</button>
+        {total > items.length && <button type="button" className="button-secondary" aria-disabled={collecting} onClick={() => void selectMatching()}>Select all {total} {searched || searchedTag ? 'matching' : 'saved'}</button>}
+        <button type="button" className="button-danger" disabled={!picked.length || collecting} onClick={() => { setDeleteError(''); setBulkOpen(true) }}><Trash2 size={14}/> Delete selected</button>
         <button type="button" className="button-secondary" onClick={stopSelecting}>Done</button>
       </div>}
+      {selecting && collectError && <div className="dialog-error bulk-error" role="alert">Could not select every transcript: {collectError}</div>}
     </div>}
     {storage && spaceWarning(storage) && <div className="alert" role="status"><HardDrive size={16}/><div><strong>{spaceWarning(storage)}</strong><span>To free space, open a transcript marked “Audio kept” and delete its audio. The transcript stays.</span></div></div>}
     {storageError && <p className="field-hint">Storage summary unavailable.</p>}
@@ -254,7 +301,7 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
       </>}
     </>}
     <Modal open={bulkOpen} title="Delete the selected transcripts?" onClose={closeBulk}>
-      <p className="dialog-copy">{picked.length} saved {picked.length === 1 ? 'transcript' : 'transcripts'}, with their edits, AI results{picked.some(item => item.has_audio) ? ' and kept audio' : ''}, will be removed from this Mac. This cannot be undone.</p>
+      <p className="dialog-copy">{picked.length} saved {picked.length === 1 ? 'transcript' : 'transcripts'}, with their edits, AI results{picked.some(item => item.has_audio) ? ' and kept audio' : ''}, will be removed from this Mac.{unshown ? ` ${unshown} of them are not shown in the list.` : ''} This cannot be undone.</p>
       {deleteError && <div className="dialog-error" role="alert">{deleteError}</div>}
       <div className="dialog-actions"><button className="button-secondary" onClick={closeBulk} disabled={deleting}>Cancel</button><button className="button-danger" onClick={() => void confirmBulk()} disabled={deleting || !picked.length}><Trash2 size={14}/>{deleting ? 'Deleting…' : `Delete ${picked.length}`}</button></div>
     </Modal>

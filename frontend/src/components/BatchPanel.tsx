@@ -76,6 +76,8 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
 
   const shown = useRef(batch)
   shown.current = batch
+  const openFile = useRef(expanded)
+  openFile.current = expanded
   useEffect(() => {
     if (!batch || batch.done) return
     let cancelled = false
@@ -86,6 +88,14 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
         const light = await batchRequest<BatchState>(`${path}?segments=false`)
         const next = light.done || finished(light) !== finished(shown.current) ? await batchRequest<BatchState>(path)
           : { ...light, jobs: light.jobs.map((job, index) => ({ ...job, segments: shown.current?.jobs[index]?.segments })) }
+        // The text so far is read only for the running file the person has open.
+        const open = next.jobs.find(job => job.id === openFile.current && job.status === 'running')
+        if (open) {
+          try {
+            const { segments } = await batchRequest<BatchJob>(`/api/jobs/${encodeURIComponent(open.id)}`)
+            next.jobs = next.jobs.map(job => job.id === open.id ? { ...job, segments } : job)
+          } catch { /* the text shows on a later poll */ }
+        }
         if (!cancelled) { setBatch(next); setError('') }
       } catch (e) {
         if (!cancelled) setError(readableError(e, 'Could not read the batch status.'))
@@ -303,15 +313,15 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
                   {(labelling?.status === 'failed' || (labelling?.status === 'completed' && labelling.reason)) && (
                     <div className="speaker-failure"><strong>Speaker labels could not be produced.</strong><span>{labelling.reason || 'No reason was given.'}</span><span>The transcript is still usable.</span></div>
                   )}
-                  {job.status === 'completed' && (
+                  {(job.status === 'completed' || job.status === 'running') && (
                     <button type="button" className="batch-toggle" onClick={() => setExpanded(open ? null : job.id)} aria-expanded={open}>
-                      <ChevronDown size={13} className={open ? 'chev-open' : ''}/> {(job.segments ?? []).length} {job.segments?.length === 1 ? 'segment' : 'segments'}{open ? ' · hide text' : ' · show text'}
+                      <ChevronDown size={13} className={open ? 'chev-open' : ''}/> {job.status === 'running' ? (open ? 'Text so far · hide' : 'Show text so far') : `${(job.segments ?? []).length} ${job.segments?.length === 1 ? 'segment' : 'segments'}${open ? ' · hide text' : ' · show text'}`}
                     </button>
                   )}
-                  {open && job.status === 'completed' && (
+                  {open && (job.status === 'completed' || job.status === 'running') && (
                     <div className="batch-text">
                       {(job.segments ?? []).map((s, i) => <p key={i}><span>{timecode(s.start)}</span>{s.speaker && <span className={`speaker-tag speaker-tone-${speakers.indexOf(s.speaker) % 4}`} title={s.speaker}>{s.speaker}</span>} <bdi>{s.text}</bdi></p>)}
-                      {!text && <p>No speech was detected in this file.</p>}
+                      {!text && <p>{job.status === 'running' ? 'No text yet. It appears as the file is transcribed.' : 'No speech was detected in this file.'}</p>}
                     </div>
                   )}
                 </li>

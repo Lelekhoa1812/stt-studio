@@ -532,3 +532,51 @@ kbd { padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 5px
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 50% { opacity: .35; } }
 @keyframes indeterminate { from { transform: translateX(-70%); } to { transform: translateX(230%); } }
+
+/* Live captions */
+.captions { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.captions .check-label { min-height: 28px; }
+.captions .field-hint:empty { display: none; }
+.caption-box { max-height: 132px; overflow-y: auto; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.caption-latest { color: var(--muted); }
+
+/* Vocabulary and translation */
+.vocabulary-panel > summary { display: flex; align-items: center; gap: 11px; padding: 14px 18px; cursor: pointer; list-style: none; border-radius: 11px; }
+.vocabulary-panel > summary::-webkit-details-marker, .translation summary::-webkit-details-marker { display: none; }
+.vocabulary-panel[open] > summary > svg, .translation[open] summary > svg { transform: rotate(180deg); }
+.vocabulary-title { flex: 1; min-width: 0; }
+.vocabulary-title h2 { font-weight: 620; font-size: 15px; }
+.vocabulary-title > span { font-size: 13px; color: var(--muted); }
+.vocabulary-body { display: flex; flex-direction: column; gap: 16px; padding: 4px 18px 16px; }
+.vocabulary-body section { display: flex; flex-direction: column; gap: 8px; }
+.vocabulary-body h3 { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 620; }
+.vocabulary-body h3 span { font: 400 12px var(--mono); color: var(--muted); }
+.vocabulary-form { display: flex; flex-wrap: wrap; gap: 6px; }
+.vocabulary-form input { flex: 1 1 130px; min-width: 0; min-height: 36px; padding: 0 10px; border: 1px solid var(--control); border-radius: 7px; background: var(--inset); color: var(--text); font-size: 13px; }
+.vocabulary-form [aria-disabled=true] { opacity: .5; }
+.vocabulary-terms, .vocabulary-rules { max-height: 180px; overflow-y: auto; }
+.vocabulary-rules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.vocabulary-rules li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 4px 3px 11px; border: 1px solid var(--line); border-radius: 7px; background: var(--inset); font-size: 13px; overflow-wrap: anywhere; }
+.vocabulary-rules li > span { min-width: 0; }
+.vocabulary-rules em { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.translation { border-bottom: 1px solid var(--line); }
+.translation summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; padding: 0 16px; font-size: 13px; color: var(--soft); cursor: pointer; list-style: none; }
+.translation summary span { display: flex; align-items: center; gap: 7px; }
+.translation-body, .translation-result { display: flex; flex-direction: column; gap: 8px; }
+.translation-body { padding: 0 16px 12px; }
+.translation-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.translation-bar .select-wrap { flex: 1 1 180px; max-width: 280px; height: 36px; }
+.translation-status:empty { display: none; }
+.translation-lines { list-style: none; margin: 0; padding: 9px 12px; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); font-size: 14px; line-height: 1.5; }
+.translation-lines li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; overflow-wrap: anywhere; }
+.translation-time { font: 12px/1.75 var(--mono); color: var(--muted); }
+.bulk-error { flex-basis: 100%; margin-top: 0; }
+@media (max-width: 600px) {
+  .vocabulary-panel > summary { padding: 12px 14px; }
+  .vocabulary-body { padding: 4px 14px 14px; }
+  .vocabulary-form input { min-height: 40px; flex-basis: 100%; }
+  .vocabulary-terms .tag-chip { min-height: 36px; }
+  .vocabulary-terms button { width: 32px; height: 32px; }
+  .bulk-bar > span { flex-basis: 100%; }
+}

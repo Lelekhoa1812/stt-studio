@@ -15,6 +15,7 @@ import { SourcePanel } from '@/components/SourcePanel'
 import { Topbar } from '@/components/Topbar'
 import { TranscriptDialogs } from '@/components/TranscriptDialogs'
 import { TranscriptPanel } from '@/components/TranscriptPanel'
+import { VocabularyPanel } from '@/components/VocabularyPanel'
 import { WorkspaceDialogs } from '@/components/WorkspaceDialogs'
 import { api } from '@/lib/api'
 import { audioPath, prettyError, type Job } from '@/lib/jobs'
@@ -93,6 +94,11 @@ export default function App() {
     ? { checked: true, available: false, reason: 'This transcript is no longer in History, so AI modes cannot run on it.' }
     : docs.draftOnlyJob && !historyOpen ? { checked: true, available: false, reason: 'AI runs on a saved job. Open it from History.' } : engine.aiSupport
   const workspaceFilename = file?.name ?? job?.filename ?? undefined
+  const pickedModel = models.find(item => item.id === settings.model)
+  const captionSettings = {
+    model: settings.model, modelName: pickedModel?.name ?? settings.model, runtime: selectedRuntime, compute: effectiveCompute,
+    language: caps.languageHint === 'auto' ? 'auto' : settings.language, needsDownload: Boolean(pickedModel && !pickedModel.cached && !modelIsLoaded),
+  }
   const alerts = <Messages error={messages.error} notice={messages.notice} status={control.spokenStatus || control.spokenEnd}
     onDismiss={()=>messages.setError('')}/>
   const recordingWarning = source.unsavedRecording ? ' The recording in the workspace is not saved anywhere else and will be lost.' : ''
@@ -117,7 +123,7 @@ export default function App() {
         <div className="work-grid">
           <section className="left-column" hidden={historyOpen} aria-label="Audio and settings">
             <SourcePanel source={source} isProcessing={isProcessing} mediaCaps={mediaCaps} player={workspacePlayer} filename={workspaceFilename}
-              segments={segments} onError={messages.setError} thenFocus={thenFocus}/>
+              segments={segments} captions={captionSettings} onError={messages.setError} thenFocus={thenFocus}/>
             <ConfigPanel settings={settings} onChange={options.changeSettings} models={models} computeTypes={engine.computeTypes} languages={engine.languages}
               beamMax={engine.beamMax} languageHint={options.languageHint} onLanguage={options.changeLanguage} translate={translate}
               onTranslate={options.changeTranslate} keepAudio={keepAudio} onKeepAudio={options.setKeepAudio}
@@ -136,6 +142,7 @@ export default function App() {
               <button className="button-secondary" onClick={recovery.discardDraft}>Discard</button>
             </div>}
             {engine.modelsError&&health==='online'&&<p className="subtle-error">Model list unavailable. Showing common models.</p>}
+            <VocabularyPanel online={health !== 'offline'} termsUsed={selectedRuntime === 'faster-whisper'}/>
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
           {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} activeHasAudio={viewed?.has_audio} beforeRead={history.beforeRead}
@@ -144,7 +151,7 @@ export default function App() {
           <TranscriptPanel docs={docs} messages={messages} control={control} history={history} ai={ai} aiSupport={effectiveAiSupport} search={search}
             player={player} savedPlayer={savedPlayer} selectedId={selection.activeSegmentId} workspaceFilename={workspaceFilename}
             isProcessing={isProcessing} locked={locked} hasFile={Boolean(file)} defaultLanguage={options.defaultLanguage}
-            hintedLanguage={caps.languageHint !== 'auto'} thenFocus={thenFocus} onRerun={()=>setRerunOpen(true)}/>
+            hintedLanguage={caps.languageHint !== 'auto'} translationLanguages={engine.translationLanguages} thenFocus={thenFocus} onRerun={()=>setRerunOpen(true)}/>
         </div>
         <div hidden={historyOpen}>
           <BatchPanel visible={!historyOpen} beforeRead={history.beforeRead} settings={batchSettings} online={health==='online'} disabled={locked}
@@ -161,7 +168,7 @@ export default function App() {
       recordingWarning={recordingWarning}/>
     <WorkspaceDialogs source={source} recovery={recovery} control={control} recordingWarning={recordingWarning}/>
     <DeleteProjectDialog projects={projects}/>
-    <RerunDialog open={rerunOpen} jobId={viewed?.id ?? ''} name={viewed?.filename || 'Untitled audio'} options={options} engine={engine}
+    <RerunDialog open={rerunOpen} job={viewed} options={options} engine={engine}
       onClose={()=>setRerunOpen(false)} onStarted={id=>void rerunStarted(id)}/>
     <ShortcutsDialog open={helpOpen} onClose={()=>setHelpOpen(false)}/>
   </div>

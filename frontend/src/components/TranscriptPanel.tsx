@@ -6,6 +6,7 @@ import { RunProgress } from '@/components/RunProgress'
 import { TagEditor } from '@/components/TagEditor'
 import { TranscriptEditor } from '@/components/TranscriptEditor'
 import { TranscriptEmpty } from '@/components/TranscriptEmpty'
+import { Translation } from '@/components/Translation'
 import { api } from '@/lib/api'
 import { ignoredControlsMessage } from '@/lib/ignoredControls'
 import { isActive, prettyError } from '@/lib/jobs'
@@ -31,6 +32,7 @@ type Props = {
   search: TranscriptSearch; player: ReturnType<typeof usePlayer>; savedPlayer: ReturnType<typeof usePlayer>; selectedId: string | null
   workspaceFilename?: string; isProcessing: boolean; locked: boolean; hasFile: boolean; defaultLanguage: string; hintedLanguage: boolean
   thenFocus: (from: Element, to: string) => void
+  translationLanguages: Record<string, string>
   onRerun: () => void
 }
 
@@ -47,6 +49,7 @@ export function TranscriptPanel(props: Props) {
   const detectedCode = typeof detectedLanguage === 'string' ? detectedLanguage : ''
   const languageMismatch = !historyOpen && done && control.runLanguage === 'auto' && job?.task !== 'translate' && props.hintedLanguage
     && defaultLanguage !== 'auto' && Boolean(detectedCode) && baseLanguage(detectedCode) !== baseLanguage(defaultLanguage)
+  const fixes = (shownJob?.info as { vocabulary_fixes?: unknown } | null | undefined)?.vocabulary_fixes
   const ignoredNotice = ignoredControlsMessage(shownJob?.ignored_controls)
   const viewedActive = historyOpen && isActive(viewed?.status)
   const viewedProgress = typeof viewed?.progress === 'number' ? Math.round(viewed.progress) : null
@@ -101,8 +104,10 @@ export function TranscriptPanel(props: Props) {
       </div>
     </div>}
     {(!historyOpen||viewed)&&<AiModes support={props.aiSupport} ready={ai.ready} mode={ai.mode} result={ai.result} stale={ai.stale} pending={ai.pending}
-      error={ai.error} saved={shownJob?.ai_results?.map(item=>item.mode)} onSelect={ai.select} onRun={ai.run} onCancel={ai.cancel} onCopy={ai.copy}
+      error={ai.error} saved={shownJob?.ai_results?.filter(item=>item.mode!=='translation').map(item=>item.mode)} onSelect={ai.select} onRun={ai.run} onCancel={ai.cancel} onCopy={ai.copy}
       onSeek={player.src?player.playAt:undefined} onUseName={ai.useSuggestedName} namedLabels={panelNames}/>}
+    {ai.ready&&shownJob&&<Translation key={`translation-${shownJob.id}`} job={shownJob} rows={panelSegments} names={panelNames} languages={props.translationLanguages}
+      support={props.aiSupport} filename={panelFilename} docs={docs} beforeSend={history.beforeRead}/>}
     {!panelRunning&&(diarizationReport?.status==='failed'||(diarizationReport?.status==='completed'&&diarizationReport.reason))&&<div className="speaker-failure">
       <strong>Speaker labels could not be produced.</strong><span>{diarizationReport.reason || 'No reason was given.'}</span><span>The transcript is still usable.</span>
     </div>}
@@ -122,6 +127,6 @@ export function TranscriptPanel(props: Props) {
       : <TranscriptEditor key={shownJob?.id ?? (projectId || 'workspace')} transcript={transcript} filtered={search.filtered} query={search.query}
         onQuery={search.setQuery} searchRef={search.searchRef} names={panelNames} namesUnsaved={naming.unsaved} onRename={ai.renameSpeaker} player={player}
         editable={historyOpen?viewedEditable:!props.isProcessing} busy={panelRunning||viewedActive} selectedId={props.selectedId} storageText={storageText}
-        onReload={()=>void history.reloadTranscript()} onRestore={transcript.editedAt?()=>history.setRestoreConfirm(true):undefined}/>}
+        vocabularyFixes={typeof fixes==='number'?fixes:undefined} onReload={()=>void history.reloadTranscript()} onRestore={transcript.editedAt?()=>history.setRestoreConfirm(true):undefined}/>}
   </section>
 }

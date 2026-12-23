@@ -8,17 +8,18 @@ import { fileAcceptAttribute, type MediaCaps } from '@/lib/mediaAccept'
 import type { Segment } from '@/lib/transcript'
 import type { usePlayer } from '@/lib/usePlayer'
 import type { SourceFile } from '@/lib/useSourceFile'
+import type { CaptionSettings } from '@/lib/useCaptions'
 import { cn } from '@/lib/utils'
 
 function fmtBytes(n: number) { if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`; return `${(n / 1024 ** 2).toFixed(1)} MB` }
 
 type Props = {
   source: SourceFile; isProcessing: boolean; mediaCaps: MediaCaps | null; player: ReturnType<typeof usePlayer>; filename?: string; segments: Segment[]
-  onError: (message: string) => void; thenFocus: (from: Element, to: string) => void
+  captions: CaptionSettings; onError: (message: string) => void; thenFocus: (from: Element, to: string) => void
 }
 
 /** The dropzone, the recorder and the player for the workspace audio. */
-export function SourcePanel({ source, isProcessing, mediaCaps, player, filename, segments, onError, thenFocus }: Props) {
+export function SourcePanel({ source, isProcessing, mediaCaps, player, filename, segments, captions, onError, thenFocus }: Props) {
   const { inputRef, file, dragging, setDragging, locked, heldRecording } = source
   return <div className="panel source-panel">
     <div className="panel-heading">
@@ -43,7 +44,7 @@ export function SourcePanel({ source, isProcessing, mediaCaps, player, filename,
         </div>
       </>}
     </div>
-    <Recorder disabled={isProcessing||Boolean(heldRecording)} onRecorded={source.addRecording} onError={onError} onActiveChange={source.setRecording}/>
+    <Recorder disabled={isProcessing||Boolean(heldRecording)} captions={captions} onRecorded={source.addRecording} onError={onError} onActiveChange={source.setRecording}/>
     {heldRecording&&<div className="alert held-recording" role="group" aria-label="Unused recording">
       <div><strong>Recording not used yet</strong><span>{heldRecording.name}</span></div>
       <button type="button" className="button-secondary" onClick={()=>source.selectFile(heldRecording)} disabled={locked}>Use it</button>
