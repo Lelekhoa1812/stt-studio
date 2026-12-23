@@ -98,18 +98,30 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
     @api.post("/api/jobs/{job_id}/rerun", status_code=202, responses={
         404: {"description": "Job not found, or its recording was not kept"}})
     async def rerun_job(job_id: str,
-                        model: str = Form(deps.default_model), compute_type: str = Form("int8"),
+                        model: str | None = Form(None), compute_type: str | None = Form(None),
                         runtime: str | None = Form(None),
-                        language: str | None = Form(None), beam_size: int = Form(5),
-                        vad_filter: bool = Form(True), initial_prompt: str | None = Form(None),
-                        diarize: bool = Form(False), task: str = Form("transcribe"),
+                        language: str | None = Form(None), beam_size: int | None = Form(None),
+                        vad_filter: bool | None = Form(None), initial_prompt: str | None = Form(None),
+                        diarize: bool | None = Form(None), task: str | None = Form(None),
                         mark_unsure: bool = Form(False)):
-        """Transcribe a kept recording again as a new job. The old transcript stays, and both share the recording."""
+        """Transcribe a kept recording again as a new job. The old transcript stays, and both share the recording.
+
+        A setting that is not sent is the one the first transcription used; language=auto asks for detection.
+        """
         with api.state.jobs_lock:
             source = deps.find_job(job_id)
             if source is None or not source.audio_file:
                 raise HTTPException(404, "No recording is kept for this job")
             name, filename, tags = source.audio_file, source.filename, list(source.tags)
+            if model is None or model == source.model:  # another model brings its own runtime and precision
+                model, runtime = source.model, runtime or source.runtime
+                compute_type = compute_type or source.compute_type
+            compute_type = compute_type or "int8"
+            language = source.language if language is None else language
+            beam_size = beam_size if beam_size is not None else source.beam_size or 5
+            vad_filter = vad_filter if vad_filter is not None else source.vad_filter is not False
+            diarize = source.diarize if diarize is None else diarize
+            task = task or source.task
         options = check_options(model=model, compute_type=compute_type, runtime=runtime, language=language,
                                 beam_size=beam_size, vad_filter=vad_filter, initial_prompt=initial_prompt,
                                 diarize=diarize, task=task)

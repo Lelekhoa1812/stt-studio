@@ -67,7 +67,7 @@ class LocalAndBoundedUploadMiddleware:
                     await self._reject(send, 403, "Mutations are only allowed from a local origin")
                     return
 
-        is_upload = (scope.get("method") == "POST" and scope.get("path") in {"/api/jobs", "/api/batches", "/api/probe", "/api/restore"}
+        is_upload = (scope.get("method") == "POST" and scope.get("path") in {"/api/jobs", "/api/batches", "/api/probe", "/api/restore", "/api/live"}
                      and headers.get(b"content-type", b"").lower().startswith(b"multipart/form-data"))
         if is_upload:
             total_limit = {"/api/batches": live().MAX_BATCH_UPLOAD_BYTES,

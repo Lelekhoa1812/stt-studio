@@ -24,10 +24,11 @@ import subprocess  # noqa: F401
 import sys  # noqa: F401
 import tempfile  # noqa: F401
 
-from backend import audio_timeline, diarization, exporters, nim
+from backend import audio_timeline, diarization, exporters, nim, vocabulary
 # The moved names are imported here so that callers and tests keep finding them on backend.app.
 from backend.history_routes import register_history_routes, retention_loop
 from backend.web_ui import register_web_ui
+from backend.assist_routes import AssistDeps, register_assist_routes
 from backend.job_store import REPO_ROOT
 from backend.audio_store import AudioStore
 from backend.worker import SerialWorker
@@ -138,6 +139,10 @@ API_ENDPOINTS = (
     {"method": "PUT", "path": "/api/settings", "purpose": "Set {\"audio_retention_days\": N or null}; older kept recordings are deleted, transcripts stay"},
     {"method": "GET", "path": "/api/backup", "purpose": "All of History as a zip; ?include_audio=true adds the kept recordings"},
     {"method": "POST", "path": "/api/restore", "purpose": "Add the jobs of a backup zip to History; existing ones are left as they are"},
+    {"method": "GET", "path": "/api/vocabulary", "purpose": "Saved terms (a hint for every new transcription) and fixes (applied to its text)"},
+    {"method": "PUT", "path": "/api/vocabulary", "purpose": "Replace them, e.g. {\"terms\": [\"Kubernetes\"], \"replacements\": [{\"from\": \"cube ernetes\", \"to\": \"Kubernetes\"}]}"},
+    {"method": "POST", "path": "/api/live", "purpose": "Words in a short piece (up to 60 s) of a recording still being made; nothing is saved (429 while a job runs)"},
+    {"method": "POST", "path": "/api/jobs/{job_id}/translation", "purpose": "Translate a finished transcript, e.g. {\"language\": \"fr\"}, via NVIDIA NIM; sends transcript text only (503 without a key)"},
     {"method": "GET", "path": "/api/storage", "purpose": "Where jobs, transcripts and kept recordings are stored, with counts and bytes"},
 )
 ACCEPTED_EXTENSIONS = ("wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "wma", "mp4", "m4v", "mov", "mkv", "webm")
@@ -327,6 +332,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             "runtime_capabilities": {name: model_capabilities(name) for name in runtimes},
             "diarization": diarization.availability(),
             "ai": nim.availability(),
+            "translation_languages": MLX_LANGUAGE_NAMES,
             "languages": sorted(WHISPER_LANGUAGE_CODES),
             "tasks": ["transcribe", "translate"],
             "accepted_extensions": list(ACCEPTED_EXTENSIONS),
@@ -444,9 +450,13 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 job.segments = []
                 job.control.on_segment = lambda row, duration: record_segment(job, row, duration)
                 job.control.on_part = lambda: checkpoint_segments(job, force=True)
+                saved = vocabulary.load(api.state.store)
+                prompt = job.initial_prompt
+                if job.runtime == "faster-whisper":
+                    prompt = vocabulary.hint(saved, prompt, MAX_INITIAL_PROMPT_CHARS)
                 rows, info = api.state.models.transcribe(
                     source, model=job.model, compute_type=job.compute_type, language=job.language,
-                    beam_size=job.beam_size, vad_filter=job.vad_filter, initial_prompt=job.initial_prompt,
+                    beam_size=job.beam_size, vad_filter=job.vad_filter, initial_prompt=prompt,
                     task=job.task, runtime=job.runtime, control=job.control)
                 # Returned rows are the transcript of record. Earlier checkpoints already saved segments.
                 if job.keep_audio and not job.audio_file:
@@ -456,6 +466,10 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 job.segments, job.info = rows, info
                 if job.diarize:
                     job.info = {**info, "diarization": _run_diarization(job, source, info.get("duration"))}
+                fixed, fixes = vocabulary.apply(saved, job.segments)
+                if fixes:  # the unfixed text stays restorable, like the text behind any other edit
+                    job.original_segments, job.segments, job.edited_at = job.segments, fixed, time.time()
+                    job.info = {**job.info, "vocabulary_fixes": fixes}
                 outcome = ("cancelled" if job.cancel_requested else "completed", None, 100.0)
         except JobCancelled:
             # Keep whatever was transcribed so far so the user can review or copy it.
@@ -489,6 +503,11 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     register_job_routes(api, find_job)
     register_transcript_routes(api, find_job)
     register_history_routes(api, find_job, _store_upload, Job)
+    register_assist_routes(api, AssistDeps(
+        find_job=find_job, store_upload=_store_upload, require_audio=_require_audio,
+        validate_model_settings=_validate_model_settings, normalize_language=_normalize_language,
+        require_model_language=_require_model_language, accept_controls=_accept_controls, probe=_ffprobe_media,
+        public_error=_public_error, default_model=DEFAULT_MODEL, max_prompt_chars=MAX_INITIAL_PROMPT_CHARS))
 
     register_batch_routes(api, BatchDeps(
         job_type=Job, find_job=find_job, start_job=start_job, cancel_queued=cancel_queued,

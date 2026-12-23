@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 from starlette.background import BackgroundTask
 
+from backend import vocabulary
 from backend.audio_store import MEDIA_TYPES, STORED_NAME
 
 logger = logging.getLogger(__name__)
@@ -222,7 +223,8 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
                         recordings.append(row["audio_file"])
                     manifest.write((("" if first else ",") + text).encode())
                     first = False
-                manifest.write(b'], "batches": ' + json.dumps(api.state.store.all_batches()).encode() + b"}")
+                manifest.write(b'], "batches": ' + json.dumps(api.state.store.all_batches()).encode())
+                manifest.write(b', "vocabulary": ' + json.dumps(vocabulary.load(api.state.store).stored()).encode() + b"}")
             for name in recordings:
                 path = api.state.audio.locate(name)
                 if path is not None:
@@ -261,6 +263,7 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
                 raise HTTPException(422, "This is not an STT Studio backup, or it was made by a newer version")
             jobs = [StoredJob.model_validate(row) for row in data.get("jobs", [])]
             batches = [StoredBatch.model_validate(row) for row in data.get("batches", [])]
+            words = vocabulary.Vocabulary.model_validate(data.get("vocabulary") or {})
             known = set(api.state.store.all_ids())
             with api.state.jobs_lock:
                 known |= set(api.state.jobs)
@@ -287,6 +290,9 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
                     restored.append(job_type(**fields))
                 taken = {batch["id"] for batch in api.state.store.all_batches()}
                 api.state.store.restore(restored, [b.model_dump() for b in batches if b.id not in taken])
+                current = vocabulary.load(api.state.store)
+                if not (current.terms or current.replacements):  # never replace words already saved here
+                    api.state.store.set_setting(vocabulary.SETTING, words.stored())
             except BaseException:
                 api.state.audio.delete(*written)
                 raise
