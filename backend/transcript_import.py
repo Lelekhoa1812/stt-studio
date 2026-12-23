@@ -147,7 +147,7 @@ def parse(filename: str, data: bytes) -> tuple[list[dict[str, Any]], str, bool]:
         if not rows:
             raise ValueError("This file has no text")
     if len(rows) > MAX_IMPORT_SEGMENTS:
-        raise ValueError(f"The file has more than {MAX_IMPORT_SEGMENTS:,} lines; split it into smaller files")
+        raise ValueError(f"The file has more than {MAX_IMPORT_SEGMENTS:,} captions or lines; split it into smaller files")
     _take_speakers(rows)
     for row in rows:
         if "speaker" in row:

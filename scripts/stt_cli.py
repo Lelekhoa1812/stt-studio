@@ -1246,7 +1246,7 @@ def cmd_import(args) -> int:
         imported.append({"source": str(path), "id": job["id"], "segments": len(job.get("segments") or []),
                          "folder": job.get("folder")})
         if not args.json:
-            print(f"Imported {path.name} as {job['id']} ({imported[-1]['segments']} lines).")
+            print(f"Imported {path.name} as {job['id']} ({imported[-1]['segments']} captions or lines).")
     if args.json:
         emit({"imported": imported, "failed": failed})
     return 1 if failed else 0

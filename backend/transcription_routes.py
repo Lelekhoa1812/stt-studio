@@ -9,6 +9,7 @@ import asyncio
 import os
 import tempfile
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -177,7 +178,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         `match`: the first segment that contains it, or null when only the file name or a speaker name does.
         """
         with api.state.jobs_lock:
-            stored, total = api.state.store.list_jobs(limit, offset, q, tag, folder)
+            stored, total = api.state.store.list_jobs(limit, offset, q, tag, unicodedata.normalize("NFC", folder))
             items = [api.state.jobs.get(job.id, job) for job in stored]
             summaries = []
             for job in items:

@@ -190,3 +190,12 @@ def test_cli_imports_and_files(client, cli, tmp_path, capsys):
     assert cli(["folders", "clear", job_id]) == 0
     assert client.get(f"/api/jobs/{job_id}").json()["folder"] is None
     assert cli(["folders", "set", "Done", job_id, "missing"]) == 1
+
+
+def test_a_folder_is_found_however_its_accents_are_encoded(client):
+    import unicodedata
+    add(client, folder="Caf\u00e9")
+    decomposed = unicodedata.normalize("NFD", "Caf\u00e9")
+    assert len(listed(client, folder=decomposed)) == 1
+    reply = client.post("/api/folders/rename", json={"folder": decomposed, "to": "Coffee"})
+    assert reply.status_code == 200, reply.text

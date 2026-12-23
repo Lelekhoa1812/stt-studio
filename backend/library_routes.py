@@ -5,6 +5,7 @@ Registered on the app by create_app, so the handlers use its job store and lock 
 from __future__ import annotations
 
 import uuid
+import unicodedata
 from pathlib import PurePath
 from typing import Annotated, Any, Callable
 
@@ -37,6 +38,11 @@ class MoveRequest(BaseModel):
 class RenameRequest(BaseModel):
     folder: FolderName
     to: FolderName
+
+    @field_validator("folder")
+    @classmethod
+    def composed(cls, value):
+        return unicodedata.normalize("NFC", value)  # match the stored spelling, however it was typed
 
 
 def register_library_routes(api: FastAPI, find_job: Callable[[str], Any], job_type: type) -> None:
