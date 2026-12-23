@@ -35,6 +35,7 @@ import { useRefocus } from '@/lib/useRefocus'
 import { useRunControl } from '@/lib/useRunControl'
 import { useRunSettings } from '@/lib/useRunSettings'
 import { useRunState } from '@/lib/useRunState'
+import { useShowTranscript } from '@/lib/useShowTranscript'
 import { useShortcuts } from '@/lib/useShortcuts'
 import { useSourceFile } from '@/lib/useSourceFile'
 import { useTranscriptSearch } from '@/lib/useTranscriptSearch'
@@ -69,6 +70,7 @@ export default function App() {
   })
   const [helpOpen, setHelpOpen] = useState(false), [rerunOpen, setRerunOpen] = useState(false), [reloadKey, setReloadKey] = useState(0)
   useShortcuts({ docs, search, selection, player, control, onHelp: () => setHelpOpen(true) })
+  useShowTranscript(running && !historyOpen, historyOpen ? viewed?.id : undefined)
   const { follow, followed } = useFollowJob(docs, messages, () => void engine.refresh())
   const historyRef = useRef(history)
   historyRef.current = history
@@ -142,8 +144,6 @@ export default function App() {
               <button className="button-secondary" onClick={recovery.discardDraft}>Discard</button>
             </div>}
             {engine.modelsError&&health==='online'&&<p className="subtle-error">Model list unavailable. Showing common models.</p>}
-            <VocabularyPanel online={health !== 'offline'} termsUsed={selectedRuntime === 'faster-whisper'}/>
-            <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
           {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} activeHasAudio={viewed?.has_audio} beforeRead={history.beforeRead}
             activeTags={viewed?.tags as string[] | undefined} followed={followed} reloadKey={reloadKey} onRecordingsDeleted={recheckAudio}
@@ -152,6 +152,11 @@ export default function App() {
             player={player} savedPlayer={savedPlayer} selectedId={selection.activeSegmentId} workspaceFilename={workspaceFilename}
             isProcessing={isProcessing} locked={locked} hasFile={Boolean(file)} defaultLanguage={options.defaultLanguage}
             hintedLanguage={caps.languageHint !== 'auto'} translationLanguages={engine.translationLanguages} thenFocus={thenFocus} onRerun={()=>setRerunOpen(true)}/>
+          {/* After the transcript, so a narrow window reaches it sooner. A wide one puts these back under the settings. */}
+          <section className="extra-column" hidden={historyOpen} aria-label="Vocabulary and models">
+            <VocabularyPanel online={health !== 'offline'} termsUsed={selectedRuntime === 'faster-whisper'}/>
+            <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
+          </section>
         </div>
         <div hidden={historyOpen}>
           <BatchPanel visible={!historyOpen} beforeRead={history.beforeRead} settings={batchSettings} online={health==='online'} disabled={locked}

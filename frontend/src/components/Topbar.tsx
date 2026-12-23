@@ -11,7 +11,7 @@ export function Topbar({ docs, projects, workspaceFilename, hasFile, locked, onI
     ? (viewed ? viewed.filename || 'Untitled audio' : 'Saved transcripts')
     : <>{projectName || workspaceFilename || 'New transcription'}{projectDirty&&projectId&&<i className="dirty-mark" title="Unsaved project changes"> •</i>}</>
   const saveLabel = projectId?'Save changes':'Save project'
-  return <header className="topbar"><div className="breadcrumb">{historyOpen ? 'History' : 'Workspace'} <span>/</span> <strong>{title}</strong></div>
+  return <header className="topbar"><div className="breadcrumb"><span className="crumb-root">{historyOpen ? 'History' : 'Workspace'} <span>/</span> </span><strong>{title}</strong></div>
     {!historyOpen&&<div className="top-actions">
       <button className="top-action" onClick={projects.openLibrary} disabled={disabled} aria-label="Open project" title="Open project">
         <FolderOpen size={15}/><span>Open project</span>

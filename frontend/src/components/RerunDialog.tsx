@@ -50,7 +50,7 @@ export function RerunDialog({ open, job, options, engine, onClose, onStarted }: 
       {choice.caps.translation && <label className="check-label"><input type="checkbox" checked={translate} disabled={sending} onChange={e => setTranslate(e.target.checked)}/><span>Translate to English</span></label>}
     </div>
     {needsDownload && <p className="field-hint first-download-note">First use downloads this model ({picked!.size ?? 'size unknown'}) from Hugging Face.</p>}
-    <p className="field-hint">Speaker labels, beam size and silence skipping stay as they were the first time, and so does the compute type if you keep the model. Words to check follows the Workspace. A one-off vocabulary hint is not reused; your saved vocabulary still applies.</p>
+    <p className="field-hint">Other settings, such as speaker labels, beam size and words to check, stay as they were the first time. So does the compute type if you keep the model. Turning on words to check in the Workspace also applies here.</p>
     {error && <div className="dialog-error" role="alert">{error}</div>}
     <div className="dialog-actions">
       <button className="button-secondary" onClick={onClose} disabled={sending}>Cancel</button>

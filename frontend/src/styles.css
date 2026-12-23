@@ -91,8 +91,11 @@ h1, h2, h3 { font-family: var(--sans); color: var(--text); margin: 0; }
 .page-heading { margin-bottom: 22px; }
 .page-heading h1 { font-weight: 650; font-size: clamp(22px, 2vw, 27px); letter-spacing: -.6px; line-height: 1.2; }
 .page-subtitle { font-size: 14px; color: var(--muted); margin: 5px 0 0; }
-.work-grid { display: grid; grid-template-columns: minmax(360px, .88fr) minmax(420px, 1.12fr); gap: 16px; align-items: start; }
-.left-column { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.work-grid { display: grid; grid-template-columns: minmax(360px, .88fr) minmax(420px, 1.12fr); grid-template-rows: auto 1fr; gap: 14px 16px; align-items: start; }
+.left-column, .extra-column { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.left-column, .extra-column, .history-panel { grid-column: 1; }
+.left-column, .history-panel { grid-row: 1; }
+.extra-column { grid-row: 2; }
 .app-footer { display: flex; align-items: center; justify-content: space-between; padding: 18px 0 20px; color: var(--muted); font-size: 12px; }
 .app-footer span { display: flex; align-items: center; gap: 6px; }
 .app-footer svg { color: var(--accent-text); }
@@ -135,8 +138,9 @@ h1, h2, h3 { font-family: var(--sans); color: var(--text); margin: 0; }
 .drop-copy span, .file-copy span { font-size: 13px; color: var(--muted); }
 .drop-copy .formats { font-size: 12px; }
 .file-copy i, .history-storage i, .project-card-info small i { display: inline-block; height: 3px; width: 3px; border-radius: 50%; background: currentColor; vertical-align: middle; margin: 0 4px; }
-.recorder { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; }
+.recorder { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; }
 .held-recording { margin-top: 10px; flex-wrap: wrap; }
+.alert.held-recording > div { flex-basis: 100%; }
 .recorder.is-recording { border: 1px solid var(--danger-line); background: var(--danger-soft); color: var(--danger-text); border-radius: 8px; padding: 8px 10px; }
 .recorder .button-secondary { margin-left: auto; }
 .recorder:not(.is-recording) .button-secondary { margin-left: 0; }
@@ -145,15 +149,17 @@ h1, h2, h3 { font-family: var(--sans); color: var(--text); margin: 0; }
 .audio-player { display: flex; align-items: center; gap: 11px; margin-top: 12px; padding: 10px 11px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line); min-width: 0; }
 .play-button { width: 34px; height: 34px; flex: 0 0 auto; border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; cursor: pointer; }
 .audio-track { flex: 1; min-width: 0; }
-.audio-track-top { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font: 12px var(--mono); margin-bottom: 7px; }
+.audio-track-top { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font: 12px var(--mono); margin-bottom: 0; }
 .audio-track-top span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .audio-track-top span:last-child { white-space: nowrap; }
 .audio-track-top i { font-style: normal; }
 .audio-player audio { display: none; }
-.seekbar { width: 100%; height: 5px; appearance: none; background: linear-gradient(to right, var(--accent-strong) var(--seek, 0%), var(--line-strong) var(--seek, 0%)); border-radius: 4px; display: block; cursor: pointer; }
+/* A 5px track inside a target tall enough to hit. */
+.seekbar { width: 100%; height: 24px; margin: 0; padding: 9.5px 0; appearance: none; background: linear-gradient(to right, var(--accent-strong) var(--seek, 0%), var(--line-strong) var(--seek, 0%)) content-box; border-radius: 3px / 12px; display: block; cursor: pointer; }
 .seekbar::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--accent-strong); border: 2px solid var(--raised); }
 .seekbar::-moz-range-thumb { width: 11px; height: 11px; border-radius: 50%; background: var(--accent-strong); border: 2px solid var(--raised); }
 .speed-select { height: 30px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--panel); color: var(--soft); font-size: 12px; padding: 0 4px; }
+.speed-select { border-color: var(--control); }
 .waveform-timeline { margin-top: 10px; color: var(--accent-text); }
 
 /* Run settings */
@@ -186,7 +192,7 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
 .advanced summary > svg { transition: transform .15s; }
 .advanced[open] summary > svg, .chev-open { transform: rotate(180deg); }
 .advanced-body { padding: 4px 0 14px; }
-.advanced-body input[type=range] { width: 100%; margin: 6px 0; }
+.advanced-body input[type=range] { width: 100%; min-height: 24px; margin: 2px 0; }
 .toggle-row, .prompt-field, .custom-model-field { grid-column: 1 / -1; }
 .toggle-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-block: 1px solid var(--line); }
 .toggle-row > span:first-child { display: flex; flex-direction: column; gap: 3px; flex: 1; }
@@ -229,7 +235,7 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
 .editor-alert { margin: 12px 16px 0; flex-wrap: wrap; }
 
 /* Transcript panel: stays in view while the settings beside it scroll. */
-.transcript-panel { position: sticky; top: 16px; display: flex; flex-direction: column; height: calc(100vh - 32px); min-height: 560px; overflow-y: auto; }
+.transcript-panel { grid-column: 2; grid-row: 1 / span 2; position: sticky; top: 16px; display: flex; flex-direction: column; height: calc(100vh - 32px); min-height: 560px; overflow-y: auto; }
 .transcript-head { position: sticky; top: 0; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line); background: var(--panel); border-radius: 11px 11px 0 0; }
 .transcript-title { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; min-width: 0; }
 .transcript-title h2 { font-size: 16px; }
@@ -322,7 +328,7 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
 .ai-modes { display: flex; flex-direction: column; gap: 9px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .ai-modes-bar { display: flex; flex-direction: column; gap: 7px; }
 .ai-switcher { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--inset); align-self: flex-start; }
-.ai-option { min-height: 30px; border: 0; border-radius: 6px; background: transparent; color: var(--soft); font-size: 13px; padding: 0 10px; cursor: pointer; }
+.ai-option { min-height: 30px; border: 0; border-radius: 6px; background: transparent; color: var(--soft); font-size: 13px; padding: 0 8px; cursor: pointer; }
 .ai-option:hover:not(:disabled) { background: var(--hover); }
 .ai-option.is-selected { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .ai-saved-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-strong); margin-left: 6px; vertical-align: middle; }
@@ -370,7 +376,7 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
 .batch-summary { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 14px; margin-bottom: 10px; }
 .batch-summary span { font-size: 12px; color: var(--muted); }
 .batch-item { border: 1px solid var(--line); background: var(--inset); border-radius: 8px; padding: 10px 12px; }
-.batch-item-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.batch-item-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .batch-name { font-size: 13px; }
 .batch-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 550; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--line-strong); color: var(--soft); white-space: nowrap; }
 .pill-completed, .pill-running { color: var(--accent-text); border-color: var(--accent-line); }
@@ -477,7 +483,8 @@ kbd { padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 5px
   .icon-button.micro { margin: 0; }
 }
 @media (max-width: 960px) {
-  .work-grid { grid-template-columns: minmax(0, 1fr); }
+  .work-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .work-grid > * { grid-column: 1; grid-row: auto; }
   .transcript-panel { position: static; height: auto; min-height: 420px; max-height: none; overflow: visible; }
   .transcript-head { z-index: 2; }
   .transcript-editor { flex-basis: auto; }
@@ -533,6 +540,22 @@ kbd { padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 5px
 @keyframes pulse { 50% { opacity: .35; } }
 @keyframes indeterminate { from { transform: translateX(-70%); } to { transform: translateX(230%); } }
 
+/* Running text keeps a readable line length in wide panels. */
+.field-hint, .ai-notice, .ai-hint, .ai-text, .batch-text p, .dialog-copy, .speaker-option small { max-width: 62ch; }
+/* Inline links and text buttons keep a 24px target. */
+.text-button { min-height: 24px; }
+.model-provenance a { display: inline-flex; align-items: center; min-height: 24px; }
+/* The pinned run button must not cover what the keyboard has just focused. */
+html { scroll-padding-bottom: 96px; }
+.speaker-option-label, .check-label, .search-box button { min-height: 24px; min-width: 24px; }
+
+/* Six AI modes line up in columns when they cannot share one row. */
+.ai-modes-bar { container-type: inline-size; }
+@container (max-width: 560px) {
+  .ai-switcher { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-self: stretch; }
+  .ai-option { padding: 2px 4px; line-height: 1.25; }
+}
+
 /* Live captions */
 .captions { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .captions .check-label { min-height: 28px; }
@@ -579,4 +602,39 @@ kbd { padding: 2px 7px; border: 1px solid var(--line-strong); border-radius: 5px
   .vocabulary-terms .tag-chip { min-height: 36px; }
   .vocabulary-terms button { width: 32px; height: 32px; }
   .bulk-bar > span { flex-basis: 100%; }
+}
+
+@media (max-width: 600px) {
+  .crumb-root { display: none; }
+  /* 44px buttons leave no room beside them: the time and the seek bar take their own row. */
+  .audio-player { flex-wrap: wrap; justify-content: space-between; row-gap: 4px; }
+  .audio-track { order: -1; flex-basis: 100%; }
+  .audio-track-top { justify-content: flex-end; }
+  .transcript-toolbar { flex-wrap: wrap; }
+  .transcript-toolbar .search-box { max-width: none; flex-basis: 100%; }
+  .toolbar-buttons { margin-left: auto; }
+  .topbar { gap: 8px; }
+  .top-actions { gap: 3px; }
+}
+@media (max-width: 360px) {
+  .topbar { padding-inline: 8px; }
+}
+/* Fingers and narrow windows get 44px targets. */
+@media (max-width: 600px), (pointer: coarse) {
+  .icon-button, .icon-button.micro, .segment-tools .icon-button, .play-button { width: 44px; height: 44px; }
+  .button-secondary, .export-button, .button-danger, .top-action, .nav-item, .ai-option, .export-menu button, .timestamp, .batch-toggle, .text-button,
+  .app-footer .shortcuts-button, .advanced summary, .translation summary, .history-tools summary, .check-label, .captions .check-label, .speaker-option-label,
+  .search-box, .search-box.history-search, .model-filter input, .custom-model-input input, .prompt-field textarea, .replace-bar input:not([type=checkbox]),
+  .speaker-name-field input, .speaker-name-field select, .vocabulary-form input, .model-provenance a, .dialog-actions > button { min-height: 44px; }
+  .top-action, .model-symbol, .tag-list button, .vocabulary-terms button { min-width: 44px; }
+  .model-symbol, .tag-list button, .vocabulary-terms button { height: 44px; }
+  .batch-actions .button-primary, .dialog-actions .button-primary { min-height: 44px; }
+  .select-wrap, .translation-bar .select-wrap, .speed-select, .tag-filter, .tag-editor input, .dialog-input { height: 44px; }
+  .search-box button { min-width: 32px; min-height: 40px; }
+  .advanced-body input[type=range] { min-height: 44px; }
+  .seekbar { height: 36px; padding: 15.5px 0; border-radius: 3px / 18px; }
+  .speaker-option { padding: 2px 0 8px; gap: 0; }
+  .speaker-option small { margin-top: -6px; }
+  .radix-switch { position: relative; }
+  .radix-switch::after { content: ''; position: absolute; inset: -11px -3px; }
 }
