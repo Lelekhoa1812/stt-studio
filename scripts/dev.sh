@@ -6,7 +6,10 @@ cd "$ROOT_DIR"  # uvicorn imports backend.app, so it must run from the repositor
 BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
 VENV_DIR="$BACKEND_DIR/.venv"
-BACKEND_PORT=8765
+BACKEND_PORT="${STT_STUDIO_PORT:-8765}"
+# --app (what scripts/start.sh runs): build the web app once and serve it from the engine, as one process.
+APP_MODE=false
+[[ "${1:-}" == "--app" ]] && APP_MODE=true
 
 # If something already answers on the backend port, the new uvicorn would exit unseen while the health check
 # passed against the other process. Refuse to start instead.
@@ -43,6 +46,13 @@ if [[ ! -d "$FRONTEND_DIR/node_modules" || ! -f "$FRONTEND_DIR/node_modules/.pac
   (cd "$FRONTEND_DIR" && npm ci)
 fi
 
+if [[ "$APP_MODE" == true ]]; then
+  (cd "$FRONTEND_DIR" && npm run build)
+  printf '\nSTT Studio: open http://127.0.0.1:%s once the engine reports it is running.\n' "$BACKEND_PORT"
+  printf 'Keep this terminal open; press Ctrl+C to stop.\n\n'
+  exec "$VENV_DIR/bin/uvicorn" backend.app:app --host 127.0.0.1 --port "$BACKEND_PORT" --timeout-graceful-shutdown 5
+fi
+
 frontend_pid=""
 stop_services() {
   kill "$backend_pid" 2>/dev/null || true
@@ -74,7 +84,7 @@ fi
 (
   cd "$FRONTEND_DIR"
   # Replaces the subshell, so the process stop_services ends is Vite itself and none is left running.
-  exec ./node_modules/.bin/vite --host 127.0.0.1
+  STT_STUDIO_URL="http://127.0.0.1:$BACKEND_PORT" exec ./node_modules/.bin/vite --host 127.0.0.1
 ) &
 frontend_pid=$!
 
