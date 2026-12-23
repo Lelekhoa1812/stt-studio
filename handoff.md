@@ -4,6 +4,8 @@ _Written: 2026-12-24. Focus for next session: general continuation._
 
 **Start here:** the close-out is complete. Nothing is waiting.
 
+At the user's request the login service is now installed and running on port 8765 against the real `data/` (schema upgraded). A pre-upgrade copy is in `~/stt-studio-data-backup-2026-12-24`. Before testing anything on port 8765, check with `scripts/login-service.sh status`. After changing code, rebuild the web app and restart the service.
+
 ## 1. Goal & Scope
 
 - Close out the gap-filling mission: fix the chosen defects, add the chosen extras, run the approved checks, push, leave a handover.
