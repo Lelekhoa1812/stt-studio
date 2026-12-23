@@ -1,0 +1,169 @@
+"""Store uploaded files and clear the temporary recordings a crash leaves behind."""
+from __future__ import annotations
+
+import errno
+import fcntl
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from fastapi import HTTPException, UploadFile
+
+from backend.live_config import live
+
+
+# Text files that tell ffmpeg to open other files. Decoding one could read any recording on this Mac.
+_PLAYLIST_STARTS = (b"#extm3u", b"ffconcat", b"<?xml", b"<mpd", b"<smil", b"v=0")
+
+
+def _is_playlist(head: bytes) -> bool:
+    return head.removeprefix(b"\xef\xbb\xbf").lstrip().lower().startswith(_PLAYLIST_STARTS)
+
+
+async def _store_upload(file: UploadFile) -> Path:
+    """Stream one uploaded file to a temporary path, enforcing the per-file size limit."""
+    suffix = Path(file.filename or "audio").suffix[:16] or ".audio"
+    fd, filename = tempfile.mkstemp(prefix=f"whisper-upload-{os.getpid()}-", suffix=suffix)
+    path = Path(filename)
+    total = 0
+    try:
+        with os.fdopen(fd, "wb") as target:
+            while chunk := await file.read(1024 * 1024):
+                if total == 0 and _is_playlist(chunk[:4096]):
+                    raise HTTPException(422, "This file is a playlist, not a recording. Choose the audio or video file itself")
+                total += len(chunk)
+                if total > live().MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, f"Upload exceeds {live().MAX_UPLOAD_BYTES} byte limit")
+                target.write(chunk)
+    except OSError as exc:
+        path.unlink(missing_ok=True)
+        if exc.errno == errno.ENOSPC:
+            # The message names no path: the temporary location is a server detail.
+            raise HTTPException(503, "Not enough disk space") from None
+        raise
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
+    if total == 0:
+        path.unlink(missing_ok=True)
+        raise HTTPException(422, "Uploaded audio file is empty")
+    return path
+
+
+# Uploads and decode directories that queued or running jobs still need.
+# The startup sweep must never delete these.
+_LIVE_UPLOADS: set[str] = set()
+_LIVE_UPLOADS_LOCK = threading.Lock()
+
+
+def _track_upload(path: Path) -> None:
+    with _LIVE_UPLOADS_LOCK:
+        _LIVE_UPLOADS.add(str(path))
+
+
+def _untrack_upload(path: Path) -> None:
+    with _LIVE_UPLOADS_LOCK:
+        _LIVE_UPLOADS.discard(str(path))
+
+
+def _descriptor_path(fd: int) -> str | None:
+    """The path this process has open on one descriptor, when the platform can say."""
+    getpath = getattr(fcntl, "F_GETPATH", None)
+    if getpath is not None:
+        try:
+            # macOS F_GETPATH accepts at most PATH_MAX (1024) bytes.
+            raw = fcntl.fcntl(fd, getpath, bytes(1024))
+        except (OSError, ValueError):
+            raw = b""
+        if isinstance(raw, bytes):
+            text = raw.split(b"\x00", 1)[0].decode("utf-8", "surrogateescape")
+            if text:
+                return text
+    for root in ("/proc/self/fd", "/dev/fd"):
+        try:
+            return os.readlink(f"{root}/{fd}")
+        except OSError:
+            continue
+    return None
+
+
+def _process_has_open(path: Path) -> bool:
+    """True when this process has the directory, or a file inside it, open."""
+    try:
+        target = str(path.resolve())
+    except OSError:
+        return True
+    prefix = target + os.sep
+    try:
+        names = os.listdir("/dev/fd")
+    except OSError:
+        names = []
+    if not names:
+        try:
+            names = os.listdir("/proc/self/fd")
+        except OSError:
+            return False
+    for name in names:
+        try:
+            fd = int(name)
+        except ValueError:
+            continue
+        opened = _descriptor_path(fd)
+        if not opened:
+            continue
+        if opened == target or opened.startswith(prefix):
+            return True
+        try:
+            resolved = str(Path(opened).resolve())
+        except OSError:
+            continue
+        if resolved == target or resolved.startswith(prefix):
+            return True
+    return False
+
+
+def _owner_is_gone(path: Path) -> bool:
+    """Whether the process whose number is in a temporary file's name has ended, so nothing can still need the file."""
+    owner = re.match(r"(?:whisper-upload|stt-diarize|stt-pcm)-(\d+)-", path.name)
+    if owner is None or os.name != "posix":
+        return False
+    try:
+        os.kill(int(owner.group(1)), 0)  # signal 0 only asks whether the process exists
+    except (ProcessLookupError, OverflowError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:
+    """Remove uploads, diarization copies and decoded audio left by a crash, so a recording does not linger in /tmp.
+    Files of a process that has ended go at once. Any other file goes once it is older than `max_age_seconds`."""
+    cutoff = time.time() - max_age_seconds
+    with _LIVE_UPLOADS_LOCK:
+        live = set(_LIVE_UPLOADS)
+    root = Path(tempfile.gettempdir())
+    for pattern in ("whisper-upload-*", "stt-diarize-*", "stt-pcm-*"):
+        for path in root.glob(pattern):
+            if str(path) in live:
+                continue
+            try:
+                if str(path.resolve()) in live:
+                    continue
+                if path.stat().st_mtime > cutoff and not _owner_is_gone(path):
+                    continue
+                # A directory this process still has open belongs to a running decode.
+                if path.is_dir() and _process_has_open(path):
+                    continue
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            except OSError:
+                continue
