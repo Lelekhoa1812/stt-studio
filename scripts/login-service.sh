@@ -128,7 +128,8 @@ PY
     case "$ROOT_DIR/" in
         "$HOME/Desktop/"* | "$HOME/Documents/"* | "$HOME/Downloads/"*)
             printf '\nWarning: macOS privacy protection can stop background services reading Desktop, Documents and Downloads.\n'
-            printf 'If the log says "Operation not permitted", move the project elsewhere and run scripts/start.sh and install again.\n'
+            printf 'If the server does not answer and the log says "Operation not permitted", move the project elsewhere, run\n'
+            printf 'scripts/start.sh there and install again. Two "getcwd" lines from the shell alone are harmless.\n'
             ;;
     esac
     printf '\nIt starts at your next login. To start it now:\n'

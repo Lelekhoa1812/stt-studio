@@ -1,8 +1,8 @@
-# Handoff: STT Studio close-out (paused)
+# Handoff: STT Studio close-out (closed)
 
-_Written: 2026-12-23. Focus for next session: finish the close-out when the user says CONTINUE._
+_Written: 2026-12-24. Focus for next session: general continuation._
 
-**Start here:** the job is paused at the user's request to save AI credit. Do nothing until they say CONTINUE, then start at section 5. All approved build work is committed (`085954c`) and pushed to `origin/main`.
+**Start here:** the close-out is finished. The only item left is one the user has to unblock: a real AI client run (section 5).
 
 ## 1. Goal & Scope
 
@@ -41,8 +41,8 @@ Git: branch `main`. No servers of ours are left running.
 
 ## 4. Failed Attempts & Gotchas
 
-- **Real AI client check failed:** headless `claude -p` answered "OAuth session expired". The user must sign in again first.
-- **Login service check not run.** `scripts/login-service.sh install` runs the real app on the real `data/`, which would upgrade the database. Test it with `WHISPER_DATA_DIR` added to the plist's `EnvironmentVariables`, pointing at a throwaway folder, on a free port (8765 is used by an unrelated server of the user's). Then uninstall.
+- **Real AI client:** on 2026-12-24 Claude Code connected to `scripts/stt_mcp.py` and listed its five tools, but the model call failed with "OAuth session expired". Transcribe, status, read, list and export passed over the same protocol, driven by a script against a real engine. Jobs are asynchronous: check status before reading.
+- **Login service (passed 2026-12-24, then removed):** started with `launchctl bootstrap`, served the app, transcribed, and wrote its database inside `Downloads`. The log's two `getcwd ... Operation not permitted` lines are harmless. An actual log-out and log-in was not tried. To test again, add `WHISPER_DATA_DIR` to the plist's `EnvironmentVariables` so the real `data/` is not upgraded, and use a free port.
 - Never start the engine or import `backend.app` without `WHISPER_DATA_DIR` outside the repo.
 - Never print or commit values from `.env`.
 - The session scratch folder is wiped by a restart. Cached models are in `models/`; copy with `cp -cRL` (snapshot files are links into `models/blobs`).
@@ -55,12 +55,9 @@ Git: branch `main`. No servers of ours are left running.
 
 ## 5. Next Steps
 
-1. Confirm CI is green on the latest `main`: `gh run list --limit 3`.
-2. Login service: install, point at a throwaway data folder, start, check the address answers, uninstall. The user approved this on 2026-12-23. The project is inside `Downloads`, so macOS may block it; check `~/Library/Logs/stt-studio/server.log`.
-3. Real AI client, after the user signs in to the `claude` CLI: connect `scripts/stt_mcp.py` to a throwaway engine with `STT_STUDIO_URL`, then transcribe, read, list and export one made-up recording. To add it for real use: `claude mcp add stt-studio -- <repo>/.venv/bin/python <repo>/scripts/stt_mcp.py`.
-4. Give the final report and close. Say that AXION SharePoint was not consulted (personal repo).
+1. Only if wanted: the user signs in with the `claude` CLI, then `claude mcp add stt-studio -- <repo>/.venv/bin/python <repo>/scripts/stt_mcp.py` with the engine running, and asks it to transcribe a recording.
 
-Definition of done: steps 1 to 3 reported as passed or failed, and the final report given.
+Definition of done: that run reported as passed or failed. Everything else is done.
 
 ## 6. Relevant Files & Skills
 
