@@ -76,7 +76,8 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
                            runtime: str | None = Form(None), language: str | None = Form(None),
                            beam_size: int = Form(5), vad_filter: bool = Form(True),
                            initial_prompt: str | None = Form(None), diarize: bool = Form(False),
-                         task: str = Form("transcribe"), keep_audio: bool = Form(False)):
+                         task: str = Form("transcribe"), keep_audio: bool = Form(False),
+                           mark_unsure: bool = Form(False)):
         if not files:
             raise HTTPException(422, "Choose at least one audio file")
         if len(files) > deps.max_batch_files:
@@ -112,6 +113,8 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
                               language=language, beam_size=accepted.beam_size, vad_filter=accepted.vad_filter,
                               initial_prompt=accepted.initial_prompt, ignored_controls=accepted.ignored,
                               filename=name, batch_id=batch_id, diarize=diarize, task=task, keep_audio=keep_audio) for name, _ in stored]
+        for job in jobs:
+            job.control.mark_unsure = mark_unsure
         try:
             with api.state.jobs_lock:
                 if another_job_active():

@@ -24,8 +24,8 @@ def _is_playlist(head: bytes) -> bool:
     return head.removeprefix(b"\xef\xbb\xbf").lstrip().lower().startswith(_PLAYLIST_STARTS)
 
 
-async def _store_upload(file: UploadFile) -> Path:
-    """Stream one uploaded file to a temporary path, enforcing the per-file size limit."""
+async def _store_upload(file: UploadFile, limit: int | None = None) -> Path:
+    """Stream one uploaded file to a temporary path, enforcing the per-file size limit, or `limit` when given."""
     suffix = Path(file.filename or "audio").suffix[:16] or ".audio"
     fd, filename = tempfile.mkstemp(prefix=f"whisper-upload-{os.getpid()}-", suffix=suffix)
     path = Path(filename)
@@ -36,8 +36,8 @@ async def _store_upload(file: UploadFile) -> Path:
                 if total == 0 and _is_playlist(chunk[:4096]):
                     raise HTTPException(422, "This file is a playlist, not a recording. Choose the audio or video file itself")
                 total += len(chunk)
-                if total > live().MAX_UPLOAD_BYTES:
-                    raise HTTPException(413, f"Upload exceeds {live().MAX_UPLOAD_BYTES} byte limit")
+                if total > (limit or live().MAX_UPLOAD_BYTES):
+                    raise HTTPException(413, f"Upload exceeds {limit or live().MAX_UPLOAD_BYTES} byte limit")
                 target.write(chunk)
     except OSError as exc:
         path.unlink(missing_ok=True)

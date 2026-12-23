@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.encoders import jsonable_encoder
@@ -26,6 +26,9 @@ import tempfile  # noqa: F401
 
 from backend import audio_timeline, diarization, exporters, nim
 # The moved names are imported here so that callers and tests keep finding them on backend.app.
+from backend.history_routes import register_history_routes, retention_loop
+from backend.web_ui import register_web_ui
+from backend.job_store import REPO_ROOT
 from backend.audio_store import AudioStore
 from backend.worker import SerialWorker
 from backend.job_store import (DEFAULT_BEAM_SIZE, DEFAULT_MODEL, INTERRUPTED_MESSAGE, TERMINAL_STATUSES, Job,  # noqa: F401
@@ -127,12 +130,28 @@ API_ENDPOINTS = (
     {"method": "DELETE", "path": "/api/batches/{batch_id}", "purpose": "Delete a finished batch, its jobs and any kept audio (409 while any file is queued or running)"},
     {"method": "POST", "path": "/api/batches/{batch_id}/cancel", "purpose": "Cancel remaining files in a batch"},
     {"method": "GET", "path": "/api/batches/{batch_id}/export", "purpose": "Download a finished batch as txt, json, md or docx (?format=)"},
+    {"method": "POST", "path": "/api/jobs/{job_id}/rerun", "purpose": "Transcribe a kept recording again as a new job, with the settings sent; the old transcript stays"},
+    {"method": "GET", "path": "/api/tags", "purpose": "Every tag in use with its job count; GET /api/jobs?tag= filters by one"},
+    {"method": "PUT", "path": "/api/jobs/{job_id}/tags", "purpose": "Replace a job's tags, e.g. {\"tags\": [\"Clients\"]}"},
+    {"method": "POST", "path": "/api/jobs/delete", "purpose": "Delete several finished jobs, e.g. {\"ids\": [\"…\"]}; running or unknown ids are skipped"},
+    {"method": "GET", "path": "/api/settings", "purpose": "Stored settings; ?preview_days=N counts the recordings that limit would delete"},
+    {"method": "PUT", "path": "/api/settings", "purpose": "Set {\"audio_retention_days\": N or null}; older kept recordings are deleted, transcripts stay"},
+    {"method": "GET", "path": "/api/backup", "purpose": "All of History as a zip; ?include_audio=true adds the kept recordings"},
+    {"method": "POST", "path": "/api/restore", "purpose": "Add the jobs of a backup zip to History; existing ones are left as they are"},
     {"method": "GET", "path": "/api/storage", "purpose": "Where jobs, transcripts and kept recordings are stored, with counts and bytes"},
 )
 ACCEPTED_EXTENSIONS = ("wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "wma", "mp4", "m4v", "mov", "mkv", "webm")
 
 
 SHUTDOWN_GRACE_SECONDS = 5.0
+
+
+def find_job_in(api: FastAPI) -> Callable[[str], Job | None]:
+    def find_job(job_id: str) -> Job | None:
+        # Caller holds jobs_lock.
+        job = api.state.jobs.get(job_id)
+        return job if job is not None else api.state.store.load_job(job_id)
+    return find_job
 
 
 def create_app(manager: ModelManager | None = None) -> FastAPI:
@@ -143,7 +162,9 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         _sweep_stale_temp_files()
         if api.state.store.list_jobs(limit=1, offset=0)[1]:  # an empty history may be a replaced database, so nothing is swept
             api.state.audio.sweep(api.state.store.audio_files())
+        expiry = asyncio.create_task(retention_loop(api, find_job_in(api)))
         yield
+        expiry.cancel()
         await asyncio.to_thread(stop_work)
 
     api = FastAPI(title="STT Studio Local API", version="1.0.0", lifespan=lifespan)
@@ -181,10 +202,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     def storage_unavailable(_request, exc: StorageError):
         return JSONResponse(status_code=503, content={"detail": str(exc)})
 
-    def find_job(job_id: str) -> Job | None:
-        # Caller holds jobs_lock.
-        job = api.state.jobs.get(job_id)
-        return job if job is not None else api.state.store.load_job(job_id)
+    find_job = find_job_in(api)
 
     def save_with_retry(job: Job) -> bool:
         # Caller holds jobs_lock. One retry covers a transient failure; a second failure means no durable row.
@@ -470,6 +488,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         terminal_statuses=TERMINAL_STATUSES))
     register_job_routes(api, find_job)
     register_transcript_routes(api, find_job)
+    register_history_routes(api, find_job, _store_upload, Job)
 
     register_batch_routes(api, BatchDeps(
         job_type=Job, find_job=find_job, start_job=start_job, cancel_queued=cancel_queued,
@@ -484,6 +503,10 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         """Where results are kept and how much space they use. The path is reported as a name, never absolute."""
         return {"data_dir": data_label, **api.state.store.stats(), "audio_files": len(api.state.store.audio_files()),
                 "audio_bytes": api.state.audio.total_bytes(), "free_bytes": api.state.audio.free_bytes()}
+
+    ui = os.environ.get("WHISPER_UI_DIR", str(REPO_ROOT / "frontend" / "dist"))
+    if ui:
+        register_web_ui(api, Path(ui))
 
     return api
 

@@ -7,6 +7,7 @@ import re
 
 from fastapi import HTTPException
 
+from backend.history_routes import MAX_RESTORE_BYTES
 from backend.live_config import live
 
 
@@ -66,10 +67,11 @@ class LocalAndBoundedUploadMiddleware:
                     await self._reject(send, 403, "Mutations are only allowed from a local origin")
                     return
 
-        is_upload = (scope.get("method") == "POST" and scope.get("path") in {"/api/jobs", "/api/batches", "/api/probe"}
+        is_upload = (scope.get("method") == "POST" and scope.get("path") in {"/api/jobs", "/api/batches", "/api/probe", "/api/restore"}
                      and headers.get(b"content-type", b"").lower().startswith(b"multipart/form-data"))
         if is_upload:
-            total_limit = live().MAX_BATCH_UPLOAD_BYTES if scope.get("path") == "/api/batches" else live().MAX_UPLOAD_BYTES
+            total_limit = {"/api/batches": live().MAX_BATCH_UPLOAD_BYTES,
+                           "/api/restore": MAX_RESTORE_BYTES}.get(scope.get("path"), live().MAX_UPLOAD_BYTES)
             request_limit = total_limit + live().MAX_MULTIPART_OVERHEAD_BYTES
             label = "Multipart request"
         else:

@@ -40,6 +40,7 @@ class JobControl:
     def __init__(self) -> None:
         self._cancelled = threading.Event()
         self.audio_damaged = False  # set when part of the recording could not be decoded
+        self.mark_unsure = False  # the request asks for the words the model doubted
         self.on_segment: Callable[[dict[str, Any], float], None] | None = None
         self.on_part: Callable[[], None] | None = None
 
@@ -98,18 +99,21 @@ class Job:
     # File name inside the kept-audio folder, only when the person asked for the recording to be kept.
     audio_file: str | None = None
     keep_audio: bool = False  # the request's choice; only needed while the job runs, so it is not stored
+    # Labels a person gave this transcript, to filter History by.
+    tags: list[str] = field(default_factory=list)
     control: JobControl = field(default_factory=JobControl, repr=False)
 
     def as_dict(self) -> dict[str, Any]:
         keys = ("id", "status", "created_at", "model", "runtime", "compute_type", "language", "beam_size",
                 "vad_filter", "segments", "info", "error", "progress", "cancel_requested", "filename", "batch_id",
-                "diarize", "ai_results", "ignored_controls", "speaker_names", "task", "edited_at")
+                "diarize", "ai_results", "ignored_controls", "speaker_names", "task", "edited_at", "tags")
         data = {k: getattr(self, k) for k in keys}
         # Copy partial segments so the response never shares a list the worker is still appending to.
         data["segments"] = list(data["segments"] or [])
         data["ai_results"] = list(data["ai_results"] or [])
         data["ignored_controls"] = list(data["ignored_controls"] or [])
         data["speaker_names"] = dict(data["speaker_names"] or {})
+        data["tags"] = list(data["tags"] or [])
         data["has_audio"] = bool(self.audio_file)
         return data
 
@@ -117,7 +121,7 @@ class Job:
 STORAGE_UNAVAILABLE = "Local job storage is unavailable; check disk space and file permissions"
 INTERRUPTED_MESSAGE = "Interrupted by a server restart"
 DATABASE_NAME = "stt-studio.sqlite"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 SCHEMA_STATEMENTS = (
     "CREATE TABLE batches (id TEXT PRIMARY KEY, created_at REAL NOT NULL, job_ids TEXT NOT NULL)",
     "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at REAL NOT NULL, model TEXT NOT NULL, "
@@ -153,15 +157,17 @@ SCHEMA_MIGRATIONS = {
         "ALTER TABLE jobs ADD COLUMN audio_file TEXT",
         "ALTER TABLE jobs ADD COLUMN search_text TEXT NOT NULL DEFAULT ''",
         "CREATE INDEX jobs_batch_id ON jobs (batch_id)"),
+    6: ("ALTER TABLE jobs ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"),
 }
 JOB_UPSERT = ("INSERT OR REPLACE INTO jobs (id, status, created_at, model, runtime, compute_type, language, "
               "beam_size, vad_filter, segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
-              "ai_results, ignored_controls, speaker_names, task, original_segments, edited_at, audio_file, search_text) "
-              f"VALUES ({', '.join('?' * 25)})")
+              "ai_results, ignored_controls, speaker_names, task, original_segments, edited_at, audio_file, search_text, tags) "
+              f"VALUES ({', '.join('?' * 26)})")
 SUMMARY_SELECT = ("SELECT id, status, created_at, model, runtime, compute_type, language, beam_size, vad_filter, "
                   "'[]' AS segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
                   "'[]' AS ai_results, ignored_controls, speaker_names, task, NULL AS original_segments, edited_at, "
-                  "audio_file FROM jobs")
+                  "audio_file, tags FROM jobs")
 
 
 class StorageError(Exception):
@@ -197,7 +203,7 @@ def _job_row(job: Job) -> tuple:
             json.dumps(list(job.ai_results or [])), json.dumps(list(job.ignored_controls or [])),
             json.dumps(dict(job.speaker_names or {})), job.task,
             None if job.original_segments is None else json.dumps(job.original_segments), job.edited_at,
-            job.audio_file, search_text)
+            job.audio_file, search_text, json.dumps(list(job.tags or [])))
 
 
 def _batch_from_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -215,7 +221,7 @@ def _job_from_row(row: sqlite3.Row) -> Job:
                ai_results=json.loads(row["ai_results"]), ignored_controls=json.loads(row["ignored_controls"]),
                speaker_names=json.loads(row["speaker_names"]), task=row["task"],
                original_segments=json.loads(row["original_segments"]) if row["original_segments"] else None,
-               edited_at=row["edited_at"], audio_file=row["audio_file"])
+               edited_at=row["edited_at"], audio_file=row["audio_file"], tags=json.loads(row["tags"]))
 
 
 class JobStore:
@@ -324,15 +330,61 @@ class JobStore:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return _job_from_row(row) if row is not None else None
 
-    def list_jobs(self, limit: int, offset: int, query: str = "") -> tuple[list[Job], int]:
-        """Jobs without segments, newest first. `query` keeps those whose file name, speaker names or text hold it."""
+    def list_jobs(self, limit: int, offset: int, query: str = "", tag: str = "") -> tuple[list[Job], int]:
+        """Jobs without segments, newest first. `query` keeps those whose file name, speaker names or text hold it,
+        and `tag` those carrying exactly that label."""
         wanted = fold(query)
-        where, values = (" WHERE instr(search_text, ?) > 0", (wanted,)) if wanted else ("", ())
+        clauses, values = [], []
+        if wanted:
+            clauses.append("instr(search_text, ?) > 0")
+            values.append(wanted)
+        if tag:
+            clauses.append("EXISTS (SELECT 1 FROM json_each(jobs.tags) WHERE json_each.value = ?)")
+            values.append(tag)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._db() as conn:
             total = conn.execute(f"SELECT COUNT(*) FROM jobs{where}", values).fetchone()[0]
             rows = conn.execute(f"{SUMMARY_SELECT}{where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
                                 (*values, limit, offset)).fetchall()
         return [_job_from_row(row) for row in rows], total
+
+    def tag_counts(self) -> list[dict[str, Any]]:
+        with self._db() as conn:
+            rows = conn.execute("SELECT json_each.value AS tag, COUNT(*) AS count FROM jobs, json_each(jobs.tags) "
+                                "GROUP BY tag ORDER BY tag COLLATE NOCASE").fetchall()
+        return [{"tag": row["tag"], "count": row["count"]} for row in rows]
+
+    def get_setting(self, key: str) -> Any:
+        with self._db() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["value"]) if row is not None else None
+
+    def set_setting(self, key: str, value: Any) -> None:
+        with self._db() as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, json.dumps(value)))
+
+    def audio_older_than(self, cutoff: float) -> list[str]:
+        """Ids of finished jobs created before `cutoff` that still have a kept recording."""
+        with self._db() as conn:
+            return [row[0] for row in conn.execute(
+                "SELECT id FROM jobs WHERE audio_file IS NOT NULL AND created_at < ? "
+                "AND status IN ('completed', 'failed', 'cancelled')", (cutoff,))]
+
+    def all_ids(self) -> list[str]:
+        with self._db() as conn:
+            return [row[0] for row in conn.execute("SELECT id FROM jobs ORDER BY created_at, rowid")]
+
+    def all_batches(self) -> list[dict[str, Any]]:
+        with self._db() as conn:
+            rows = conn.execute("SELECT id, created_at, job_ids FROM batches ORDER BY created_at, rowid").fetchall()
+        return [_batch_from_row(row) for row in rows]
+
+    def restore(self, jobs: list[Job], batches: list[dict[str, Any]]) -> None:
+        """Add rows from a backup, all or none. Callers pass only jobs and batches that are not stored yet."""
+        with self._db() as conn, conn:
+            conn.executemany(JOB_UPSERT, [_job_row(job) for job in jobs])
+            conn.executemany("INSERT OR IGNORE INTO batches (id, created_at, job_ids) VALUES (?, ?, ?)",
+                             [(b["id"], b["created_at"], json.dumps(b["job_ids"])) for b in batches])
 
     def find_in_transcript(self, job_id: str, query: str) -> dict[str, Any] | None:
         """The first segment of one job that holds the search text."""

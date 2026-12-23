@@ -6,6 +6,7 @@ deleted, and a file no job refers to is removed at startup.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 from pathlib import Path
@@ -39,6 +40,14 @@ class AudioStore:
             target.unlink(missing_ok=True)
             raise
         return name
+
+    def share(self, source: Path, target: Path) -> None:
+        """Give a second job the same recording: a hard link, so it takes no extra space, or a copy where links fail."""
+        target.unlink(missing_ok=True)
+        try:
+            os.link(source, target)
+        except OSError:
+            shutil.copyfile(source, target)
 
     def locate(self, name: str) -> Path | None:
         """The stored file, or None when it is missing. A name that points outside the folder is treated as missing."""
@@ -74,10 +83,11 @@ class AudioStore:
     def total_bytes(self) -> int:
         if not self.root.is_dir():
             return 0
-        total = 0
+        sizes = {}  # by file, not by name: a re-run shares its recording with the job it came from
         for path in self.root.iterdir():
             try:
-                total += path.stat().st_size
+                info = path.stat()
+                sizes[(info.st_dev, info.st_ino)] = info.st_size
             except OSError:
                 continue
-        return total
+        return sum(sizes.values())

@@ -6,6 +6,8 @@ runner from app.py. This module imports nothing from app, so the two cannot form
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -50,7 +52,19 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                          language: str | None = Form(None), beam_size: int = Form(5),
                          vad_filter: bool = Form(True), initial_prompt: str | None = Form(None),
                          diarize: bool = Form(False),
-                         task: str = Form("transcribe"), keep_audio: bool = Form(False)):
+                         task: str = Form("transcribe"), keep_audio: bool = Form(False),
+                         mark_unsure: bool = Form(False)):
+        options = check_options(model=model, compute_type=compute_type, runtime=runtime, language=language,
+                                beam_size=beam_size, vad_filter=vad_filter, initial_prompt=initial_prompt,
+                                diarize=diarize, task=task)
+        deps.ensure_job_slot()  # refuse before the upload is written to disk
+        path = await deps.store_upload(file)
+        await asyncio.to_thread(deps.require_audio, [path])
+        return await enqueue(options, path, filename=Path(file.filename or "audio").name[:255], keep_audio=keep_audio,
+                             mark_unsure=mark_unsure)
+
+    def check_options(*, model, compute_type, runtime, language, beam_size, vad_filter, initial_prompt, diarize, task):
+        """Refuse settings the model or runtime cannot take; return the job fields they stand for."""
         runtimes = set(getattr(api.state.models, "adapters", {"faster-whisper": None}))
         runtime, compute_type = deps.validate_model_settings(model, compute_type, beam_size, runtime,
                                                              available_runtimes=runtimes)
@@ -59,14 +73,15 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         task = deps.normalize_task(task, model, runtime)
         deps.check_initial_prompt(initial_prompt)
         deps.require_diarization(diarize, runtime)
-        deps.ensure_job_slot()  # refuse before the upload is written to disk
-        path = await deps.store_upload(file)
-        await asyncio.to_thread(deps.require_audio, [path])
         accepted = deps.accept_controls(model, runtime, beam_size, vad_filter, initial_prompt)
-        job = deps.job_type(id=str(uuid.uuid4()), model=model, runtime=runtime, compute_type=compute_type,
-                            language=language, beam_size=accepted.beam_size, vad_filter=accepted.vad_filter,
-                            initial_prompt=accepted.initial_prompt, ignored_controls=accepted.ignored,
-                            filename=Path(file.filename or "audio").name[:255], diarize=diarize, task=task, keep_audio=keep_audio)
+        return dict(model=model, runtime=runtime, compute_type=compute_type, language=language,
+                    beam_size=accepted.beam_size, vad_filter=accepted.vad_filter, initial_prompt=accepted.initial_prompt,
+                    ignored_controls=accepted.ignored, diarize=diarize, task=task)
+
+    async def enqueue(options, path: Path, *, filename: str | None, keep_audio: bool, mark_unsure: bool,
+                      tags: list[str] | None = None):
+        job = deps.job_type(id=str(uuid.uuid4()), **options, filename=filename, keep_audio=keep_audio, tags=tags or [])
+        job.control.mark_unsure = mark_unsure
         try:
             with api.state.jobs_lock:
                 active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
@@ -79,6 +94,42 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
             raise
         await asyncio.to_thread(deps.start_job, job, path)  # keeping the recording can copy a large file
         return {"id": job.id, "status": "queued", "ignored_controls": list(job.ignored_controls)}
+
+    @api.post("/api/jobs/{job_id}/rerun", status_code=202, responses={
+        404: {"description": "Job not found, or its recording was not kept"}})
+    async def rerun_job(job_id: str,
+                        model: str = Form(deps.default_model), compute_type: str = Form("int8"),
+                        runtime: str | None = Form(None),
+                        language: str | None = Form(None), beam_size: int = Form(5),
+                        vad_filter: bool = Form(True), initial_prompt: str | None = Form(None),
+                        diarize: bool = Form(False), task: str = Form("transcribe"),
+                        mark_unsure: bool = Form(False)):
+        """Transcribe a kept recording again as a new job. The old transcript stays, and both share the recording."""
+        with api.state.jobs_lock:
+            source = deps.find_job(job_id)
+            if source is None or not source.audio_file:
+                raise HTTPException(404, "No recording is kept for this job")
+            name, filename, tags = source.audio_file, source.filename, list(source.tags)
+        options = check_options(model=model, compute_type=compute_type, runtime=runtime, language=language,
+                                beam_size=beam_size, vad_filter=vad_filter, initial_prompt=initial_prompt,
+                                diarize=diarize, task=task)
+        deps.ensure_job_slot()
+        path = await asyncio.to_thread(share_recording, name)
+        return await enqueue(options, path, filename=filename, keep_audio=True, mark_unsure=mark_unsure, tags=tags)
+
+    def share_recording(name: str) -> Path:
+        """A temporary name for a kept recording, which the new job then owns like an upload."""
+        source = api.state.audio.locate(name)
+        if source is None:
+            raise HTTPException(404, "No recording is kept for this job")
+        handle, temporary = tempfile.mkstemp(prefix=f"whisper-upload-{os.getpid()}-", suffix=source.suffix)
+        os.close(handle)
+        try:
+            api.state.audio.share(source, Path(temporary))
+        except OSError:
+            Path(temporary).unlink(missing_ok=True)
+            raise HTTPException(503, "The recording could not be read; check disk space") from None
+        return Path(temporary)
 
     @api.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str):
@@ -98,14 +149,14 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
 
     @api.get("/api/jobs")
     def list_jobs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=MAX_OFFSET),
-                  q: str = Query("", max_length=200)):
+                  q: str = Query("", max_length=200), tag: str = Query("", max_length=40)):
         """Stored jobs, newest first, without segments. Read GET /api/jobs/{id} for a transcript.
 
         `q` keeps jobs whose file name, speaker names or text contain it, ignoring case and accents. Each then has
         `match`: the first segment that contains it, or null when only the file name or a speaker name does.
         """
         with api.state.jobs_lock:
-            stored, total = api.state.store.list_jobs(limit, offset, q)
+            stored, total = api.state.store.list_jobs(limit, offset, q, tag)
             items = [api.state.jobs.get(job.id, job) for job in stored]
             summaries = []
             for job in items:

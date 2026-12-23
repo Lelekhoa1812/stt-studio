@@ -66,6 +66,10 @@ class _TimelineControl:
     def cancelled(self) -> bool:
         return self._control is not None and self._control.cancelled
 
+    @property
+    def mark_unsure(self) -> bool:
+        return self._control is not None and self._control.mark_unsure
+
 
 class InferenceAdapter(Protocol):
     """Runtime contract: load, warm, and return normalized transcript data."""
@@ -77,6 +81,16 @@ class InferenceAdapter(Protocol):
     def transcribe(self, instance: Any, audio: Any, *, language: str | None, beam_size: int,
                    vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    control: JobControl | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
+
+
+# A word the model gave less than this probability is offered to the person to check.
+UNSURE_PROBABILITY = 0.5
+
+
+def _unsure_words(segment: Any) -> list[str]:
+    words = (str(w.word).strip().strip(".,!?;:\"'()[]\u3002\u3001\uff0c\uff1f\uff01") for w in segment.words or []
+             if w.probability < UNSURE_PROBABILITY)
+    return list(dict.fromkeys(word for word in words if word))
 
 
 class FasterWhisperAdapter:
@@ -97,8 +111,10 @@ class FasterWhisperAdapter:
     def transcribe(self, instance: Any, audio: Any, *, language: str | None, beam_size: int,
                    vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    control: JobControl | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        mark = control is not None and control.mark_unsure
         segments, info = instance.transcribe(audio, language=language, beam_size=beam_size,
-                                             vad_filter=vad_filter, initial_prompt=initial_prompt, task=task)
+                                             vad_filter=vad_filter, initial_prompt=initial_prompt, task=task,
+                                             **({"word_timestamps": True} if mark else {}))
         duration = float(getattr(info, "duration", 0) or 0)
         rows: list[dict[str, Any]] = []
         for s in segments:
@@ -106,6 +122,8 @@ class FasterWhisperAdapter:
                 control.check()
             row = {"start": float(s.start), "end": float(s.end), "text": s.text.strip(),
                    "avg_logprob": float(s.avg_logprob), "no_speech_prob": float(s.no_speech_prob)}
+            if mark and (unsure := _unsure_words(s)):
+                row["unsure"] = unsure
             rows.append(row)
             if control is not None:
                 control.report(row, duration)
