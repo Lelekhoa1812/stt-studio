@@ -328,10 +328,10 @@ def test_install_refuses_options_the_watcher_would_refuse(ctx):
     assert not ctx.plist.exists()
 
 
+@requires_macos
 def test_tags_kept_audio_and_unsure_words_reach_the_watcher(ctx):
-    result = install(ctx, "--tag", "Client work", "--tag", "A&B", "--keep-audio", "--mark-unsure")
-    assert result.returncode == 0, result.stderr
-    import plistlib
-    plist = next(path for path in Path(ctx.agent_dir).glob("*.plist")) if hasattr(ctx, "agent_dir") else None
-    shown = run(ctx, "status.sh").stdout
-    assert "--tag 'Client work' --tag 'A&B' --keep-audio --mark-unsure" in shown
+    install(ctx, "--tag", "Client work", "--tag", "A&B", "--keep-audio", "--mark-unsure")
+    arguments = load(ctx)["ProgramArguments"]
+    start = arguments.index("--tag")
+    assert arguments[start:start + 6] == ["--tag", "Client work", "--tag", "A&B", "--keep-audio", "--mark-unsure"]
+    assert not ctx.marker.exists()

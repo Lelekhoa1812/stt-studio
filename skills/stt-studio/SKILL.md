@@ -287,7 +287,7 @@ outside the watch folder is read.
 `scripts/watch_service/install.sh WATCH_DIR OUTPUT_DIR` writes a launch agent,
 `~/Library/LaunchAgents/com.sttstudio.watch.plist`, that runs the watcher in its loop. It takes the same
 options as the watcher (`--format` default `txt`, `--model`, `--language`, `--diarize`, `--beam-size`,
-`--no-vad`, `--prompt`, `--compute-type`, `--chunk-seconds`, `--runtime`, `--interval`, default 10 s) and
+`--no-vad`, `--prompt`, `--compute-type`, `--chunk-seconds`, `--runtime`, `--tag`, `--keep-audio`, `--mark-unsure`, `--interval`, default 10 s) and
 `--url` for a loopback backend. Both folders must be absolute, and the output folder must not be inside the
 watch folder. Install does not load the agent. It prints the `launchctl bootstrap` command to run; after
 that the agent starts at each login. Logs go to `~/Library/Logs/stt-studio-watch.log`.
