@@ -24,7 +24,7 @@ import subprocess  # noqa: F401
 import sys  # noqa: F401
 import tempfile  # noqa: F401
 
-from backend import audio_timeline, diarization, exporters, nim, vocabulary
+from backend import audio_timeline, diarization, exporters, instance_lock, nim, vocabulary
 # The moved names are imported here so that callers and tests keep finding them on backend.app.
 from backend.history_routes import register_history_routes, retention_loop
 from backend.web_ui import register_web_ui
@@ -163,14 +163,20 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         # Restart recovery and temp cleanup run when the server starts, never when this module is imported.
-        api.state.store.mark_interrupted()
-        _sweep_stale_temp_files()
-        if api.state.store.list_jobs(limit=1, offset=0)[1]:  # an empty history may be a replaced database, so nothing is swept
-            api.state.audio.sweep(api.state.store.audio_files())
-        expiry = asyncio.create_task(retention_loop(api, find_job_in(api)))
+        owner, lock = instance_lock.claim(api.state.store.data_dir)
+        expiry = None
+        if owner:
+            api.state.store.mark_interrupted()
+            _sweep_stale_temp_files()
+            if api.state.store.list_jobs(limit=1, offset=0)[1]:  # an empty history may be a replaced database, so nothing is swept
+                api.state.audio.sweep(api.state.store.audio_files())
+            expiry = asyncio.create_task(retention_loop(api, find_job_in(api)))
         yield
-        expiry.cancel()
+        if expiry is not None:
+            expiry.cancel()
         await asyncio.to_thread(stop_work)
+        if lock is not None:
+            lock.close()
 
     api = FastAPI(title="STT Studio Local API", version="1.0.0", lifespan=lifespan)
     api.add_middleware(LocalAndBoundedUploadMiddleware)

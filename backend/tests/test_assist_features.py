@@ -162,3 +162,13 @@ def test_long_transcripts_are_translated_in_batches(monkeypatch):
     monkeypatch.setattr(nim, "send_chat", fake)
     texts, _ = nim.translate(["word " * 200] * 12, "French", [("K", "test-key")])
     assert len(texts) == 12 and len(calls) > 1 and sum(calls) == 12
+
+
+def test_a_second_engine_on_the_same_data_leaves_the_first_ones_jobs_alone(client, tmp_path, monkeypatch):
+    client.app.state.store.save_job(app_module.Job(id="running-elsewhere", status="running"))
+    with make(tmp_path, monkeypatch) as second:  # started while `client` still runs
+        assert second.get("/api/jobs/running-elsewhere").json()["status"] == "running"
+    client.__exit__(None, None, None)
+    with make(tmp_path, monkeypatch) as later:  # the first engine has stopped, so this one recovers
+        assert later.get("/api/jobs/running-elsewhere").json()["status"] == "failed"
+    client.__enter__()
