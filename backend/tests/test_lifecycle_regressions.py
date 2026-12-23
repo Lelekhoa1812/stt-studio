@@ -210,13 +210,7 @@ def test_running_job_never_persists_full_progress_before_its_final_state(monkeyp
 def test_second_job_is_refused_before_its_upload_is_stored(monkeypatch, data_dir):
     mock_audio_tools(monkeypatch, duration=3.0)
     model = PausingModel()
-    client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
-                        client=("127.0.0.1", 12345))
-    first_id = client.post("/api/jobs", files={"file": ("one.wav", io.BytesIO(b"one"), "audio/wav")},
-                           data={"model": "tiny", "compute_type": "int8"}).json()["id"]
-    assert _wait_for(lambda: model.paused.is_set())
-
-    stored = []
+    stored = []  # the route keeps the function it was given, so patch before the app is made
     real_store = app_module._store_upload
 
     async def recording_store(file):
@@ -224,6 +218,14 @@ def test_second_job_is_refused_before_its_upload_is_stored(monkeypatch, data_dir
         return await real_store(file)
 
     monkeypatch.setattr(app_module, "_store_upload", recording_store)
+    client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
+                        client=("127.0.0.1", 12345))
+    first_id = client.post("/api/jobs", files={"file": ("one.wav", io.BytesIO(b"one"), "audio/wav")},
+                           data={"model": "tiny", "compute_type": "int8"}).json()["id"]
+    assert _wait_for(lambda: model.paused.is_set())
+    assert stored == ["one.wav"]  # so an empty list below means something
+
+    stored.clear()  # only the second upload matters
     refused = client.post("/api/jobs", files={"file": ("two.wav", io.BytesIO(b"two"), "audio/wav")},
                           data={"model": "tiny", "compute_type": "int8"})
     assert refused.status_code == 429
