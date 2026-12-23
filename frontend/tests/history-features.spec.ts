@@ -339,3 +339,11 @@ test('says before transcribing again that the chosen model must be downloaded', 
   await page.getByRole('button', { name: 'Transcribe again' }).click()
   await expect(page.getByRole('dialog').getByText('First use downloads this model')).toBeVisible()
 })
+
+test('brings an opened transcript into view on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 700 })
+  await mockApi(page, Array.from({ length: 8 }, (_, index) => job(`j${index}`, `talk-${index}.wav`)))
+  await openHistory(page)
+  await openItem(page, 'talk-0.wav')
+  await expect.poll(() => page.locator('.transcript-panel').evaluate(panel => panel.getBoundingClientRect().top)).toBeLessThan(200)
+})

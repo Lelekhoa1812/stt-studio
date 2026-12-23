@@ -138,7 +138,14 @@ export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, fol
 
   const openItem = async (item: HistoryItem) => {
     setOpeningId(item.id); setOpenError(''); setNotice('')
-    try { await beforeRead(); onOpen(await request<Record<string, unknown>>(`/api/jobs/${encodeURIComponent(item.id)}`)) }
+    try {
+      await beforeRead(); onOpen(await request<Record<string, unknown>>(`/api/jobs/${encodeURIComponent(item.id)}`))
+      // Where the transcript sits under the list (phones), opening it would otherwise look like nothing happened.
+      requestAnimationFrame(() => {
+        const panel = document.querySelector('.transcript-panel')
+        if (panel && panel.getBoundingClientRect().top > window.innerHeight / 2) panel.scrollIntoView({ block: 'start' })
+      })
+    }
     catch (e) {
       if (statusOf(e) === 404) { setOpenError('This transcript is no longer saved. The list has been refreshed.'); void loadFirstPage() }
       else setOpenError(readableError(e))
