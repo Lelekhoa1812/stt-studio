@@ -101,6 +101,7 @@ class Job:
     keep_audio: bool = False  # the request's choice; only needed while the job runs, so it is not stored
     # Labels a person gave this transcript, to filter History by.
     tags: list[str] = field(default_factory=list)
+    mark_unsure: bool = False  # words the model doubted were asked for
     control: JobControl = field(default_factory=JobControl, repr=False)
 
     def as_dict(self) -> dict[str, Any]:
@@ -121,7 +122,7 @@ class Job:
 STORAGE_UNAVAILABLE = "Local job storage is unavailable; check disk space and file permissions"
 INTERRUPTED_MESSAGE = "Interrupted by a server restart"
 DATABASE_NAME = "stt-studio.sqlite"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 SCHEMA_STATEMENTS = (
     "CREATE TABLE batches (id TEXT PRIMARY KEY, created_at REAL NOT NULL, job_ids TEXT NOT NULL)",
     "CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at REAL NOT NULL, model TEXT NOT NULL, "
@@ -159,15 +160,18 @@ SCHEMA_MIGRATIONS = {
         "CREATE INDEX jobs_batch_id ON jobs (batch_id)"),
     6: ("ALTER TABLE jobs ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
         "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"),
+    # Kept so that transcribing a recording again can use the same settings.
+    7: ("ALTER TABLE jobs ADD COLUMN initial_prompt TEXT",
+        "ALTER TABLE jobs ADD COLUMN mark_unsure INTEGER NOT NULL DEFAULT 0"),
 }
 JOB_UPSERT = ("INSERT OR REPLACE INTO jobs (id, status, created_at, model, runtime, compute_type, language, "
               "beam_size, vad_filter, segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
-              "ai_results, ignored_controls, speaker_names, task, original_segments, edited_at, audio_file, search_text, tags) "
-              f"VALUES ({', '.join('?' * 26)})")
+              "ai_results, ignored_controls, speaker_names, task, original_segments, edited_at, audio_file, search_text, tags, initial_prompt, mark_unsure) "
+              f"VALUES ({', '.join('?' * 28)})")
 SUMMARY_SELECT = ("SELECT id, status, created_at, model, runtime, compute_type, language, beam_size, vad_filter, "
                   "'[]' AS segments, info, error, progress, cancel_requested, filename, batch_id, diarize, "
                   "'[]' AS ai_results, ignored_controls, speaker_names, task, NULL AS original_segments, edited_at, "
-                  "audio_file, tags FROM jobs")
+                  "audio_file, tags, initial_prompt, mark_unsure FROM jobs")
 
 
 class StorageError(Exception):
@@ -203,7 +207,7 @@ def _job_row(job: Job) -> tuple:
             json.dumps(list(job.ai_results or [])), json.dumps(list(job.ignored_controls or [])),
             json.dumps(dict(job.speaker_names or {})), job.task,
             None if job.original_segments is None else json.dumps(job.original_segments), job.edited_at,
-            job.audio_file, search_text, json.dumps(list(job.tags or [])))
+            job.audio_file, search_text, json.dumps(list(job.tags or [])), job.initial_prompt, int(job.mark_unsure))
 
 
 def _batch_from_row(row: sqlite3.Row) -> dict[str, Any]:
@@ -221,7 +225,8 @@ def _job_from_row(row: sqlite3.Row) -> Job:
                ai_results=json.loads(row["ai_results"]), ignored_controls=json.loads(row["ignored_controls"]),
                speaker_names=json.loads(row["speaker_names"]), task=row["task"],
                original_segments=json.loads(row["original_segments"]) if row["original_segments"] else None,
-               edited_at=row["edited_at"], audio_file=row["audio_file"], tags=json.loads(row["tags"]))
+               edited_at=row["edited_at"], audio_file=row["audio_file"], tags=json.loads(row["tags"]),
+               initial_prompt=row["initial_prompt"], mark_unsure=bool(row["mark_unsure"]))
 
 
 class JobStore:

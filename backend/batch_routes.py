@@ -114,7 +114,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
                               initial_prompt=accepted.initial_prompt, ignored_controls=accepted.ignored,
                               filename=name, batch_id=batch_id, diarize=diarize, task=task, keep_audio=keep_audio) for name, _ in stored]
         for job in jobs:
-            job.control.mark_unsure = mark_unsure
+            job.mark_unsure = job.control.mark_unsure = mark_unsure
         try:
             with api.state.jobs_lock:
                 if another_job_active():

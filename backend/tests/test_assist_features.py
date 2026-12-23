@@ -90,6 +90,14 @@ def test_a_rerun_uses_the_first_settings_unless_told_otherwise(client):
         assert response.status_code == 202, response.text
         return client.get(f"/api/jobs/{response.json()['id']}", params={"wait": 10}).json()
 
+    marked = submit(client, keep_audio="true", mark_unsure="true", initial_prompt="Names: Ada")
+    repeat = client.post(f"/api/jobs/{marked['id']}/rerun").json()["id"]
+    client.get(f"/api/jobs/{repeat}", params={"wait": 10})
+    assert client.app.state.models.calls[-1]["initial_prompt"] == "Names: Ada"
+    assert client.app.state.models.calls[-1]["control"].mark_unsure
+    stored = client.app.state.store.load_job(repeat)
+    assert (stored.initial_prompt, stored.mark_unsure) == ("Names: Ada", True)
+
     again = rerun()
     assert (again["model"], again["language"], again["beam_size"], again["vad_filter"]) == ("tiny", "fr", 7, False)
     changed = rerun(language="auto", beam_size="3", model="base")

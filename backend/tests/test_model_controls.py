@@ -209,7 +209,7 @@ def test_version_two_database_is_rebuilt_and_keeps_its_jobs(data_dir):
 
     db = sqlite3.connect(data_dir / "stt-studio.sqlite")
     try:
-        assert db.execute("SELECT version FROM schema_version").fetchall() == [(6,)]
+        assert db.execute("SELECT version FROM schema_version").fetchall() == [(7,)]
         assert db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 1
         assert db.execute("SELECT name FROM sqlite_master WHERE name = 'jobs_created_at'").fetchone() is not None
         # NULL controls must be accepted once the table has been rebuilt.

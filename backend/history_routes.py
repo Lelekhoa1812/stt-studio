@@ -38,7 +38,7 @@ MAX_MANIFEST_BYTES = 256 * 1024 ** 2
 BACKUP_FIELDS = ("id", "status", "created_at", "model", "runtime", "compute_type", "language", "beam_size", "vad_filter",
                  "segments", "info", "error", "progress", "cancel_requested", "filename", "batch_id", "diarize",
                  "ai_results", "ignored_controls", "speaker_names", "task", "original_segments", "edited_at",
-                 "audio_file", "tags")
+                 "audio_file", "tags", "initial_prompt", "mark_unsure")
 
 
 def clean_tags(values: list[str]) -> list[str]:
@@ -104,6 +104,8 @@ class StoredJob(BaseModel):
     edited_at: float | None = Field(default=None, allow_inf_nan=False)
     audio_file: Short | None = None
     tags: list[str] = Field(default_factory=list, max_length=100)
+    initial_prompt: Annotated[str, StringConstraints(max_length=4000)] | None = None
+    mark_unsure: bool = False
 
     @field_validator("segments", "original_segments")
     @classmethod

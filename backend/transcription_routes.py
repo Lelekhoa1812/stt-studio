@@ -81,7 +81,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
     async def enqueue(options, path: Path, *, filename: str | None, keep_audio: bool, mark_unsure: bool,
                       tags: list[str] | None = None):
         job = deps.job_type(id=str(uuid.uuid4()), **options, filename=filename, keep_audio=keep_audio, tags=tags or [])
-        job.control.mark_unsure = mark_unsure
+        job.mark_unsure = job.control.mark_unsure = mark_unsure
         try:
             with api.state.jobs_lock:
                 active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
@@ -103,7 +103,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                         language: str | None = Form(None), beam_size: int | None = Form(None),
                         vad_filter: bool | None = Form(None), initial_prompt: str | None = Form(None),
                         diarize: bool | None = Form(None), task: str | None = Form(None),
-                        mark_unsure: bool = Form(False)):
+                        mark_unsure: bool | None = Form(None)):
         """Transcribe a kept recording again as a new job. The old transcript stays, and both share the recording.
 
         A setting that is not sent is the one the first transcription used; language=auto asks for detection.
@@ -122,6 +122,8 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
             vad_filter = vad_filter if vad_filter is not None else source.vad_filter is not False
             diarize = source.diarize if diarize is None else diarize
             task = task or source.task
+            initial_prompt = source.initial_prompt if initial_prompt is None else initial_prompt
+            mark_unsure = source.mark_unsure if mark_unsure is None else mark_unsure
         options = check_options(model=model, compute_type=compute_type, runtime=runtime, language=language,
                                 beam_size=beam_size, vad_filter=vad_filter, initial_prompt=initial_prompt,
                                 diarize=diarize, task=task)

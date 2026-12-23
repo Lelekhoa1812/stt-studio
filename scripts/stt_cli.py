@@ -95,7 +95,10 @@ def _detail(body: bytes) -> str:
     except json.JSONDecodeError:
         return body.decode("utf-8", errors="replace").strip()[:500]
     detail = data.get("detail", data) if isinstance(data, dict) else data
-    return detail if isinstance(detail, str) else json.dumps(detail)[:500]
+    if isinstance(detail, list) and detail and all(isinstance(item, dict) and item.get("msg") for item in detail):
+        # The engine's validation errors: say what is wrong, not how it was checked.
+        detail = "; ".join(str(item["msg"]).removeprefix("Value error, ") for item in detail)
+    return detail[:500] if isinstance(detail, str) else json.dumps(detail)[:500]
 
 
 def _multipart(fields: dict[str, object], files: list[tuple[str, Path, str]]):
