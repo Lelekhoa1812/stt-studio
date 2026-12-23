@@ -326,3 +326,12 @@ def test_install_refuses_options_the_watcher_would_refuse(ctx):
     result = run(ctx, "install.sh", str(ctx.watch), str(ctx.output), "--beam-size", "99")
     assert result.returncode != 0 and "--beam-size" in result.stderr and "Traceback" not in result.stderr
     assert not ctx.plist.exists()
+
+
+def test_tags_kept_audio_and_unsure_words_reach_the_watcher(ctx):
+    result = install(ctx, "--tag", "Client work", "--tag", "A&B", "--keep-audio", "--mark-unsure")
+    assert result.returncode == 0, result.stderr
+    import plistlib
+    plist = next(path for path in Path(ctx.agent_dir).glob("*.plist")) if hasattr(ctx, "agent_dir") else None
+    shown = run(ctx, "status.sh").stdout
+    assert "--tag 'Client work' --tag 'A&B' --keep-audio --mark-unsure" in shown

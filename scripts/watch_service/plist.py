@@ -8,6 +8,7 @@ the user runs.
   plist.py write --plist PATH --python PYTHON --log-dir DIR --watch DIR --output DIR --format F --interval S
                  [--model M] [--language L] [--diarize] [--beam-size N] [--no-vad] [--prompt TEXT]
                  [--compute-type TYPE] [--chunk-seconds SECONDS] [--runtime NAME] [--url URL]
+                 [--tag TAG]... [--keep-audio] [--mark-unsure]
       Validates the settings, writes the plist to a staging file next to PATH and prints the staging path.
   plist.py state PATH   Prints missing, generated, or foreign (a plist this tool did not write).
   plist.py show PATH    Prints the settings of a generated plist.
@@ -126,7 +127,8 @@ def _python(value: str) -> str:
 def build_plist(*, python: str, watch: str, output: str, log: str, fmt: str, interval: str, model: str | None,
                 language: str | None, diarize: bool, url: str | None, beam_size: str | None = None,
                 no_vad: bool = False, prompt: str | None = None, compute_type: str | None = None,
-                chunk_seconds: str | None = None, runtime: str | None = None) -> dict:
+                chunk_seconds: str | None = None, runtime: str | None = None, tags: list[str] | None = None,
+                keep_audio: bool = False, mark_unsure: bool = False) -> dict:
     command = [python, str(SCRIPTS / "watch_folder.py"), watch, "--output-dir", output, "--format", fmt]
     if model:
         command += ["--model", model]
@@ -146,6 +148,12 @@ def build_plist(*, python: str, watch: str, output: str, log: str, fmt: str, int
         command += ["--chunk-seconds", chunk_seconds]
     if runtime:
         command += ["--runtime", runtime]
+    for tag in tags or []:
+        command += ["--tag", tag]
+    if keep_audio:
+        command.append("--keep-audio")
+    if mark_unsure:
+        command.append("--mark-unsure")
     command += ["--interval", interval]
     environment = {"PATH": PATH_VALUE}
     if url:
@@ -195,12 +203,14 @@ def cmd_write(args: argparse.Namespace) -> str:
     compute_type = _option(args.compute_type, "--compute-type") if args.compute_type else None
     chunk_seconds = _chunk_seconds(args.chunk_seconds) if args.chunk_seconds else None
     runtime = _option(args.runtime, "--runtime") if args.runtime else None
+    tags = [_option(tag, "--tag") for tag in args.tag or []]
     if plist_state(plist) == "foreign":
         raise Refusal(f"{plist} exists and was not written by this tool; move it aside first")
     data = build_plist(python=python, watch=watch, output=output, log=str(Path(log_dir) / LOG_NAME), fmt=args.format,
                        interval=interval, model=model, language=language, diarize=args.diarize, url=url,
                        beam_size=beam_size, no_vad=args.no_vad, prompt=prompt, compute_type=compute_type,
-                       chunk_seconds=chunk_seconds, runtime=runtime)
+                       chunk_seconds=chunk_seconds, runtime=runtime, tags=tags, keep_audio=args.keep_audio,
+                       mark_unsure=args.mark_unsure)
     _check_command(data["ProgramArguments"][2:])
     plist.parent.mkdir(parents=True, exist_ok=True)
     Path(log_dir).mkdir(parents=True, exist_ok=True)
@@ -266,6 +276,9 @@ def build_parser() -> argparse.ArgumentParser:
     write.add_argument("--chunk-seconds")
     write.add_argument("--runtime")
     write.add_argument("--url")
+    write.add_argument("--tag", action="append")
+    write.add_argument("--keep-audio", action="store_true")
+    write.add_argument("--mark-unsure", action="store_true")
     write.set_defaults(handler=cmd_write)
     for name, handler in (("state", cmd_state), ("show", cmd_show), ("log", cmd_log)):
         single = sub.add_parser(name)

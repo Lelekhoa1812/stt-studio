@@ -225,7 +225,7 @@ file, default 3600; a file that runs longer is cancelled and counts as a failed 
 - `--keep-audio` stores each recording on the server with its job. The file is then one job and is not split, so
   `--chunk-seconds` does not apply.
 - `--mark-unsure` records doubtful words with the job; the transcript files do not show them.
-- The background install script (below) does not accept these three options yet.
+- The background install script (below) accepts all three.
 
 What it does:
 

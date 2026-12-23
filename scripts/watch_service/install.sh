@@ -10,6 +10,7 @@ usage() {
 Usage: install.sh WATCH_DIR OUTPUT_DIR [--format txt|srt|vtt|json|md|docx] [--model NAME] [--language CODE]
                   [--diarize] [--beam-size N] [--no-vad] [--prompt TEXT] [--compute-type TYPE]
                   [--chunk-seconds SECONDS] [--runtime NAME] [--interval SECONDS] [--url URL]
+                  [--tag TAG]... [--keep-audio] [--mark-unsure]
 
 Writes ~/Library/LaunchAgents/com.sttstudio.watch.plist (or $STT_WATCH_AGENT_DIR). Both folders must be
 absolute, and OUTPUT_DIR must not be inside WATCH_DIR. The agent runs the python3 found on PATH now, pinned by
@@ -37,6 +38,9 @@ url=""
 watch_arg=""
 output_arg=""
 positional=0
+keep_audio=0
+mark_unsure=0
+tags=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -63,6 +67,19 @@ while [ $# -gt 0 ]; do
         --no-vad)
             no_vad=1
             shift
+            ;;
+        --keep-audio)
+            keep_audio=1
+            shift
+            ;;
+        --mark-unsure)
+            mark_unsure=1
+            shift
+            ;;
+        --tag)
+            [ $# -ge 2 ] || fail "$1 needs a value"
+            tags+=("$2")
+            shift 2
             ;;
         -h | --help)
             usage
@@ -114,6 +131,9 @@ if [ -n "$compute_type" ]; then options+=(--compute-type "$compute_type"); fi
 if [ -n "$chunk_seconds" ]; then options+=(--chunk-seconds "$chunk_seconds"); fi
 if [ -n "$runtime" ]; then options+=(--runtime "$runtime"); fi
 if [ -n "$url" ]; then options+=(--url "$url"); fi
+if [ "$keep_audio" -eq 1 ]; then options+=(--keep-audio); fi
+if [ "$mark_unsure" -eq 1 ]; then options+=(--mark-unsure); fi
+for tag in ${tags[@]+"${tags[@]}"}; do options+=(--tag "$tag"); done
 
 staged="$("$python_bin" "$HERE/plist.py" "${options[@]}")"
 trap 'rm -f "$staged"' EXIT
