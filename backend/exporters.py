@@ -42,6 +42,45 @@ def _vtt_escape(value: str) -> str:
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+# Common subtitle limits: two lines of 42 characters. Scripts written without spaces use full-width characters and fit half.
+LINE_CHARS, WIDE_LINE_CHARS, CUE_LINES = 42, 21, 2
+_UNSPACED = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+
+
+def _wrap(text: str) -> list[str]:
+    """The text as subtitle lines. A word is cut only in an unspaced script; a long link or number stays whole."""
+    unspaced = _UNSPACED.search(text) is not None
+    limit = WIDE_LINE_CHARS if unspaced else LINE_CHARS
+    if len(text) <= limit:
+        return [text]
+    lines: list[str] = []
+    for word in text.split():
+        cut = unspaced and len(word) > limit and _UNSPACED.search(word) is not None
+        for piece in (word[i:i + limit] for i in range(0, len(word), limit)) if cut else (word,):
+            if lines and len(lines[-1]) + 1 + len(piece) <= limit:
+                lines[-1] += f" {piece}"
+            else:
+                lines.append(piece)
+    return lines
+
+
+def _cues(text: str, start: float, end: float) -> list[tuple[float, float, list[str]]]:
+    """(start, end, lines) for one segment. A segment too long for one cue becomes several, and its time is shared out
+    by the length of each part."""
+    lines = _wrap(text)
+    groups = [lines[i:i + CUE_LINES] for i in range(0, len(lines), CUE_LINES)]
+    if len(groups) < 2 or end <= start:
+        return [(start, end, lines)]
+    total = sum(len(line) for line in lines)
+    cues, done, begins = [], 0, start
+    for group in groups:
+        done += sum(len(line) for line in group)
+        until = end if done == total else start + (end - start) * done / total
+        cues.append((begins, until, group))
+        begins = until
+    return cues
+
+
 def _clock(seconds: float, separator: str) -> str:
     total_ms = round(max(0.0, float(seconds or 0)) * 1000)
     hours, rest = divmod(total_ms, 3_600_000)
@@ -92,21 +131,23 @@ def to_txt(segments: Iterable[dict[str, Any]]) -> str:
 
 def to_srt(segments: Iterable[dict[str, Any]]) -> str:
     blocks = []
-    for index, row in enumerate(_clean_rows(segments), start=1):
+    for row in _clean_rows(segments):
         text = f"{row['speaker']}: {row['text']}" if "speaker" in row else row["text"]
-        text = _cue_text(text)
-        blocks.append(f"{index}\n{_clock(row['start'], ',')} --> {_clock(row['end'], ',')}\n{text}\n")
+        for start, end, lines in _cues(_cue_text(text), row["start"], row["end"]):
+            body = "\n".join(lines)
+            blocks.append(f"{len(blocks) + 1}\n{_clock(start, ',')} --> {_clock(end, ',')}\n{body}\n")
     return "\n".join(blocks)
 
 
 def to_vtt(segments: Iterable[dict[str, Any]]) -> str:
     blocks = ["WEBVTT\n"]
     for row in _clean_rows(segments):
-        if "speaker" in row:
-            text = f"<v {_vtt_escape(_cue_text(row['speaker']))}>{_vtt_escape(_cue_text(row['text']))}</v>"
-        else:
-            text = _vtt_escape(_cue_text(row["text"]))
-        blocks.append(f"{_clock(row['start'], '.')} --> {_clock(row['end'], '.')}\n{text}\n")
+        voice = f"<v {_vtt_escape(_cue_text(row['speaker']))}>" if "speaker" in row else ""
+        for start, end, lines in _cues(_cue_text(row["text"]), row["start"], row["end"]):
+            body = "\n".join(_vtt_escape(line) for line in lines)
+            if voice:
+                body = f"{voice}{body}</v>"
+            blocks.append(f"{_clock(start, '.')} --> {_clock(end, '.')}\n{body}\n")
     return "\n".join(blocks)
 
 

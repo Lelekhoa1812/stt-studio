@@ -111,3 +111,9 @@ test('empty transcripts give empty TXT and SRT, and a bare WEBVTT header', () =>
   expect(toVtt([])).toBe("WEBVTT\n")
   expect(toJson([])).toBe("[]\n")
 })
+
+test('long lines are split into the same cues as the backend exporters', () => {
+  const rows = [{"start": 10, "end": 20, "text": "We agreed to move the release to Thursday because the testers need two more days to check the export formats on a <phone> & the oldest laptop.", "speaker": "Speaker 1"}, {"start": 20, "end": 29.5, "text": "今日はリリースの日程を確認します。テストにはあと二日必要です。よろしくお願いします。"}, {"start": 30, "end": 31, "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 ok then, that is everything from me today"}, {"start": 40, "end": 40, "text": "A segment with no length still wraps onto short lines even though it cannot be split."}]
+  expect(toSrt(rows)).toBe("1\n00:00:10,000 --> 00:00:15,333\nSpeaker 1: We agreed to move the release\nto Thursday because the testers need two\n\n2\n00:00:15,333 --> 00:00:20,000\nmore days to check the export formats on a\n<phone> & the oldest laptop.\n\n3\n00:00:20,000 --> 00:00:29,500\n今日はリリースの日程を確認します。テストに\nはあと二日必要です。よろしくお願いします。\n\n4\n00:00:30,000 --> 00:00:31,000\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 ok then,\nthat is everything from me today\n\n5\n00:00:40,000 --> 00:00:40,000\nA segment with no length still wraps onto\nshort lines even though it cannot be\nsplit.\n")
+  expect(toVtt(rows)).toBe("WEBVTT\n\n00:00:10.000 --> 00:00:15.899\n<v Speaker 1>We agreed to move the release to Thursday\nbecause the testers need two more days to</v>\n\n00:00:15.899 --> 00:00:20.000\n<v Speaker 1>check the export formats on a &lt;phone&gt; &amp;\nthe oldest laptop.</v>\n\n00:00:20.000 --> 00:00:29.500\n今日はリリースの日程を確認します。テストに\nはあと二日必要です。よろしくお願いします。\n\n00:00:30.000 --> 00:00:31.000\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀 ok then,\nthat is everything from me today\n\n00:00:40.000 --> 00:00:40.000\nA segment with no length still wraps onto\nshort lines even though it cannot be\nsplit.\n")
+})

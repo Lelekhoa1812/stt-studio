@@ -45,6 +45,47 @@ function cleanRows(segments: TranscriptRow[], names: SpeakerNames): CleanRow[] {
   })
 }
 
+// Mirrors backend/exporters.py: two lines of 42 characters, half that for scripts written without spaces.
+const LINE_CHARS = 42, WIDE_LINE_CHARS = 21, CUE_LINES = 2
+const UNSPACED = /[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/
+const PY_SPLIT = new RegExp(`[${PY_WHITESPACE}]+`, 'g')
+// Python counts characters; .length would count an emoji or a rare ideograph twice.
+const chars = (value: string) => [...value].length
+
+function wrap(text: string): string[] {
+  const unspaced = UNSPACED.test(text)
+  const limit = unspaced ? WIDE_LINE_CHARS : LINE_CHARS
+  if (chars(text) <= limit) return [text]
+  const lines: string[] = []
+  for (const word of text.split(PY_SPLIT).filter(Boolean)) {
+    const points = [...word]
+    const pieces = unspaced && points.length > limit && UNSPACED.test(word)
+      ? Array.from({ length: Math.ceil(points.length / limit) }, (_, i) => points.slice(i * limit, (i + 1) * limit).join(''))
+      : [word]
+    for (const piece of pieces) {
+      const last = lines.length - 1
+      if (last >= 0 && chars(lines[last]) + 1 + chars(piece) <= limit) lines[last] += ` ${piece}`
+      else lines.push(piece)
+    }
+  }
+  return lines
+}
+
+function cues(text: string, start: number, end: number): { start: number; end: number; lines: string[] }[] {
+  const lines = wrap(text)
+  const groups = Array.from({ length: Math.ceil(lines.length / CUE_LINES) }, (_, i) => lines.slice(i * CUE_LINES, (i + 1) * CUE_LINES))
+  if (groups.length < 2 || end <= start) return [{ start, end, lines }]
+  const size = (group: string[]) => group.reduce((sum, line) => sum + chars(line), 0)
+  const total = size(lines)
+  let done = 0, begins = start
+  return groups.map(group => {
+    done += size(group)
+    const cue = { start: begins, end: done === total ? end : start + (end - start) * done / total, lines: group }
+    begins = cue.end
+    return cue
+  })
+}
+
 // Python's round() uses half-to-even, so exact half milliseconds must round the same way.
 function roundHalfEven(value: number): number {
   const floor = Math.floor(value)
@@ -83,18 +124,19 @@ export function toTxt(segments: TranscriptRow[], names: SpeakerNames = {}): stri
 }
 
 export function toSrt(segments: TranscriptRow[], names: SpeakerNames = {}): string {
-  return cleanRows(segments, names).map((row, index) => {
-    const text = cueText(row.speaker ? `${row.speaker}: ${row.text}` : row.text)
-    return `${index + 1}\n${clock(row.start, ',')} --> ${clock(row.end, ',')}\n${text}\n`
-  }).join('\n')
+  return cleanRows(segments, names)
+    .flatMap(row => cues(cueText(row.speaker ? `${row.speaker}: ${row.text}` : row.text), row.start, row.end))
+    .map((cue, index) => `${index + 1}\n${clock(cue.start, ',')} --> ${clock(cue.end, ',')}\n${cue.lines.join('\n')}\n`)
+    .join('\n')
 }
 
 export function toVtt(segments: TranscriptRow[], names: SpeakerNames = {}): string {
-  const blocks = cleanRows(segments, names).map(row => {
-    const text = row.speaker
-      ? `<v ${vttEscape(cueText(row.speaker))}>${vttEscape(cueText(row.text))}</v>`
-      : vttEscape(cueText(row.text))
-    return `${clock(row.start, '.')} --> ${clock(row.end, '.')}\n${text}\n`
+  const blocks = cleanRows(segments, names).flatMap(row => {
+    const voice = row.speaker ? `<v ${vttEscape(cueText(row.speaker))}>` : ''
+    return cues(cueText(row.text), row.start, row.end).map(cue => {
+      const body = cue.lines.map(vttEscape).join('\n')
+      return `${clock(cue.start, '.')} --> ${clock(cue.end, '.')}\n${voice ? `${voice}${body}</v>` : body}\n`
+    })
   })
   return ['WEBVTT\n', ...blocks].join('\n')
 }
