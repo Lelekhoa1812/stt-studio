@@ -1,6 +1,6 @@
 // The transcript as the editor holds it, and the edits that change more than one line.
 
-export type Segment = { id: string; start: number; end: number; text: string; speaker?: string; overlap?: boolean; avg_logprob?: number; no_speech_prob?: number }
+export type Segment = { id: string; start: number; end: number; text: string; speaker?: string; overlap?: boolean; avg_logprob?: number; no_speech_prob?: number; unsure?: string[] }
 
 const EXTRA_NUMBERS = ['avg_logprob', 'no_speech_prob'] as const
 
@@ -13,6 +13,7 @@ export function normalizeSegments(raw: unknown): Segment[] {
     text: String(item.text ?? ''),
     ...(item.speaker ? { speaker: String(item.speaker) } : {}),
     ...(typeof item.overlap === 'boolean' ? { overlap: item.overlap } : {}),
+    ...(Array.isArray(item.unsure) && item.unsure.length ? { unsure: item.unsure.filter((word: unknown) => typeof word === 'string' && word) } : {}),
     ...Object.fromEntries(EXTRA_NUMBERS.filter(key => typeof item[key] === 'number').map(key => [key, item[key]])),
   }))
 }
@@ -57,6 +58,17 @@ export function mergeWithNext(rows: Segment[], id: string): Segment[] {
   const row = rows[index], next = rows[index + 1]
   if (!row || !next) return rows
   const { avg_logprob: _a, no_speech_prob: _b, ...kept } = row  // the scores described the unmerged line
-  const merged: Segment = { ...kept, end: Math.max(row.end, next.end), text: [row.text.trim(), next.text.trim()].filter(Boolean).join(' ') }
+  const unsure = [...new Set([...(row.unsure ?? []), ...(next.unsure ?? [])])].slice(0, 500)
+  const merged: Segment = { ...kept, ...(unsure.length ? { unsure } : {}), end: Math.max(row.end, next.end), text: [row.text.trim(), next.text.trim()].filter(Boolean).join(' ') }
   return [...rows.slice(0, index), merged, ...rows.slice(index + 2)]
+}
+
+// Scripts written without spaces have no word edges to look for.
+const UNSPACED = /[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/
+
+/** Where `word` still stands in `text` as a whole word, or -1 once it has been changed. */
+export function wordIndex(text: string, word: string): number {
+  if (UNSPACED.test(word)) return text.indexOf(word)
+  const literal = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?<![\\p{L}\\p{N}])${literal}(?![\\p{L}\\p{N}])`, 'iu').exec(text)?.index ?? -1
 }

@@ -13,7 +13,7 @@ export function TranscriptEmpty({ historyOpen, job, viewed, running, done, error
     if (!viewed) return state('Choose a saved transcript', 'Pick one from the list to read, edit or export it here.')
     const status = String(viewed.status ?? '')
     if (status === 'completed') return state('No speech segments found', 'This saved job completed without returning transcript text.')
-    return state('Nothing to read yet', isActive(status) ? 'This job has not finished yet. Open it again once it completes.'
+    return state('Nothing to read yet', isActive(status) ? 'This job has not finished yet. Lines appear here as they are ready.'
       : viewed.error ? String(viewed.error) : 'No transcript text was saved for this job.')
   }
   if (running) return state('Your words are on their way', 'Each line appears here as soon as it is transcribed.')

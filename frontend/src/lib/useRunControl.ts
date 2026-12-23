@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, sendJson } from '@/lib/api'
 import { isActive, isDone, jobRows, prettyError, type Job } from '@/lib/jobs'
 import type { ModelChoice } from '@/lib/modelChoice'
+import { appendRunFields } from '@/lib/runFields'
 import { readRunningJob, writeRunningJob } from '@/lib/session'
 import { normalizeSegments } from '@/lib/transcript'
 import type { Documents } from '@/lib/useDocuments'
@@ -22,9 +23,9 @@ export function useRunControl({ docs, messages: { setError, setNotice, flash }, 
   const { job, setJob, jobRef, done, running, workspace, workspaceNames, segments, setProjectDirty, setDraftOnlyJob, hydratedJobId } = docs
   const { busy, setBusy, setModelLoading, pollingPaused, setPollingPaused, batchRunning, isProcessing } = run
   const { file, inputRef, locked, setUnsavedRecording } = source
-  const { settings: { model, language, beam, vad, prompt }, setSettings, labelSpeakers, keepAudio } = options
+  const { settings: { model, language }, setSettings, labelSpeakers, keepAudio } = options
   const { health, refresh } = engine
-  const { selectedRuntime, caps, effectiveSpeakerSupport, effectiveCompute, task } = choice
+  const { selectedRuntime, caps, effectiveCompute, task } = choice
   const [runLanguage, setRunLanguage] = useState(''), [rerunLanguage, setRerunLanguage] = useState<string>()
   const [rerunConfirm, setRerunConfirm] = useState(false)
 
@@ -120,13 +121,8 @@ export function useRunControl({ docs, messages: { setError, setNotice, flash }, 
     setBusy(true); setError(''); setNotice(''); if (!segments.length) setJob(null)
     const sentLanguage = caps.languageHint === 'auto' ? 'auto' : (forcedLanguage ?? language)
     const body = new FormData()
-    body.append('file', file); body.append('model', model); body.append('runtime', selectedRuntime); body.append('compute_type', effectiveCompute)
-    if (sentLanguage !== 'auto') body.append('language', sentLanguage)
-    if (caps.beamSize) body.append('beam_size', String(beam))
-    if (caps.vad) body.append('vad_filter', String(vad))
-    if (caps.initialPrompt) body.append('initial_prompt', prompt)
-    body.append('diarize', String(effectiveSpeakerSupport.available && labelSpeakers))
-    if (task === 'translate') body.append('task', task)
+    body.append('file', file)
+    appendRunFields(body, { settings: options.settings, choice, language: sentLanguage, labelSpeakers, markUnsure: options.markUnsure })
     if (keepAudio) body.append('keep_audio', 'true')
     try {
       const result: any = await api('/api/jobs', { method: 'POST', body })

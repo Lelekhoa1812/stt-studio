@@ -8,7 +8,7 @@ import { api as batchRequest } from '@/lib/api'
 import { timecode } from '@/lib/transcript'
 
 // Whisper-only fields are optional: they are sent only when the selected runtime supports them.
-export type BatchSettings = { model: string; runtime: string; compute: string; language: string; translate?: boolean; keepAudio?: boolean; beam?: number; vad?: boolean; prompt?: string }
+export type BatchSettings = { model: string; runtime: string; compute: string; language: string; translate?: boolean; keepAudio?: boolean; markUnsure?: boolean; beam?: number; vad?: boolean; prompt?: string }
 
 type BatchJob = { id: string; filename?: string; status: string; progress?: number | null; error?: string | null; segments?: Array<{ start: number; end: number; text: string; speaker?: string }>; info?: Record<string, unknown> | null }
 type BatchState = { id: string; total: number; done: boolean; counts: Record<string, number>; jobs: BatchJob[] }
@@ -179,6 +179,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
     body.append('diarize', String(speakerSupport.available && labelSpeakers))
     if (settings.translate) body.append('task', 'translate')
     if (settings.keepAudio) body.append('keep_audio', 'true')
+    if (settings.markUnsure) body.append('mark_unsure', 'true')
     try {
       const created = await batchRequest<BatchState>('/api/batches', { method: 'POST', body })
       setBatch(created)

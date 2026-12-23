@@ -1,16 +1,22 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { AudioLines, Check, History, LoaderCircle, Search, Trash2, X, HardDrive } from 'lucide-react'
+import { AudioLines, Check, ChevronDown, History, ListChecks, LoaderCircle, Search, Trash2, X, HardDrive } from 'lucide-react'
+import { HistoryStorage } from '@/components/HistoryStorage'
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
-import { api as request } from '@/lib/api'
+import { api as request, sendJson } from '@/lib/api'
 import { languageName } from '@/lib/languages'
 import { timecode } from '@/lib/transcript'
+import type { Followed } from '@/lib/useFollowJob'
 
-type HistoryItem = { id: string; status: string; created_at: number; model: string; language: string | null; filename: string | null; batch_id: string | null; info: Record<string, unknown> | null; task?: string; edited_at?: number | null; has_audio?: boolean; match?: { start: number; text: string } | null }
+type HistoryItem = { id: string; status: string; created_at: number; model: string; language: string | null; filename: string | null; batch_id: string | null; info: Record<string, unknown> | null; task?: string; edited_at?: number | null; has_audio?: boolean; tags?: string[]; match?: { start: number; text: string } | null }
 type StorageSummary = { jobs: number; batches: number; bytes: number; audio_files?: number; audio_bytes?: number; free_bytes?: number | null }
 type HistoryPage = { jobs: HistoryItem[]; total: number }
 
 const PAGE_SIZE = 50
+const BULK_LIMIT = 500  // the most one bulk delete request takes
+const isBusy = (item: { status: string }) => /^(queued|running)$/.test(item.status)
+type TagCount = { tag: string; count: number }
+type BulkReply = { deleted: string[]; skipped: Array<{ id: string; reason: string }> }
 const STATUS_LABEL: Record<string, string> = { queued: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled' }
 const OFFLINE_MESSAGE = 'The local engine is offline, so saved transcripts cannot be read. Start the local service, then reconnect from the sidebar.'
 
@@ -29,7 +35,13 @@ function spaceWarning({ audio_files: files = 0, audio_bytes: used = 0, free_byte
 function fmtBytes(n: number) { if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`; if (n < GB) return `${(n / 1024 ** 2).toFixed(1)} MB`; return `${(n / GB).toFixed(1)} GB` }
 function fmtDate(seconds: number) { return new Date(seconds * 1000).toLocaleString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) }
 
-export function HistoryPanel({ online, activeId, activeHasAudio, beforeRead, messages, onOpen, onDeleted }: { online: boolean; activeId?: string; activeHasAudio?: boolean; beforeRead: () => Promise<void>; messages: ReactNode; onOpen: (job: Record<string, unknown>) => void; onDeleted: (id: string) => void }) {
+type Props = {
+  online: boolean; activeId?: string; activeHasAudio?: boolean; activeTags?: string[]; followed?: Followed; reloadKey: number
+  beforeRead: () => Promise<void>; messages: ReactNode; onOpen: (job: Record<string, unknown>) => void; onDeleted: (id: string) => void
+  onRecordingsDeleted: () => void
+}
+
+export function HistoryPanel({ online, activeId, activeHasAudio, activeTags, followed, reloadKey, beforeRead, messages, onOpen, onDeleted, onRecordingsDeleted }: Props) {
   const [items, setItems] = useState<HistoryItem[]>([])
   const [total, setTotal] = useState(0)
   const [loaded, setLoaded] = useState(false)
@@ -47,7 +59,11 @@ export function HistoryPanel({ online, activeId, activeHasAudio, beforeRead, mes
   // Only the newest request may change the list, so a slow answer to an earlier search never replaces a later one.
   const newest = useRef(0)
 
-  const flash = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 4000) }
+  const [tags, setTags] = useState<TagCount[]>([]), [tag, setTag] = useState(''), [searchedTag, setSearchedTag] = useState('')
+  const [selecting, setSelecting] = useState(false), [selected, setSelected] = useState<Set<string>>(new Set()), [bulkOpen, setBulkOpen] = useState(false)
+  const noticeTimer = useRef(0)
+
+  const flash = (message: string, duration = 4000) => { window.clearTimeout(noticeTimer.current); setNotice(message); noticeTimer.current = window.setTimeout(() => setNotice(''), duration) }
 
   const loadStorage = async () => {
     try {
@@ -56,22 +72,31 @@ export function HistoryPanel({ online, activeId, activeHasAudio, beforeRead, mes
     } catch { setStorage(null); setStorageError(true) }
   }
 
-  const loadPage = async (query: string, offset: number) => {
+  const loadTags = async () => {
+    try {
+      const found = (await request<{ tags: TagCount[] }>('/api/tags')).tags ?? []
+      setTags(found)
+      // The last transcript with the filtered tag lost it: show everything again.
+      if (tag && !found.some(item => item.tag === tag)) { setTag(''); void loadPage(term.trim(), 0, '') }
+    } catch { /* the list works without the filter */ }
+  }
+
+  const loadPage = async (query: string, offset: number, label = tag) => {
     const turn = ++newest.current
     setLoading(true); setLoadError('')
     try {
       await beforeRead()  // an edit still being saved must show in the results
-      const data = await request<HistoryPage>(`/api/jobs?limit=${PAGE_SIZE}&offset=${offset}${query ? `&q=${encodeURIComponent(query)}` : ''}`)
+      const data = await request<HistoryPage>(`/api/jobs?limit=${PAGE_SIZE}&offset=${offset}${query ? `&q=${encodeURIComponent(query)}` : ''}${label ? `&tag=${encodeURIComponent(label)}` : ''}`)
       if (turn !== newest.current) return
       setItems(current => offset ? [...current, ...data.jobs.filter(job => !current.some(item => item.id === job.id))] : data.jobs)
-      setTotal(data.total); setLoaded(true); setSearched(query)
+      setTotal(data.total); setLoaded(true); setSearched(query); setSearchedTag(label)
     } catch (e) {
       if (turn !== newest.current) return
       setLoadError(readableError(e)); if (!offset) { setItems([]); setTotal(0) }
     } finally { if (turn === newest.current) setLoading(false) }
   }
-  const loadFirstPage = async () => { await loadPage(term.trim(), 0); void loadStorage() }
-  const loadMore = () => loadPage(searched, items.length)
+  const loadFirstPage = async () => { await loadPage(term.trim(), 0); void loadStorage(); void loadTags() }
+  const loadMore = () => loadPage(searched, items.length, searchedTag)
 
   useEffect(() => { if (online) void loadFirstPage() }, [online])
   // The audio of the open transcript was deleted beside this list.
@@ -82,6 +107,28 @@ export function HistoryPanel({ online, activeId, activeHasAudio, beforeRead, mes
     }
     withAudio.current = activeHasAudio ? activeId : undefined
   }, [activeId, activeHasAudio])
+  // The open transcript was tagged, or a followed job moved on, beside this list.
+  const tagKey = activeTags?.join('\n'), knownTags = useRef({ id: activeId, key: tagKey })
+  useEffect(() => {
+    const before = knownTags.current
+    knownTags.current = { id: activeId, key: tagKey }
+    if (!activeId || before.id !== activeId || before.key === tagKey) return
+    setItems(current => current.map(item => item.id === activeId ? { ...item, tags: activeTags ?? [] } : item))
+    if (tag) void loadPage(term.trim(), 0)
+    void loadTags()
+  }, [activeId, tagKey])
+  useEffect(() => {
+    if (!followed) return
+    setItems(current => current.map(item => item.id === followed.id ? { ...item, status: followed.status } : item))
+    if (!isBusy(followed)) void loadStorage()
+  }, [followed?.id, followed?.status])
+  // A new job was started from here: show it at the top, even if a search or filter was hiding it.
+  const seenReload = useRef(reloadKey)
+  useEffect(() => {
+    if (seenReload.current === reloadKey) return
+    seenReload.current = reloadKey
+    setTerm(''); setTag(''); void loadPage('', 0, ''); void loadStorage()
+  }, [reloadKey])
   // Searches shortly after the last keystroke.
   useEffect(() => {
     if (!online || !loaded || term.trim() === searched) return
@@ -116,13 +163,53 @@ export function HistoryPanel({ online, activeId, activeHasAudio, beforeRead, mes
     } finally { setDeleting(false) }
   }
 
+  const chooseTag = (label: string) => { setTag(label); setSelected(new Set()); void loadPage(term.trim(), 0, label) }
+  // Only rows on screen can be deleted, so a search never leaves something hidden selected.
+  const picked = items.filter(item => selected.has(item.id) && !isBusy(item))
+  const toggle = (id: string) => setSelected(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next })
+  const stopSelecting = () => { setSelecting(false); setSelected(new Set()) }
+  const closeBulk = () => { if (!deleting) { setBulkOpen(false); setDeleteError('') } }
+  const confirmBulk = async () => {
+    const ids = picked.map(item => item.id)
+    setDeleting(true); setDeleteError('')
+    let removed = 0, running = 0, gone = 0
+    const forget = (id: string) => { drop(id); onDeleted(id) }
+    try {
+      for (let at = 0; at < ids.length; at += BULK_LIMIT) {
+        const reply = await request<BulkReply>('/api/jobs/delete', sendJson('POST', { ids: ids.slice(at, at + BULK_LIMIT) }))
+        reply.deleted.forEach(forget); removed += reply.deleted.length
+        for (const skip of reply.skipped) {
+          if (skip.reason === 'still running') running += 1
+          else { gone += 1; forget(skip.id) }  // already deleted elsewhere, as after a single delete
+        }
+      }
+      setBulkOpen(false); stopSelecting()
+      const skipped = [running && `${running} still running`, gone && `${gone} already deleted`].filter(Boolean).join(', ')
+      flash(`Deleted ${removed} ${removed === 1 ? 'transcript' : 'transcripts'} from this Mac.${skipped ? ` Skipped ${running + gone}: ${skipped}.` : ''}`, skipped ? 10_000 : 4000)
+    } catch (e) { setDeleteError(readableError(e)) } finally { setDeleting(false); void loadFirstPage() }
+  }
+
   const name = (item: HistoryItem) => item.filename || 'Untitled audio'
 
   return <section className="panel history-panel" aria-labelledby="history-heading">
     <div className="panel-heading"><div className="step-icon"><History size={13}/></div><div><h2 id="history-heading">Saved transcripts</h2><p>Kept on this Mac until you delete them.</p></div></div>
     {messages}
     {storage && <p className="history-storage" aria-label="Storage summary"><span>{storage.jobs} {storage.jobs === 1 ? 'transcript' : 'transcripts'}</span><i/><span>{storage.batches} {storage.batches === 1 ? 'batch' : 'batches'}</span><i/><span>{fmtBytes(storage.bytes)} used</span>{Boolean(storage.audio_files) && <><i/><span>{storage.audio_files} kept audio, {fmtBytes(storage.audio_bytes ?? 0)}</span></>}</p>}
+    {online && <HistoryStorage onRecordingsDeleted={() => { onRecordingsDeleted(); void loadFirstPage() }} onRestored={() => void loadFirstPage()}/>}
     {online && (loaded || term) && <div className="search-box history-search"><Search size={15}/><input type="text" aria-label="Search saved transcripts" placeholder="Search names and transcript text…" value={term} maxLength={200} onChange={e => setTerm(e.target.value)} onKeyDown={e => { if (e.key === 'Escape' && term) { e.preventDefault(); setTerm('') } }}/>{term && <button type="button" onClick={() => setTerm('')} aria-label="Clear the search"><X size={14}/></button>}</div>}
+    {online && loaded && (tags.length > 0 || tag || items.length > 0) && <div className="history-toolbar">
+      {(tags.length > 0 || tag) && <span className="select-wrap tag-filter"><select aria-label="Filter by tag" value={tag} onChange={e => chooseTag(e.target.value)}>
+        <option value="">All tags</option>
+        {tags.map(item => <option key={item.tag} value={item.tag}>{item.tag} ({item.count})</option>)}
+      </select><ChevronDown size={15}/></span>}
+      {!selecting && items.length > 0 && <button type="button" className="button-secondary select-toggle" onClick={() => setSelecting(true)}><ListChecks size={14}/> Select</button>}
+      {selecting && <div className="bulk-bar" role="group" aria-label="Selected transcripts">
+        <span role="status">{picked.length} selected</span>
+        <button type="button" className="button-secondary" onClick={() => setSelected(new Set(items.filter(item => !isBusy(item)).map(item => item.id)))}>Select all shown</button>
+        <button type="button" className="button-danger" disabled={!picked.length} onClick={() => { setDeleteError(''); setBulkOpen(true) }}><Trash2 size={14}/> Delete selected</button>
+        <button type="button" className="button-secondary" onClick={stopSelecting}>Done</button>
+      </div>}
+    </div>}
     {storage && spaceWarning(storage) && <div className="alert" role="status"><HardDrive size={16}/><div><strong>{spaceWarning(storage)}</strong><span>To free space, open a transcript marked “Audio kept” and delete its audio. The transcript stays.</span></div></div>}
     {storageError && <p className="field-hint">Storage summary unavailable.</p>}
     {notice && <div className="alert success-alert" role="status"><Check size={16}/>{notice}</div>}
@@ -130,25 +217,33 @@ export function HistoryPanel({ online, activeId, activeHasAudio, beforeRead, mes
     {!online ? <div className="history-state"><div className="empty-orb warning-orb"><X size={21}/></div><h3>Local engine offline</h3><p>{OFFLINE_MESSAGE}</p></div> : <>
       {loadError && <div className="alert error-alert" role="alert"><X size={16}/><div><strong>Could not load saved transcripts</strong><span>{loadError}</span></div><button className="button-secondary" onClick={() => void (items.length ? loadMore() : loadFirstPage())} disabled={loading}>Try again</button></div>}
       {!loaded && loading && !loadError && <div className="project-loading"><LoaderCircle size={16} className="spin"/> Reading saved transcripts…</div>}
+      {loaded && !items.length && !loadError && !searched && searchedTag && <div className="history-state" role="status"><h3>No transcripts tagged “{searchedTag}”</h3><p>Choose “All tags” to see everything.</p></div>}
       {loaded && !items.length && !loadError && searched && <div className="history-state" role="status"><h3>No matches for “{searched}”</h3><p>Search looks in file names, speaker names and transcript text. Try a shorter word.</p></div>}
-      {loaded && !items.length && !loadError && !searched && <div className="history-state"><div className="empty-orb"><AudioLines size={22}/></div><h3>No saved transcripts yet.</h3><p>Transcribe a file and it will be kept here until you delete it.</p></div>}
+      {loaded && !items.length && !loadError && !searched && !searchedTag && <div className="history-state"><div className="empty-orb"><AudioLines size={22}/></div><h3>No saved transcripts yet.</h3><p>Transcribe a file and it will be kept here until you delete it.</p></div>}
       {items.length > 0 && <>
         <ol className="history-list" aria-label="Saved transcripts list">
           {items.map(item => {
             const code = (item.info?.language as string | undefined) || item.language
             return <li key={item.id} className={`history-item${item.id === activeId ? ' is-active' : ''}`}>
+              {selecting && <label className="history-check"><input type="checkbox" checked={selected.has(item.id) && !isBusy(item)} disabled={isBusy(item)} onChange={() => toggle(item.id)} aria-label={`Select ${name(item)}`}/></label>}
               <button className="history-open" onClick={() => void openItem(item)} disabled={Boolean(openingId)} aria-current={item.id === activeId || undefined}>
                 <span className="history-name" title={name(item)}>{name(item)}</span>
                 <span className="history-meta"><span className={`batch-pill pill-${item.status}`}>{STATUS_LABEL[item.status] ?? item.status}</span><span>{fmtDate(item.created_at)}</span><span>{item.model}</span><span>{code ? languageName(code) : 'Language not recorded'}</span>{item.batch_id && <span className="history-batch">In batch</span>}{item.task === 'translate' && <span className="history-batch">Translated</span>}{Boolean(item.edited_at) && <span className="history-batch">Edited</span>}{item.has_audio && <span className="history-batch">Audio kept</span>}{openingId === item.id && <LoaderCircle size={11} className="spin"/>}</span>
+                {Boolean(item.tags?.length) && <span className="history-tags">{item.tags!.map(label => <span key={label} className="tag-chip"><bdi>{label}</bdi></span>)}</span>}
                 {item.match && <span className="history-match"><span>{timecode(item.match.start)}</span> <bdi>{item.match.text}</bdi></span>}
               </button>
-              <button className="icon-button" onClick={() => { setDeleteError(''); setTarget(item) }} disabled={/^(queued|running)$/.test(item.status)} aria-label={`Delete ${name(item)}`} title={/^(queued|running)$/.test(item.status) ? 'Wait until the transcript finishes before deleting.' : 'Delete transcript'}><Trash2 size={16}/></button>
+              {!selecting && <button className="icon-button" onClick={() => { setDeleteError(''); setTarget(item) }} disabled={/^(queued|running)$/.test(item.status)} aria-label={`Delete ${name(item)}`} title={/^(queued|running)$/.test(item.status) ? 'Wait until the transcript finishes before deleting.' : 'Delete transcript'}><Trash2 size={16}/></button>}
             </li>
           })}
         </ol>
         <div className="history-foot"><span>Showing {items.length} of {total}</span>{items.length < total && <button className="button-secondary" onClick={() => void loadMore()} disabled={loading}>{loading ? 'Loading…' : 'Load more'}</button>}</div>
       </>}
     </>}
+    <Modal open={bulkOpen} title="Delete the selected transcripts?" onClose={closeBulk}>
+      <p className="dialog-copy">{picked.length} saved {picked.length === 1 ? 'transcript' : 'transcripts'}, with their edits, AI results{picked.some(item => item.has_audio) ? ' and kept audio' : ''}, will be removed from this Mac. This cannot be undone.</p>
+      {deleteError && <div className="dialog-error" role="alert">{deleteError}</div>}
+      <div className="dialog-actions"><button className="button-secondary" onClick={closeBulk} disabled={deleting}>Cancel</button><button className="button-danger" onClick={() => void confirmBulk()} disabled={deleting || !picked.length}><Trash2 size={14}/>{deleting ? 'Deleting…' : `Delete ${picked.length}`}</button></div>
+    </Modal>
     <Modal open={Boolean(target)} title="Delete saved transcript?" onClose={closeDelete}>
       <p className="dialog-copy">“{target ? name(target) : ''}” with its transcript, edits, AI results{target?.has_audio ? ' and kept audio' : ''} will be removed from this Mac. This cannot be undone.{target?.batch_id ? ' It belongs to a batch: only this file is removed, and the batch keeps its other files.' : ''}</p>
       {deleteError && <div className="dialog-error" role="alert">{deleteError}</div>}

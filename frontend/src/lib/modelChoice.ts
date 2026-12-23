@@ -17,6 +17,8 @@ export function modelChoice({ settings, translate }: RunOptions, { models, loade
   const task = translate && caps.translation ? 'translate' : 'transcribe'
   const modelIsLoaded = loadedModels.some(item => item.model === model && item.compute_type === effectiveCompute
     && (item.runtime || 'faster-whisper') === selectedRuntime)
-  return { selectedRuntime, caps, effectiveSpeakerSupport, effectiveCompute, task, modelIsLoaded }
+  // Doubtful words come from faster-whisper's word probabilities; other runtimes give none.
+  const canMarkUnsure = selectedRuntime === 'faster-whisper'
+  return { canMarkUnsure, selectedRuntime, caps, effectiveSpeakerSupport, effectiveCompute, task, modelIsLoaded }
 }
 export type ModelChoice = ReturnType<typeof modelChoice>

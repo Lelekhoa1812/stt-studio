@@ -7,10 +7,11 @@ import type { TranscriptSearch } from '@/lib/useTranscriptSearch'
 
 type Context = {
   docs: Documents; search: TranscriptSearch; selection: ReturnType<typeof useActiveSegment>; player: ReturnType<typeof usePlayer>; control: RunControl
+  onHelp: () => void
 }
 
 /** The app's keyboard shortcuts. */
-export function useShortcuts({ docs, search, selection, player, control }: Context) {
+export function useShortcuts({ docs, search, selection, player, control, onHelp }: Context) {
   const { panelSegments, transcript, historyOpen } = docs
   const { query, setQuery, searchRef, filtered } = search
   const { activeSegmentId, setActiveSegmentId } = selection
@@ -32,6 +33,12 @@ export function useShortcuts({ docs, search, selection, player, control }: Conte
     }
     if (e.defaultPrevented||target.closest('dialog[open]')||target.matches('input,textarea,select,[contenteditable="true"]')||target.isContentEditable)return
     if (e.key === 'Escape' && query) setQuery('')
+    if (e.key === '?' && !command && !e.altKey) { e.preventDefault(); onHelp(); return }
+    const step = e.key === 'ArrowLeft' || e.key.toLowerCase() === 'j' ? -5 : e.key === 'ArrowRight' || e.key.toLowerCase() === 'l' ? 5 : 0
+    const audio = player.ref.current
+    if (step && player.src && audio && !command && !e.altKey && !e.shiftKey) {
+      e.preventDefault(); player.seek(Math.min(Math.max(0, audio.currentTime + step), Number.isFinite(audio.duration) ? audio.duration : Infinity)); return
+    }
     if (command && !e.altKey && e.key.toLowerCase() === 'z' && panelSegments.length) {
       e.preventDefault(); if (e.shiftKey) transcript.redo(); else transcript.undo(); return
     }

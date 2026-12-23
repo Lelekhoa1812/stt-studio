@@ -23,7 +23,7 @@ export const MAX_SPEAKER_NAME = 60
 const MAX_SPEAKERS = 100
 
 export type ProjectSettings = { model: string; compute: string; language: string; beam: number; vad: boolean; prompt: string; translate?: boolean; labelSpeakers?: boolean }
-export type ProjectSegment = { start: number; end: number; text: string; speaker?: string }
+export type ProjectSegment = { start: number; end: number; text: string; speaker?: string; unsure?: string[] }
 
 export type ProjectFileManifest = {
   format: 'stt-studio-project'
@@ -73,7 +73,7 @@ export function encodeProjectFile(input: ProjectFileInput, exportedAt: number = 
     ...(input.duration != null && Number.isFinite(input.duration) ? { duration: input.duration } : {}),
     audio: { fileName: input.fileName, mimeType: input.mimeType, bytes: input.audio.size },
     settings: input.settings,
-    segments: input.segments.map(({ start, end, text, speaker }) => ({ start, end, text, ...(speaker ? { speaker } : {}) })),
+    segments: input.segments.map(({ start, end, text, speaker, unsure }) => ({ start, end, text, ...(speaker ? { speaker } : {}), ...(unsure?.length ? { unsure } : {}) })),
     speakerNames: input.speakerNames ?? {},
   }
   validateManifest(manifest)  // never write a file this app would refuse to open
@@ -117,7 +117,9 @@ export function validateManifest(value: unknown): ProjectFileManifest {
     const start = expectNumber(row.start, 'segment start time', 0, Number.MAX_SAFE_INTEGER)
     const end = expectNumber(row.end, 'segment end time', start, Number.MAX_SAFE_INTEGER)
     const text = expectString(row.text, 'segment text', MAX_SEGMENT_TEXT)
-    return { start, end, text, ...(row.speaker !== undefined ? { speaker: expectString(row.speaker, 'speaker label', MAX_SPEAKER_LABEL, 1) } : {}) }
+    // Words to check are a hint only, so anything unexpected is left out instead of refusing the file.
+    const unsure = Array.isArray(row.unsure) ? row.unsure.filter((word): word is string => typeof word === 'string' && word.length > 0 && word.length <= 200).slice(0, 500) : []
+    return { start, end, text, ...(unsure.length ? { unsure } : {}), ...(row.speaker !== undefined ? { speaker: expectString(row.speaker, 'speaker label', MAX_SPEAKER_LABEL, 1) } : {}) }
   })
   const speakerNames = m.speakerNames === undefined ? undefined : validateSpeakerNames(m.speakerNames)
 

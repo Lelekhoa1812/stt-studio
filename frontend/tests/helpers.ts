@@ -73,6 +73,9 @@ export async function mockHealthAndModels(page: Page) {
   // Edits are saved to the engine after a short pause. By default the save fails, so specs that do not test saving keep
   // the unsaved state; specs that test it register their own route after this one.
   await page.route(/\/api\/jobs\/[^/]+\/segments$/, route => route.fulfill({ status: 503, json: { detail: 'Saving is not mocked in this spec' } }))
+  // History reads the tags in use and the stored settings on mount. Specs that test them register their own routes.
+  await page.route('**/api/tags', route => route.fulfill({ json: { tags: [] } }))
+  await page.route('**/api/settings', route => route.fulfill({ json: { audio_retention_days: null } }))
   // The batch panel lists batch history on mount. Specs that need rows register their own route after this one.
   await page.route(/\/api\/batches\?/, route => route.fulfill({ json: { batches: [], total: 0, limit: 20, offset: 0 } }))
 }

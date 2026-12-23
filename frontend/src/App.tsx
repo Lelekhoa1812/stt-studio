@@ -1,4 +1,4 @@
-import { type ChangeEvent, useRef } from 'react'
+import { type ChangeEvent, useRef, useState } from 'react'
 import { ShieldCheck } from 'lucide-react'
 import type { AiSupport } from '@/components/AiModes'
 import { BatchPanel } from '@/components/BatchPanel'
@@ -7,14 +7,17 @@ import { HistoryPanel } from '@/components/HistoryPanel'
 import { Messages } from '@/components/Messages'
 import { ModelStorage } from '@/components/ModelStorage'
 import { DeleteProjectDialog, ProjectDialogs } from '@/components/ProjectDialogs'
+import { RerunDialog } from '@/components/RerunDialog'
 import { RunDock } from '@/components/RunDock'
+import { ShortcutsDialog } from '@/components/ShortcutsDialog'
 import { Sidebar } from '@/components/Sidebar'
 import { SourcePanel } from '@/components/SourcePanel'
 import { Topbar } from '@/components/Topbar'
 import { TranscriptDialogs } from '@/components/TranscriptDialogs'
 import { TranscriptPanel } from '@/components/TranscriptPanel'
 import { WorkspaceDialogs } from '@/components/WorkspaceDialogs'
-import { audioPath } from '@/lib/jobs'
+import { api } from '@/lib/api'
+import { audioPath, prettyError, type Job } from '@/lib/jobs'
 import { modelChoice } from '@/lib/modelChoice'
 import { PROJECT_FILE_EXTENSION } from '@/lib/projectFile'
 import { useActiveSegment } from '@/lib/useActiveSegment'
@@ -22,6 +25,7 @@ import { useAi } from '@/lib/useAi'
 import { useDocuments } from '@/lib/useDocuments'
 import { useDraftRecovery } from '@/lib/useDraftRecovery'
 import { useEngine } from '@/lib/useEngine'
+import { useFollowJob } from '@/lib/useFollowJob'
 import { useHistory } from '@/lib/useHistory'
 import { useMessages } from '@/lib/useMessages'
 import { usePlayer } from '@/lib/usePlayer'
@@ -62,11 +66,29 @@ export default function App() {
     docs, messages, projectList: projects.projectList, pauseWorkspace: workspacePlayer.pause,
     resetView: () => { search.setQuery(''); selection.setActiveSegmentId(null) },
   })
-  useShortcuts({ docs, search, selection, player, control })
+  const [helpOpen, setHelpOpen] = useState(false), [rerunOpen, setRerunOpen] = useState(false), [reloadKey, setReloadKey] = useState(0)
+  useShortcuts({ docs, search, selection, player, control, onHelp: () => setHelpOpen(true) })
+  const { follow, followed } = useFollowJob(docs, messages, () => void engine.refresh())
+  const historyRef = useRef(history)
+  historyRef.current = history
+  // The re-run is a new job: list it, open it and follow it. The old transcript stays.
+  const rerunStarted = async (id: string) => {
+    setRerunOpen(false); setReloadKey(key => key + 1); follow(id); void engine.refresh()
+    try {
+      await historyRef.current.beforeRead()
+      historyRef.current.openHistoryJob(await api<Record<string, unknown>>(`/api/jobs/${encodeURIComponent(id)}`))
+    } catch (e) { messages.setError(`The new transcription started, but it could not be opened: ${prettyError(e)}`) }
+  }
+  // An age limit removed recordings, so the transcripts on screen may have lost their audio.
+  const recheckAudio = () => {
+    for (const id of new Set([docs.job?.id, viewed?.id])) if (id) {
+      void api<Job>(`/api/jobs/${encodeURIComponent(id)}`).then(found => docs.updateJob(id, prev => ({ ...prev, has_audio: Boolean(found.has_audio) }))).catch(() => {})
+    }
+  }
 
-  const { settings, translate, keepAudio, labelSpeakers, setLabelSpeakers } = options
+  const { settings, translate, keepAudio, labelSpeakers, setLabelSpeakers, markUnsure, setMarkUnsure } = options
   const { health, models, mediaCaps, refresh } = engine
-  const { selectedRuntime, caps, effectiveSpeakerSupport, effectiveCompute, task, modelIsLoaded } = choice
+  const { selectedRuntime, caps, effectiveSpeakerSupport, effectiveCompute, task, modelIsLoaded, canMarkUnsure } = choice
   const effectiveAiSupport: AiSupport = !historyOpen && docs.workspace.saveState === 'gone'
     ? { checked: true, available: false, reason: 'This transcript is no longer in History, so AI modes cannot run on it.' }
     : docs.draftOnlyJob && !historyOpen ? { checked: true, available: false, reason: 'AI runs on a saved job. Open it from History.' } : engine.aiSupport
@@ -76,7 +98,7 @@ export default function App() {
   const recordingWarning = source.unsavedRecording ? ' The recording in the workspace is not saved anywhere else and will be lost.' : ''
   const batchSettings = {
     model: settings.model, runtime: selectedRuntime, compute: effectiveCompute, language: caps.languageHint === 'auto' ? 'auto' : settings.language,
-    translate: task === 'translate', keepAudio, ...(caps.beamSize ? { beam: settings.beam } : {}), ...(caps.vad ? { vad: settings.vad } : {}),
+    translate: task === 'translate', keepAudio, markUnsure: markUnsure && canMarkUnsure, ...(caps.beamSize ? { beam: settings.beam } : {}), ...(caps.vad ? { vad: settings.vad } : {}),
     ...(caps.initialPrompt ? { prompt: settings.prompt } : {}),
   }
 
@@ -98,7 +120,8 @@ export default function App() {
               segments={segments} onError={messages.setError} thenFocus={thenFocus}/>
             <ConfigPanel settings={settings} onChange={options.changeSettings} models={models} computeTypes={engine.computeTypes} languages={engine.languages}
               beamMax={engine.beamMax} languageHint={options.languageHint} onLanguage={options.changeLanguage} translate={translate}
-              onTranslate={options.changeTranslate} keepAudio={keepAudio} onKeepAudio={options.setKeepAudio} labelSpeakers={labelSpeakers}
+              onTranslate={options.changeTranslate} keepAudio={keepAudio} onKeepAudio={options.setKeepAudio}
+              markUnsure={markUnsure} canMarkUnsure={canMarkUnsure} onMarkUnsure={setMarkUnsure} labelSpeakers={labelSpeakers}
               speakerSupport={effectiveSpeakerSupport} onLabelSpeakers={setLabelSpeakers} onAddModel={engine.addCustomModel} disabled={isProcessing}
               offline={health==='offline'} loaded={modelIsLoaded} loading={run.modelLoading} onLoad={()=>void control.loadModel()}/>
             <RunDock messages={!historyOpen&&alerts} pollingPaused={run.pollingPaused} busy={run.busy} engineBusy={engine.engineBusy} locked={locked}
@@ -116,18 +139,19 @@ export default function App() {
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
           {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} activeHasAudio={viewed?.has_audio} beforeRead={history.beforeRead}
+            activeTags={viewed?.tags as string[] | undefined} followed={followed} reloadKey={reloadKey} onRecordingsDeleted={recheckAudio}
             messages={alerts} onOpen={history.openHistoryJob} onDeleted={history.forgetDeletedJob}/>}
           <TranscriptPanel docs={docs} messages={messages} control={control} history={history} ai={ai} aiSupport={effectiveAiSupport} search={search}
             player={player} savedPlayer={savedPlayer} selectedId={selection.activeSegmentId} workspaceFilename={workspaceFilename}
             isProcessing={isProcessing} locked={locked} hasFile={Boolean(file)} defaultLanguage={options.defaultLanguage}
-            hintedLanguage={caps.languageHint !== 'auto'} thenFocus={thenFocus}/>
+            hintedLanguage={caps.languageHint !== 'auto'} thenFocus={thenFocus} onRerun={()=>setRerunOpen(true)}/>
         </div>
         <div hidden={historyOpen}>
           <BatchPanel visible={!historyOpen} beforeRead={history.beforeRead} settings={batchSettings} online={health==='online'} disabled={locked}
             speakerSupport={effectiveSpeakerSupport} labelSpeakers={labelSpeakers} onLabelSpeakersChange={setLabelSpeakers}
             onRunningChange={run.setBatchRunning} mediaCaps={mediaCaps} maxBatchFiles={engine.maxBatchFiles}/>
         </div>
-        <footer className="app-footer"><span><ShieldCheck size={14}/> Your audio never leaves this Mac</span><span>STT Studio</span></footer>
+        <footer className="app-footer"><span><ShieldCheck size={14}/> Your audio never leaves this Mac</span><button type="button" className="text-button shortcuts-button" onClick={()=>setHelpOpen(true)}>Keyboard shortcuts</button><span>STT Studio</span></footer>
       </div>
     </main>
     <input ref={importRef} type="file" accept={PROJECT_FILE_EXTENSION} hidden aria-label="Project file to import"
@@ -137,5 +161,8 @@ export default function App() {
       recordingWarning={recordingWarning}/>
     <WorkspaceDialogs source={source} recovery={recovery} control={control} recordingWarning={recordingWarning}/>
     <DeleteProjectDialog projects={projects}/>
+    <RerunDialog open={rerunOpen} jobId={viewed?.id ?? ''} name={viewed?.filename || 'Untitled audio'} options={options} engine={engine}
+      onClose={()=>setRerunOpen(false)} onStarted={id=>void rerunStarted(id)}/>
+    <ShortcutsDialog open={helpOpen} onClose={()=>setHelpOpen(false)}/>
   </div>
 }

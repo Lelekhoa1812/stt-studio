@@ -16,14 +16,24 @@ type Props = {
   languageHint: string; onLanguage: (code: string) => void
   translate: boolean; onTranslate: (value: boolean) => void
   keepAudio: boolean; onKeepAudio: (value: boolean) => void
+  markUnsure: boolean; canMarkUnsure: boolean; onMarkUnsure: (value: boolean) => void
   labelSpeakers: boolean; speakerSupport: SpeakerSupport; onLabelSpeakers: (value: boolean) => void
   onAddModel: (id: string) => boolean
   disabled: boolean; offline: boolean; loaded: boolean; loading: boolean; onLoad: () => void
 }
 
-function ModelOptions({ models }: { models: Model[] }) {
+export function ModelOptions({ models }: { models: Model[] }) {
   const families = [...new Set(models.map(item => item.family || 'Whisper'))]
   return <>{families.map(family => <optgroup key={family} label={family}>{models.filter(item => (item.family || 'Whisper') === family).map(item => <option key={item.id} value={item.id}>{item.name}{item.size ? ` · ${item.size}` : ''}{item.cached ? ' · downloaded' : ''}</option>)}</optgroup>)}</>
+}
+
+export function LanguageOptions({ languages }: { languages?: string[] }) {
+  const groups = useMemo(() => languageGroups(languages), [languages])
+  return <>
+    <option value={AUTO[0]}>{AUTO[1]}</option>
+    {groups.common.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+    {groups.others.length > 0 && <optgroup label="More languages">{groups.others.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</optgroup>}
+  </>
 }
 
 // Only a static mark and a name are shown. The browser never fetches publisher images, so loading a model list makes no Hugging Face requests.
@@ -34,14 +44,13 @@ function PublisherMark({ model }: { model?: Model }) {
 
 const computeLabel = (type: string) => type === 'int8' ? 'Int8 · less memory' : type === 'float16' ? 'Float16 · faster on NVIDIA GPUs' : type
 
-export function ConfigPanel({ settings, onChange, models, computeTypes, languages, beamMax, languageHint, onLanguage, translate, onTranslate, keepAudio, onKeepAudio, labelSpeakers, speakerSupport, onLabelSpeakers, onAddModel, disabled, offline, loaded, loading, onLoad }: Props) {
+export function ConfigPanel({ settings, onChange, models, computeTypes, languages, beamMax, languageHint, onLanguage, translate, onTranslate, keepAudio, onKeepAudio, markUnsure, canMarkUnsure, onMarkUnsure, labelSpeakers, speakerSupport, onLabelSpeakers, onAddModel, disabled, offline, loaded, loading, onLoad }: Props) {
   const { model, compute, language, beam, vad, prompt } = settings
   const [filter, setFilter] = useState(''), [customId, setCustomId] = useState('')
   const selected = models.find(item => item.id === model)
   const caps = capabilitiesOf(selected)
   const autoOnly = caps.languageHint === 'auto'
   const shown = useMemo(() => { const term = filter.trim().toLowerCase(); if (!term) return models; return models.filter(item => item.id === model || [item.name, item.family, item.publisher, item.runtime, item.id].some(value => String(value ?? '').toLowerCase().includes(term))) }, [models, filter, model])
-  const groups = useMemo(() => languageGroups(languages), [languages])
   const addCustom = () => { if (onAddModel(customId.trim())) setCustomId('') }
   return <div className="panel config-panel">
     <div className="panel-heading"><div className="step-icon"><SlidersHorizontal size={14}/></div><div><h2>Configure your run</h2><p>Choose a model and fine-tune recognition.</p></div></div>
@@ -49,14 +58,13 @@ export function ConfigPanel({ settings, onChange, models, computeTypes, language
     <div className="config-grid">
       <label className="field"><span className="field-label">Model</span><span className="select-wrap"><select value={model} disabled={disabled} onChange={e => onChange({ model: e.target.value })}><ModelOptions models={shown}/></select><ChevronDown size={15}/></span><span className="field-hint">{selected?.description || 'Higher accuracy may take longer.'}</span></label>
       <label className="field"><span className="field-label">Language</span><span className="select-wrap"><select value={autoOnly ? 'auto' : language} disabled={disabled || autoOnly} onChange={e => onLanguage(e.target.value)}>
-        <option value={AUTO[0]}>{AUTO[1]}</option>
-        {groups.common.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-        {groups.others.length > 0 && <optgroup label="More languages">{groups.others.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</optgroup>}
+        <LanguageOptions languages={languages}/>
       </select><ChevronDown size={15}/></span><span className="field-hint">{autoOnly ? 'This model detects the language on its own.' : languageHint}</span></label>
     </div>
     <div className="run-options">
       <div className="speaker-option"><label className="speaker-option-label"><input type="checkbox" checked={translate && caps.translation} disabled={disabled || !caps.translation} onChange={e => onTranslate(e.target.checked)} aria-describedby="translate-hint"/><strong>Translate to English</strong></label><small id="translate-hint">{caps.translation ? 'Writes English text from speech in another language. Runs on this Mac.' : 'This model cannot translate. Choose Small, Medium or Large v3.'}</small></div>
       <SpeakerLabelOption checked={labelSpeakers} support={speakerSupport} disabled={disabled} onChange={onLabelSpeakers}/>
+      <div className="speaker-option"><label className="speaker-option-label"><input type="checkbox" checked={markUnsure && canMarkUnsure} disabled={disabled || !canMarkUnsure} onChange={e => onMarkUnsure(e.target.checked)} aria-describedby="unsure-hint"/><strong>Mark words to check</strong></label><small id="unsure-hint">{canMarkUnsure ? 'Lists words the model was unsure of under each line. Transcription is a little slower.' : 'This model cannot mark words. Choose a faster-whisper model.'}</small></div>
       <div className="speaker-option"><label className="speaker-option-label"><input type="checkbox" checked={keepAudio} disabled={disabled} onChange={e => onKeepAudio(e.target.checked)} aria-describedby="keep-audio-hint"/><strong>Keep the audio in History</strong></label><small id="keep-audio-hint">Stores a copy on this Mac so you can play the saved transcript later. Off, the engine deletes its copy when the run ends.</small></div>
     </div>
     <details className="advanced"><summary><span><Settings2 size={14}/> Advanced options</span><ChevronDown size={14}/></summary><div className="advanced-body">

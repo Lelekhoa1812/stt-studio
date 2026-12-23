@@ -1,12 +1,14 @@
-import { Copy, HardDrive, Trash2 } from 'lucide-react'
+import { Copy, HardDrive, LoaderCircle, RefreshCw, Trash2, X } from 'lucide-react'
 import { AiModes, type AiSupport } from '@/components/AiModes'
 import { AudioPlayer } from '@/components/AudioPlayer'
 import { ExportMenu } from '@/components/ExportMenu'
 import { RunProgress } from '@/components/RunProgress'
+import { TagEditor } from '@/components/TagEditor'
 import { TranscriptEditor } from '@/components/TranscriptEditor'
 import { TranscriptEmpty } from '@/components/TranscriptEmpty'
+import { api } from '@/lib/api'
 import { ignoredControlsMessage } from '@/lib/ignoredControls'
-import { prettyError } from '@/lib/jobs'
+import { isActive, prettyError } from '@/lib/jobs'
 import { languageName } from '@/lib/languages'
 import { toTxt } from '@/lib/transcriptExport'
 import type { Ai } from '@/lib/useAi'
@@ -29,6 +31,7 @@ type Props = {
   search: TranscriptSearch; player: ReturnType<typeof usePlayer>; savedPlayer: ReturnType<typeof usePlayer>; selectedId: string | null
   workspaceFilename?: string; isProcessing: boolean; locked: boolean; hasFile: boolean; defaultLanguage: string; hintedLanguage: boolean
   thenFocus: (from: Element, to: string) => void
+  onRerun: () => void
 }
 
 export function TranscriptPanel(props: Props) {
@@ -45,6 +48,12 @@ export function TranscriptPanel(props: Props) {
   const languageMismatch = !historyOpen && done && control.runLanguage === 'auto' && job?.task !== 'translate' && props.hintedLanguage
     && defaultLanguage !== 'auto' && Boolean(detectedCode) && baseLanguage(detectedCode) !== baseLanguage(defaultLanguage)
   const ignoredNotice = ignoredControlsMessage(shownJob?.ignored_controls)
+  const viewedActive = historyOpen && isActive(viewed?.status)
+  const viewedProgress = typeof viewed?.progress === 'number' ? Math.round(viewed.progress) : null
+  const cancelViewed = async () => {
+    if (!viewed) return
+    try { await api(`/api/jobs/${encodeURIComponent(viewed.id)}/cancel`, { method: 'POST' }) } catch (e) { setError(prettyError(e)) }
+  }
   const storageText = historyOpen || (job?.id && !projectId) ? SAVE_TEXT[transcript.saveState]
     : projectId ? (projectDirty ? 'Unsaved edits · saved copy unchanged' : 'Saved in this browser') : 'Session only until you save'
   const copy = async () => {
@@ -75,6 +84,22 @@ export function TranscriptPanel(props: Props) {
       : <div className="history-banner">
         <HardDrive size={14}/><span>The audio was not kept, so there is no playback. Turn on “Keep the audio in History” before a run to keep it.</span>
       </div>)}
+    {historyOpen&&viewed&&<div className="saved-meta">
+      <TagEditor key={viewed.id} jobId={viewed.id} tags={Array.isArray(viewed.tags) ? viewed.tags as string[] : []}
+        onSaved={tags=>docs.updateJob(viewed.id, prev=>({ ...prev, tags }))}/>
+      {viewed.has_audio&&<button type="button" className="button-secondary rerun-button" onClick={props.onRerun} disabled={viewedActive}>
+        <RefreshCw size={14}/> Transcribe again
+      </button>}
+    </div>}
+    {viewedActive&&viewed&&<div className="progress-card">
+      <div className="progress-top">
+        <div className="progress-status"><LoaderCircle size={15} className="spin"/><span role="status">{viewed.status==='queued'?'Waiting in queue':viewed.cancel_requested?'Cancelling…':'Transcribing audio'}</span></div>
+        {viewedProgress!==null&&viewed.status==='running'&&<strong>{viewedProgress}%</strong>}
+      </div>
+      <div className="progress-actions">
+        <button type="button" className="button-secondary" onClick={()=>void cancelViewed()} disabled={Boolean(viewed.cancel_requested)}><X size={13}/> Cancel transcription</button>
+      </div>
+    </div>}
     {(!historyOpen||viewed)&&<AiModes support={props.aiSupport} ready={ai.ready} mode={ai.mode} result={ai.result} stale={ai.stale} pending={ai.pending}
       error={ai.error} saved={shownJob?.ai_results?.map(item=>item.mode)} onSelect={ai.select} onRun={ai.run} onCancel={ai.cancel} onCopy={ai.copy}
       onSeek={player.src?player.playAt:undefined} onUseName={ai.useSuggestedName} namedLabels={panelNames}/>}
@@ -96,7 +121,7 @@ export function TranscriptPanel(props: Props) {
       ? <div className="transcript-empty"><TranscriptEmpty historyOpen={historyOpen} job={job} viewed={viewed} running={panelRunning} done={done} error={error}/></div>
       : <TranscriptEditor key={shownJob?.id ?? (projectId || 'workspace')} transcript={transcript} filtered={search.filtered} query={search.query}
         onQuery={search.setQuery} searchRef={search.searchRef} names={panelNames} namesUnsaved={naming.unsaved} onRename={ai.renameSpeaker} player={player}
-        editable={historyOpen?viewedEditable:!props.isProcessing} busy={panelRunning} selectedId={props.selectedId} storageText={storageText}
+        editable={historyOpen?viewedEditable:!props.isProcessing} busy={panelRunning||viewedActive} selectedId={props.selectedId} storageText={storageText}
         onReload={()=>void history.reloadTranscript()} onRestore={transcript.editedAt?()=>history.setRestoreConfirm(true):undefined}/>}
   </section>
 }

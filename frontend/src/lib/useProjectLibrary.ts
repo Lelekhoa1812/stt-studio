@@ -58,7 +58,7 @@ export function useProjectLibrary({ docs, messages: { setError, flash }, run, so
         id: target || (crypto.randomUUID?.() ?? `project-${Date.now()}-${Math.random().toString(36).slice(2)}`), schemaVersion: 1,
         name: choice === 'copy' ? `${name.slice(0, 90)} (copy)` : name, audio: file.slice(0,file.size,file.type || 'application/octet-stream'),
         fileName: file.name, mimeType: file.type || 'application/octet-stream', settings: projectSettings,
-        segments: segments.map(({id,start,end,text,speaker})=>({id,start,end,text,...(speaker?{speaker}:{})})), speakerNames: cleanSpeakerNames(speakerNames),
+        segments: segments.map(({id,start,end,text,speaker,unsure})=>({id,start,end,text,...(speaker?{speaker}:{}),...(unsure?{unsure}:{})})), speakerNames: cleanSpeakerNames(speakerNames),
         createdAt: previous?.createdAt ?? Date.now(), savedAt: Date.now(), duration: duration || undefined,
       }
       await writeProject(project); workspace.savedAsProject(project.id, project.savedAt); setUnsavedRecording(null); openedSavedAt.current = project.savedAt
@@ -110,7 +110,7 @@ export function useProjectLibrary({ docs, messages: { setError, flash }, run, so
       const name = projectName.trim() || file.name.replace(/\.[^.]+$/, '')
       const saved = projectId ? projectList.find(p=>p.id===projectId) : undefined
       const blob = encodeProjectFile({ name, createdAt: saved?.createdAt ?? Date.now(), savedAt: Date.now(), duration: duration || undefined,
-        settings: projectSettings, segments: segments.map(({start,end,text,speaker})=>({start,end,text,...(speaker?{speaker}:{})})),
+        settings: projectSettings, segments: segments.map(({start,end,text,speaker,unsure})=>({start,end,text,...(speaker?{speaker}:{}),...(unsure?{unsure}:{})})),
         speakerNames: cleanSpeakerNames(speakerNames), audio: file, fileName: file.name, mimeType: file.type || 'application/octet-stream' })
       saveBlob(blob, projectFileName(name)); setUnsavedRecording(null)
       flash(`Exported “${name}” as a project file.`)
