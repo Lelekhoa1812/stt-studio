@@ -10,6 +10,7 @@ Examples:
   python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --format srt
   python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --once
   python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --once --retry-failed
+  python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --tag Meetings --keep-audio
 
 Exit codes: 0 done, 1 a file failed in this run or the server was unavailable under --once,
 2 invalid usage, 130 interrupted by Ctrl-C (any running batch is cancelled first).
@@ -45,6 +46,7 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 Signature = tuple[int, int]     # (size in bytes, mtime in nanoseconds)
 SourceKey = tuple[str, int, int]  # (file name, size, mtime in nanoseconds)
+MAX_TAGS, MAX_TAG_LENGTH = 20, 40  # the server's limits, checked at startup rather than once per file
 
 
 def now_iso() -> str:
@@ -241,6 +243,10 @@ def transcribe_args(args: argparse.Namespace) -> argparse.Namespace:
         argv += ["--chunk-seconds", f"{args.chunk_seconds:g}"]
     if args.runtime:
         argv += ["--runtime", args.runtime]
+    if args.keep_audio:
+        argv.append("--keep-audio")
+    if args.mark_unsure:
+        argv.append("--mark-unsure")
     return stt_cli.build_parser().parse_args(argv)
 
 
@@ -252,6 +258,7 @@ class Watcher:
         self.out_dir = out_dir
         self.format = args.format
         self.diarize = args.diarize
+        self.tags = list(args.tag or [])
         self.retry_failed = args.retry_failed
         self.file_timeout = args.file_timeout  # seconds of transcription budget per file
         self.template = template
@@ -411,6 +418,8 @@ class Watcher:
         started = time.monotonic()
         try:
             record = self._transcribe(candidate.path)
+            if record.get("job_ids"):
+                self._tag(candidate, record["job_ids"])
         except KeyboardInterrupt:
             raise
         except stt_cli.CliError as exc:
@@ -461,6 +470,17 @@ class Watcher:
         finally:
             relay.finish()
         return json.loads(stdout.getvalue())["files"][0]
+
+    def _tag(self, candidate: _Candidate, job_ids: list[str]) -> None:
+        """Tag the jobs behind a file: one, or one per chunk of a long file. A tag that cannot be saved is logged
+        and the transcript is still written, because transcribing the file again would only duplicate it."""
+        if not self.tags:
+            return
+        for job_id in job_ids:
+            try:
+                stt_cli.put_json(f"/api/jobs/{stt_cli._path_id(job_id)}/tags", {"tags": self.tags})
+            except stt_cli.CliError as exc:
+                log(f"warning: {candidate.name}: job {job_id} was not tagged: {exc}")
 
     def _complete(self, candidate: _Candidate, record: dict) -> None:
         body = stt_cli.exporters.render_bytes(record["segments"], self.format, title=candidate.path.stem)
@@ -549,6 +569,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"Split inputs longer than this (default: {stt_cli.DEFAULT_CHUNK_SECONDS})")
     parser.add_argument("--runtime", default=None,
                         help="faster-whisper or mlx-audio; usually inferred from the model")
+    parser.add_argument("--tag", action="append", metavar="TAG",
+                        help="Tag every job this watcher creates; repeat for several. Tags are on the jobs in History, "
+                             "not in the transcript files. A long file split into chunks has one tagged job per chunk")
+    parser.add_argument("--keep-audio", action="store_true",
+                        help="Keep each recording on the server with its job. A file is then one job and is not split, "
+                             "so --chunk-seconds does not apply")
+    parser.add_argument("--mark-unsure", action="store_true",
+                        help="Record the words the model was unsure of. They are shown in History; the transcript "
+                             "files do not carry them")
     parser.add_argument("--interval", type=float, default=5.0, help="Seconds between scans; a file is read once two scans see the same size (default: 5)")
     parser.add_argument("--once", action="store_true",
                         help="Scan twice, --interval apart, transcribe what is stable, wait up to 10 minutes for files still being copied, then exit")
@@ -612,6 +641,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--interval must be greater than 0")
     if not math.isfinite(args.file_timeout) or args.file_timeout <= 0:
         parser.error("--file-timeout must be greater than 0 seconds")
+    tags = [" ".join(tag.split()) for tag in args.tag or []]
+    if not all(tags) or len(tags) > MAX_TAGS or any(len(tag) > MAX_TAG_LENGTH for tag in tags):
+        parser.error(f"--tag takes at most {MAX_TAGS} tags of 1 to {MAX_TAG_LENGTH} characters each")
+    args.tag = tags
     watch_dir = Path(args.watch_dir).expanduser()
     if not watch_dir.is_dir():
         parser.error(f"No such folder: {watch_dir}")

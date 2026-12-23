@@ -12,6 +12,9 @@ Examples:
   python3 scripts/stt_cli.py transcribe *.wav --output-dir transcripts --format txt
   python3 scripts/stt_cli.py batch submit a.wav b.wav                   # returns a batch id immediately
   python3 scripts/stt_cli.py job export <job-id> --format vtt -o captions.vtt
+  python3 scripts/stt_cli.py job rerun <job-id> --model medium          # needs a kept recording (--keep-audio)
+  python3 scripts/stt_cli.py vocabulary add-fix "cube ernetes" Kubernetes
+  python3 scripts/stt_cli.py backup -o history.zip
 
 Exit codes: 0 success, 1 a request or transcription failed, 2 invalid usage,
 130 interrupted (active batches are cancelled first).
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import math
 import os
@@ -36,6 +40,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import wave
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,6 +59,8 @@ ACTIVE_BATCHES: list[str] = []   # batches this run submitted, cancelled if the 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})  # same rule as watch_folder.py and watch_service
 LARGE_UPLOAD_BYTES = 1024 ** 3   # non-WAV inputs above this are extracted to WAV before upload
 TOOL_OUTPUT_BYTE_CAP = 1024 ** 2   # ffprobe stdout/stderr: refuse unbounded reads
+MAX_RETENTION_DAYS = 3650          # the server's limits, checked here so the message is readable
+MAX_VOCABULARY_ENTRIES, MAX_VOCABULARY_LENGTH = 200, 80
 
 
 class CliError(Exception):
@@ -119,7 +126,9 @@ def _multipart(fields: dict[str, object], files: list[tuple[str, Path, str]]):
 
 def call(method: str, path: str, *, params: dict[str, object] | None = None, fields: dict[str, object] | None = None,
          files: list[tuple[str, Path, str]] | None = None, json_body: dict | None = None,
-         timeout: float = 60) -> bytes:
+         timeout: float = 60, keep_null: bool = False, sink=None) -> bytes:
+    """One request. `keep_null` sends null JSON values instead of leaving them out. With `sink`, an open binary
+    file, the reply is streamed into it and nothing is returned."""
     base = base_url()
     _require_loopback(base)  # before any body is built or any byte is sent
     url = base + path
@@ -131,7 +140,7 @@ def call(method: str, path: str, *, params: dict[str, object] | None = None, fie
         body, size, content_type = _multipart(fields or {}, files)
         headers = {"Content-Type": content_type, "Content-Length": str(size)}
     elif json_body is not None:
-        raw = json.dumps({k: v for k, v in json_body.items() if v is not None}).encode("utf-8")
+        raw = json.dumps({k: v for k, v in json_body.items() if keep_null or v is not None}).encode("utf-8")
         body = tempfile.TemporaryFile()
         body.write(raw)
         body.seek(0)
@@ -139,17 +148,34 @@ def call(method: str, path: str, *, params: dict[str, object] | None = None, fie
     try:
         request = urllib.request.Request(url, data=body, method=method, headers=headers)
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+            if sink is None:
+                return response.read()
+            _stream_reply(response, sink)
+            return b""
     except urllib.error.HTTPError as exc:
         raise CliError(_detail(exc.read()) or f"HTTP {exc.code} from {path}", status=exc.code) from None
     except urllib.error.URLError as exc:
         raise ServerUnreachable(f"Cannot reach STT Studio at {base_url()} ({exc.reason}). Start it with "
                                 "./scripts/dev.sh or set STT_STUDIO_URL.") from None
-    except OSError as exc:  # socket timeouts and resets
+    except (OSError, http.client.HTTPException) as exc:  # socket timeouts, resets and broken replies
         raise ServerUnreachable(f"Request to {path} failed: {exc}") from None
     finally:
         if body is not None:
             body.close()
+
+
+def _stream_reply(response, sink) -> None:
+    """Copy a reply to a file a piece at a time, and refuse one that ended early."""
+    expected = response.headers.get("Content-Length")
+    received = 0
+    while piece := response.read(1024 * 1024):
+        received += len(piece)
+        try:
+            sink.write(piece)
+        except OSError as exc:  # a full disk is not the server's fault
+            raise CliError(f"Cannot write the download: {exc.strerror or exc}") from None
+    if expected is not None and received != int(expected):
+        raise CliError("The download was cut off, so nothing was saved. Try again.")
 
 
 def _cancel_batch(batch_id: str) -> None:
@@ -172,6 +198,10 @@ def get_json(path: str, params: dict[str, object] | None = None, timeout: float 
 
 def post_json(path: str, json_body: dict | None = None, timeout: float = 60) -> dict:
     return json.loads(call("POST", path, json_body=json_body, timeout=timeout) or b"{}")
+
+
+def put_json(path: str, json_body: dict, timeout: float = 60, keep_null: bool = False) -> dict:
+    return json.loads(call("PUT", path, json_body=json_body, timeout=timeout, keep_null=keep_null) or b"{}")
 
 
 def emit(data: object) -> None:
@@ -470,6 +500,7 @@ def _model_fields(args) -> dict[str, object]:
         "diarize": bool(getattr(args, "diarize", False)),
         "task": "translate" if args.translate else "transcribe",
         "keep_audio": args.keep_audio,
+        "mark_unsure": True if getattr(args, "mark_unsure", False) else None,
     }
 
 
@@ -629,6 +660,9 @@ def cmd_transcribe(args) -> int:
             if record["status"] == "failed":
                 continue
             mine = [(n, item) for n, item in enumerate(items) if item.source_index == index]
+            job_ids = [results[n]["id"] for n, _ in mine if results.get(n, {}).get("id")]
+            if job_ids:
+                record["job_ids"] = job_ids  # one per chunk: what `tags set` and `job export` take
             problems = []
             segments = []
             if any(item.damaged for _, item in mine):
@@ -659,6 +693,8 @@ def cmd_transcribe(args) -> int:
                     segment = {"start": start + item.offset, "end": end + item.offset, "text": row["text"]}
                     if row.get("speaker"):
                         segment["speaker"] = row["speaker"]
+                    if row.get("unsure"):
+                        segment["unsure"] = row["unsure"]
                     segments.append(segment)
             record["segments"] = segments
             record["status"] = "completed" if not problems else "incomplete"
@@ -855,6 +891,18 @@ def cmd_job_export(args) -> int:
     return 0
 
 
+def cmd_job_rerun(args) -> int:
+    # Only what was typed is sent: the server fills the rest from the first transcription.
+    given = {
+        "model": args.model, "runtime": args.runtime, "compute_type": args.compute_type, "language": args.language,
+        "beam_size": args.beam_size, "vad_filter": args.vad_filter, "initial_prompt": args.prompt,
+        "diarize": args.diarize, "task": args.task, "mark_unsure": True if args.mark_unsure else None,
+    }
+    fields = {name: value for name, value in given.items() if value is not None}
+    emit(json.loads(call("POST", f"/api/jobs/{_path_id(args.job_id)}/rerun", fields=fields, files=[], timeout=900)))
+    return 0
+
+
 def _path_id(value: str) -> str:
     """Keep an id from changing the route it is sent to (a slash must not reach another endpoint)."""
     if not value.strip():
@@ -879,19 +927,24 @@ def _human_size(count: object) -> str:
 
 
 def cmd_jobs_list(args) -> int:
-    data = get_json("/api/jobs", params={"limit": args.limit, "offset": args.offset, "q": args.search})
+    params = {"limit": args.limit, "offset": args.offset, "q": args.search}
+    if args.tag is not None:
+        params["tag"] = args.tag
+    data = get_json("/api/jobs", params=params)
     if args.json:
         emit(data)
         return 0
     jobs = data.get("jobs") or []
     total = data.get("total", len(jobs))
     if not jobs:
-        print("No matching jobs." if args.search and not total else "No jobs stored." if not total else f"No jobs at offset {args.offset}; {total} job(s) in total.")
+        print("No matching jobs." if (args.search or args.tag) and not total else "No jobs stored." if not total else f"No jobs at offset {args.offset}; {total} job(s) in total.")
         return 0
     print(f"{'ID':<36}  {'STATUS':<10}  {'CREATED':<16}  FILE")
     for job in jobs:
         print(f"{job.get('id', '-'):<36}  {job.get('status', '-'):<10}  {_when(job.get('created_at')):<16}  "
               f"{job.get('filename') or '-'}")
+        if job.get("tags"):
+            print(f"{'':<36}  tags: {', '.join(job['tags'])}")
         if job.get("match"):
             print(f"{'':<36}  {exporters.short_clock(job['match'].get('start') or 0)}  {job['match'].get('text')}")
     print(f"Showing {args.offset + 1}-{args.offset + len(jobs)} of {total} job(s).")
@@ -899,12 +952,30 @@ def cmd_jobs_list(args) -> int:
 
 
 def cmd_jobs_delete(args) -> int:
-    result = json.loads(call("DELETE", f"/api/jobs/{_path_id(args.job_id)}") or b"{}")
+    if len(args.job_ids) > 1:
+        return _delete_several(args)
+    job_id = args.job_ids[0]
+    result = json.loads(call("DELETE", f"/api/jobs/{_path_id(job_id)}") or b"{}")
     if args.json:
         emit(result)
     else:
-        print(f"Deleted job {args.job_id}.")
+        print(f"Deleted job {job_id}.")
     return 0
+
+
+def _delete_several(args) -> int:
+    """One request for many ids. A job that is running or unknown is skipped, reported, and makes the exit code 1."""
+    for job_id in args.job_ids:
+        _path_id(job_id)  # refuses an empty id
+    result = post_json("/api/jobs/delete", {"ids": args.job_ids})
+    skipped = result.get("skipped") or []
+    if args.json:
+        emit(result)
+    else:
+        print(f"Deleted {len(result.get('deleted') or [])} job(s).")
+        for row in skipped:
+            print(f"error: {row.get('id')} was not deleted: {row.get('reason')}", file=sys.stderr)
+    return 1 if skipped else 0
 
 
 def cmd_batches_list(args) -> int:
@@ -999,6 +1070,197 @@ def cmd_storage(args) -> int:
     return 0
 
 
+def cmd_tags_list(args) -> int:
+    data = get_json("/api/tags")
+    if args.json:
+        emit(data)
+        return 0
+    rows = data.get("tags") or []
+    if not rows:
+        print("No tags yet.")
+    for row in rows:
+        print(f"{row.get('tag')}  ({row.get('count')} job(s))")
+    return 0
+
+
+def cmd_tags_set(args) -> int:
+    if bool(args.tags) == args.clear:
+        raise CliError("Give the tags the job should have, or --clear to remove them all.", usage=True)
+    result = put_json(f"/api/jobs/{_path_id(args.job_id)}/tags", {"tags": args.tags})
+    if args.json:
+        emit(result)
+    else:
+        saved = result.get("tags") or []
+        print(f"Tags of {args.job_id}: {', '.join(saved) if saved else '(none)'}")
+    return 0
+
+
+def _describe_retention(days: object) -> str:
+    if not days:
+        return "Kept recordings stay until you delete them."
+    return f"Kept recordings are deleted after {days} day(s). Transcripts stay."
+
+
+def cmd_retention_show(args) -> int:
+    data = get_json("/api/settings", params={"preview_days": args.preview_days})
+    if args.json:
+        emit(data)
+        return 0
+    print(_describe_retention(data.get("audio_retention_days")))
+    if args.preview_days:
+        print(f"A limit of {args.preview_days} day(s) would delete {data.get('would_delete', 0)} recording(s) now.")
+    return 0
+
+
+def cmd_retention_set(args) -> int:
+    days = None if args.days == "off" else args.days
+    if days and not args.yes:
+        count = get_json("/api/settings", params={"preview_days": days}).get("would_delete", 0)
+        if count:
+            raise CliError(f"A limit of {days} day(s) would delete {count} kept recording(s) now (transcripts stay). "
+                           "Nothing was changed. Run again with --yes to go ahead.", usage=True)
+    result = put_json("/api/settings", {"audio_retention_days": days}, keep_null=True, timeout=900)
+    if args.json:
+        emit(result)
+    else:
+        print(_describe_retention(result.get("audio_retention_days")))
+        if result.get("deleted_audio"):
+            print(f"Deleted {result['deleted_audio']} recording(s).")
+    return 0
+
+
+def _save_new_file(staged: Path, target: Path) -> None:
+    """Give a finished temporary file its name without ever replacing a file that is already there."""
+    taken = CliError(f"{target} already exists. Choose another name, or pass --force to replace it.")
+    try:
+        os.link(staged, target)  # atomic, and fails if the name is taken
+    except FileExistsError:
+        raise taken from None
+    except OSError:  # volumes without hard links: claim the name, then move the file over the claim
+        try:
+            target.open("xb").close()
+        except FileExistsError:
+            raise taken from None
+        os.replace(staged, target)
+
+
+def cmd_backup(args) -> int:
+    target = Path(args.output or f"stt-studio-backup-{time.strftime('%Y-%m-%d')}.zip").expanduser()
+    _check_output_file(target)
+    if os.path.lexists(target) and not args.force:  # before the server spends time building the zip
+        raise CliError(f"{target} already exists. Choose another name, or pass --force to replace it.")
+    handle, name = tempfile.mkstemp(dir=target.parent, prefix=".stt-backup-", suffix=".tmp")
+    staged = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as sink:  # mkstemp makes it readable by this user only
+            call("GET", "/api/backup", params={"include_audio": "true" if args.include_audio else None},
+                 sink=sink, timeout=900)
+        if not zipfile.is_zipfile(staged):
+            raise CliError("The server did not send a zip file, so nothing was saved.")
+        size = staged.stat().st_size
+        if args.force:
+            os.replace(staged, target)
+        else:
+            _save_new_file(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+    if args.json:
+        emit({"output": str(target.resolve()), "bytes": size, "include_audio": args.include_audio})
+    else:
+        print(f"Wrote {target.resolve()} ({_human_size(size)}).")
+    return 0
+
+
+def cmd_restore(args) -> int:
+    path = Path(args.file).expanduser()
+    if not path.is_file():
+        raise CliError(f"No such file: {path}")
+    result = json.loads(call("POST", "/api/restore", files=[("file", path, path.name)], timeout=900))
+    if args.json:
+        emit(result)
+    else:
+        print(f"Restored {result.get('restored', 0)} job(s) and {result.get('recordings', 0)} recording(s); "
+              f"{result.get('already_present', 0)} job(s) were already in History.")
+    return 0
+
+
+def _vocabulary() -> tuple[list[str], list[dict]]:
+    data = get_json("/api/vocabulary")
+    return list(data.get("terms") or []), list(data.get("replacements") or [])
+
+
+def _print_vocabulary(data: dict) -> None:
+    terms, fixes = data.get("terms") or [], data.get("replacements") or []
+    print(f"Terms ({len(terms)}):")
+    for term in terms:
+        print(f"  {term}")
+    print(f"Fixes ({len(fixes)}):")
+    for fix in fixes:
+        print(f"  {fix.get('from')} -> {fix.get('to') or '(removed)'}")
+
+
+def _save_vocabulary(args, terms: list[str], fixes: list[dict]) -> int:
+    if max(len(terms), len(fixes)) > MAX_VOCABULARY_ENTRIES:
+        raise CliError(f"The vocabulary holds at most {MAX_VOCABULARY_ENTRIES} terms and "
+                       f"{MAX_VOCABULARY_ENTRIES} fixes. Remove some first.")
+    saved = put_json("/api/vocabulary", {"terms": terms, "replacements": fixes})
+    if args.json:
+        emit(saved)
+    else:
+        print(f"Saved: {len(saved.get('terms') or [])} term(s), {len(saved.get('replacements') or [])} fix(es).")
+    return 0
+
+
+def cmd_vocabulary_show(args) -> int:
+    data = get_json("/api/vocabulary")
+    if args.json:
+        emit(data)
+    else:
+        _print_vocabulary(data)
+    return 0
+
+
+def cmd_vocabulary_add_term(args) -> int:
+    terms, fixes = _vocabulary()
+    for term in args.terms:
+        terms = [known for known in terms if known.casefold() != term.casefold()] + [term]
+    return _save_vocabulary(args, terms, fixes)
+
+
+def cmd_vocabulary_add_fix(args) -> int:
+    if args.source == args.target:
+        raise CliError("The two spellings are the same, so there is nothing to fix.", usage=True)
+    terms, fixes = _vocabulary()
+    fixes = [fix for fix in fixes if str(fix.get("from", "")).casefold() != args.source.casefold()]
+    return _save_vocabulary(args, terms, [*fixes, {"from": args.source, "to": args.target}])
+
+
+def cmd_vocabulary_remove(args) -> int:
+    terms, fixes = _vocabulary()
+    wanted = args.entry.casefold()
+    kept_terms = [term for term in terms if term.casefold() != wanted]
+    kept_fixes = [fix for fix in fixes if str(fix.get("from", "")).casefold() != wanted]
+    if (len(kept_terms), len(kept_fixes)) == (len(terms), len(fixes)):
+        raise CliError(f'No term or fix is called "{args.entry}". See `vocabulary show`.')
+    return _save_vocabulary(args, kept_terms, kept_fixes)
+
+
+def cmd_vocabulary_clear(args) -> int:
+    if not args.yes:
+        raise CliError("This removes every term and fix. Run again with --yes to go ahead.", usage=True)
+    return _save_vocabulary(args, [], [])
+
+
+def cmd_translate(args) -> int:
+    # Only transcript text is sent to NVIDIA NIM, never audio. The server answers 503 with the reason if no key is set.
+    result = post_json(f"/api/jobs/{_path_id(args.job_id)}/translation", {"language": args.language}, timeout=900)
+    if args.json:
+        emit(result)
+    else:
+        print((result.get("text") or "").rstrip())
+    return 0
+
+
 # ---------------------------------------------------------------- argument parsing
 
 def _add_model_options(parser: argparse.ArgumentParser) -> None:
@@ -1013,6 +1275,9 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
                         help="Return English text instead of the spoken language (multilingual Whisper models only)")
     parser.add_argument("--keep-audio", action="store_true",
                         help="Also store the recording on the server until the job is deleted (default: audio is deleted)")
+    parser.add_argument("--mark-unsure", action="store_true",
+                        help="Record the words the model was unsure of (shown in History and in --json segments, "
+                             "not in exported files)")
 
 
 def _positive_seconds(value: str) -> float:
@@ -1047,6 +1312,41 @@ def _int_in_range(low: int, high: int | None = None):
             raise argparse.ArgumentTypeError(f"must be {bound}")
         return number
     return parse
+
+
+def _retention_days(value: str) -> int | str:
+    return "off" if value == "off" else _int_in_range(1, MAX_RETENTION_DAYS)(value)
+
+
+def _vocabulary_text(minimum: int = 1):
+    def parse(value: str) -> str:
+        text = " ".join(value.split())
+        if not minimum <= len(text) <= MAX_VOCABULARY_LENGTH:
+            raise argparse.ArgumentTypeError(f"must be {minimum} to {MAX_VOCABULARY_LENGTH} characters")
+        return text
+    return parse
+
+
+def _json_option(parser: argparse.ArgumentParser, text: str = "Print the JSON response") -> None:
+    parser.add_argument("--json", action="store_true", help=text)
+
+
+def _add_rerun_options(parser: argparse.ArgumentParser) -> None:
+    """Every default is None: a setting that is not given stays as the first transcription had it."""
+    parser.add_argument("--model", help="Model preset or Hugging Face owner/model")
+    parser.add_argument("--runtime", help="faster-whisper or mlx-audio")
+    parser.add_argument("--compute-type", help="int8, int8_float16, float16 or float32")
+    parser.add_argument("--language", help="Language code such as en, or auto to detect it again")
+    parser.add_argument("--beam-size", type=_int_in_range(1, 20), help="1-20")
+    parser.add_argument("--prompt", help="Vocabulary hint, e.g. names and jargon")
+    for dest, on, off, on_value, off_value, text in (
+            ("vad_filter", "--vad", "--no-vad", True, False, "Voice-activity filtering"),
+            ("diarize", "--diarize", "--no-diarize", True, False, "Speaker labels"),
+            ("task", "--translate", "--no-translate", "translate", "transcribe", "English translation")):
+        pair = parser.add_mutually_exclusive_group()
+        pair.add_argument(on, dest=dest, action="store_const", const=on_value, help=f"{text}: on")
+        pair.add_argument(off, dest=dest, action="store_const", const=off_value, help=f"{text}: off")
+    parser.add_argument("--mark-unsure", action="store_true", help="Record the words the model was unsure of")
 
 
 def _format_option(parser: argparse.ArgumentParser, default: str = "txt") -> None:
@@ -1142,6 +1442,16 @@ def build_parser() -> argparse.ArgumentParser:
     job_export.add_argument("--raw-labels", action="store_true", help="Keep Speaker 1, Speaker 2 instead of saved names")
     job_export.set_defaults(func=cmd_job_export)
 
+    job_rerun = job_sub.add_parser(
+        "rerun", help="Transcribe a kept recording again as a new job",
+        description="Transcribe the kept recording of a job again, as a new job. The old transcript stays. Settings "
+                    "you do not give stay as they were. Needs a job started with --keep-audio. Returns at once; follow "
+                    "it with `job status ID --wait 60`.")
+    job_rerun.add_argument("job_id")
+    _add_rerun_options(job_rerun)
+    _json_option(job_rerun, "Accepted for consistency; the reply is always JSON")
+    job_rerun.set_defaults(func=cmd_job_rerun)
+
     jobs = sub.add_parser("jobs", help="List or delete stored jobs")
     jobs_sub = jobs.add_subparsers(dest="jobs_command", required=True, metavar="ACTION")
     jobs_list = jobs_sub.add_parser("list", help="List stored jobs, newest first")
@@ -1150,10 +1460,11 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_list.add_argument("--offset", type=_int_in_range(0), default=0, help="Jobs to skip (default: 0)")
     jobs_list.add_argument("--search", default=None, metavar="TEXT",
                            help="Only jobs whose file name, speaker names or transcript contain TEXT")
+    jobs_list.add_argument("--tag", default=None, help="Only jobs carrying this tag")
     jobs_list.add_argument("--json", action="store_true", help="Print the JSON response instead of a table")
     jobs_list.set_defaults(func=cmd_jobs_list)
-    jobs_delete = jobs_sub.add_parser("delete", help="Delete a finished job and its transcript")
-    jobs_delete.add_argument("job_id")
+    jobs_delete = jobs_sub.add_parser("delete", help="Delete finished jobs and their transcripts")
+    jobs_delete.add_argument("job_ids", nargs="+", metavar="JOB_ID")
     jobs_delete.add_argument("--json", action="store_true", help="Print the JSON response")
     jobs_delete.set_defaults(func=cmd_jobs_delete)
 
@@ -1189,6 +1500,74 @@ def build_parser() -> argparse.ArgumentParser:
         cited.add_argument("job_id")
         cited.add_argument("--json", action="store_true", help="Print the JSON response instead of the text")
         cited.set_defaults(func=cmd_ai, mode=mode)
+
+    tags = sub.add_parser("tags", help="List tags or set the tags of a job")
+    tags_sub = tags.add_subparsers(dest="tags_command", required=True, metavar="ACTION")
+    tags_list = tags_sub.add_parser("list", help="Every tag in use, with its job count")
+    _json_option(tags_list)
+    tags_list.set_defaults(func=cmd_tags_list)
+    tags_set = tags_sub.add_parser("set", help="Replace the tags of a job")
+    tags_set.add_argument("job_id")
+    tags_set.add_argument("tags", nargs="*", metavar="TAG", help="Every tag the job should have; others are removed")
+    tags_set.add_argument("--clear", action="store_true", help="Remove every tag from the job")
+    _json_option(tags_set)
+    tags_set.set_defaults(func=cmd_tags_set)
+
+    retention = sub.add_parser("retention", help="Show or set how long kept recordings last")
+    retention_sub = retention.add_subparsers(dest="retention_command", required=True, metavar="ACTION")
+    retention_show = retention_sub.add_parser("show", help="Show the limit")
+    retention_show.add_argument("--preview-days", type=_int_in_range(1, MAX_RETENTION_DAYS), metavar="DAYS",
+                                help="Also count the recordings that this limit would delete now")
+    _json_option(retention_show)
+    retention_show.set_defaults(func=cmd_retention_show)
+    retention_set = retention_sub.add_parser(
+        "set", help="Set the limit in days, or off",
+        description="Kept recordings older than the limit are deleted at once and then hourly. Transcripts stay.")
+    retention_set.add_argument("days", type=_retention_days, metavar="DAYS|off")
+    retention_set.add_argument("--yes", action="store_true", help="Go ahead even if recordings are deleted now")
+    _json_option(retention_set)
+    retention_set.set_defaults(func=cmd_retention_set)
+
+    backup = sub.add_parser("backup", help="Save all of History as a zip file")
+    backup.add_argument("--output", "-o", help="File to write (default: stt-studio-backup-DATE.zip here)")
+    backup.add_argument("--include-audio", action="store_true", help="Add the kept recordings")
+    backup.add_argument("--force", action="store_true", help="Replace the file if it already exists")
+    _json_option(backup, "Print the saved path and size as JSON")
+    backup.set_defaults(func=cmd_backup)
+
+    restore = sub.add_parser("restore", help="Add the jobs of a backup zip to History (existing ones are kept)")
+    restore.add_argument("file")
+    _json_option(restore)
+    restore.set_defaults(func=cmd_restore)
+
+    vocabulary = sub.add_parser("vocabulary", help="Saved terms and text fixes used by new transcriptions")
+    vocabulary_sub = vocabulary.add_subparsers(dest="vocabulary_command", required=True, metavar="ACTION")
+    for name, func, text in (("show", cmd_vocabulary_show, "Show the terms and fixes"),
+                             ("add-term", cmd_vocabulary_add_term, "Add names or jargon given to the model as a hint"),
+                             ("add-fix", cmd_vocabulary_add_fix, "Replace one spelling with another in new transcripts"),
+                             ("remove", cmd_vocabulary_remove, "Remove a term, or the fix for a spelling"),
+                             ("clear", cmd_vocabulary_clear, "Remove every term and fix")):
+        action = vocabulary_sub.add_parser(name, help=text)
+        if name == "add-term":
+            action.add_argument("terms", nargs="+", type=_vocabulary_text(), metavar="TERM")
+        elif name == "add-fix":
+            action.add_argument("source", type=_vocabulary_text(), metavar="FROM")
+            action.add_argument("target", type=_vocabulary_text(0), metavar="TO", help='"" removes FROM from the text')
+        elif name == "remove":
+            action.add_argument("entry", type=_vocabulary_text(), metavar="TERM_OR_FROM")
+        elif name == "clear":
+            action.add_argument("--yes", action="store_true", help="Confirm removing everything")
+        _json_option(action)
+        action.set_defaults(func=func)
+
+    translate = sub.add_parser(
+        "translate", help="Translate a finished transcript (sends transcript text to NVIDIA NIM)",
+        description="Translate a finished transcript line by line, via NVIDIA NIM. The transcript text is sent to "
+                    "NVIDIA NIM, never the audio. Needs NVIDIA_NIM_API_KEY_1 on the server.")
+    translate.add_argument("job_id")
+    translate.add_argument("language", help="Two-letter code of the language to translate into, e.g. fr")
+    _json_option(translate, "Print the JSON response, with timed lines, instead of the text")
+    translate.set_defaults(func=cmd_translate)
 
     storage = sub.add_parser("storage", help="Count stored jobs and batches and show disk use")
     storage.add_argument("--json", action="store_true", help="Print the JSON response instead of totals")

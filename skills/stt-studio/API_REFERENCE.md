@@ -599,6 +599,13 @@ python3 scripts/stt_cli.py batches delete <batch-id>
 python3 scripts/stt_cli.py ai summary <job-id>                      # sends transcript text to NVIDIA NIM
 python3 scripts/stt_cli.py ai action-items <job-id> --json
 python3 scripts/stt_cli.py storage
+python3 scripts/stt_cli.py job rerun <job-id> --model medium          # needs a kept recording
+python3 scripts/stt_cli.py tags set <job-id> Clients Q3
+python3 scripts/stt_cli.py retention set 30                           # --yes if recordings would be deleted
+python3 scripts/stt_cli.py backup -o history.zip --include-audio
+python3 scripts/stt_cli.py restore history.zip
+python3 scripts/stt_cli.py vocabulary add-term Leichhardt
+python3 scripts/stt_cli.py translate <job-id> fr                      # sends transcript text to NVIDIA NIM
 python3 scripts/stt_cli.py transcribe call.mp4 --diarize --json        # adds speaker labels, one job per file
 ```
 
@@ -617,14 +624,21 @@ Flags (from `build_parser` in `scripts/stt_cli.py`):
 | `job status ID` | `--wait SECONDS` (default 0, max 60) |
 | `job cancel ID` | none |
 | `job export ID` | `--format txt\|srt\|vtt\|json\|md\|docx` (default `txt`); `-o/--output` |
-| `jobs list` | `--limit` 1–200 (default 50); `--offset` (default 0); `--json` |
-| `jobs delete ID` | `--json` |
+| `job rerun ID` | `--model`, `--runtime`, `--compute-type`, `--language` (`auto` detects again), `--beam-size`, `--prompt`, `--vad`/`--no-vad`, `--diarize`/`--no-diarize`, `--translate`/`--no-translate`, `--mark-unsure`, `--json`. Only the flags given are sent |
+| `jobs list` | `--limit` 1–200 (default 50); `--offset` (default 0); `--search`; `--tag`; `--json` |
+| `jobs delete ID...` | `--json`. Several ids use `POST /api/jobs/delete`; exit 1 if any was skipped |
+| `tags list`, `tags set ID TAG...` | `--json`; `set --clear` removes every tag |
+| `retention show`, `retention set DAYS\|off` | `--preview-days N` (show); `--yes` (set, required when recordings would be deleted, otherwise exit 2); `--json` |
+| `backup` | `-o/--output` (default `stt-studio-backup-DATE.zip`); `--include-audio`; `--force`; `--json` |
+| `restore FILE` | `--json` |
+| `vocabulary show\|add-term\|add-fix\|remove\|clear` | `--json`; `clear` requires `--yes`. Terms and `FROM` are 1–80 characters, `TO` 0–80, at most 200 of each |
+| `translate ID LANG` | `--json`. Sends transcript text to NVIDIA NIM |
 | `batches list` | `--limit` 1–200 (default 50); `--offset` (default 0); `--json` |
 | `batches delete ID` | `--json` |
 | `ai summary ID`, `ai action-items ID` | `--json`. The CLI needs a `completed` job (the API also accepts `cancelled`) |
 
 Model options for `transcribe` and `batch submit`: `--model` (default `small`), `--runtime`, `--compute-type`
-(default `int8`), `--language` (default `auto`), `--beam-size` (default 5), `--no-vad`, `--prompt`.
+(default `int8`), `--language` (default `auto`), `--beam-size` (default 5), `--no-vad`, `--prompt`, `--translate`, `--keep-audio`, `--mark-unsure`.
 
 Uploads: videos, and non-WAV audio over 1 GiB, go up as extracted 16 kHz mono WAV, for `transcribe` and `batch submit`.
 Chunks from long files are always WAV.

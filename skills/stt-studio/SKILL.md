@@ -7,8 +7,9 @@ description: Transcribe audio or video locally with STT Studio, producing TXT, S
 
 STT Studio is a local speech-to-text app for macOS. A FastAPI backend runs `faster-whisper`
 (or `mlx-audio` on Apple Silicon) and exposes an HTTP API on `http://127.0.0.1:8765`.
-Audio never leaves the machine. Transcript text leaves it only when the user asks for an AI summary or
-action items; see [AI summaries and action items](#ai-summaries-and-action-items-optional).
+Audio never leaves the machine. Transcript text leaves it only when the user asks for an AI summary,
+action items or a translation into another language; see
+[AI summaries and action items](#ai-summaries-and-action-items-optional).
 
 ## Read this first: where the agent runs
 
@@ -99,16 +100,23 @@ The complete table is in [API_REFERENCE.md](API_REFERENCE.md#command-line-client
 | `batch submit FILE... [--diarize]` | Queue files and return the batch id at once |
 | `batch status ID [--wait SECONDS]`, `batch cancel ID`, `batch export ID [--format txt\|json\|md\|docx] [-o F]` | Poll until done, cancel or export a batch. `--wait` exits 1 if the budget ends first |
 | `job status ID [--wait S]`, `job cancel ID`, `job export ID [--format F] [-o F]` | Inspect, cancel or export one job |
-| `jobs list [--search TEXT] [--limit 1-200] [--offset N] [--json]` | Stored jobs, newest first, one page at a time |
-| `jobs delete ID [--json]` | Delete a finished job and its transcript |
+| `job rerun ID [--model M] [--language L\|auto] [--diarize\|--no-diarize] [--translate\|--no-translate] [--vad\|--no-vad] [--mark-unsure]` | Transcribe a kept recording again as a new job; the old one stays. Also `--runtime`, `--compute-type`, `--beam-size`, `--prompt`. Settings not given stay as before |
+| `jobs list [--search TEXT] [--tag TAG] [--limit 1-200] [--offset N] [--json]` | Stored jobs, newest first, one page at a time |
+| `jobs delete ID... [--json]` | Delete finished jobs and their transcripts. With several ids, running or unknown ones are skipped and the exit code is 1 |
+| `tags list [--json]`, `tags set ID TAG... [--json]`, `tags set ID --clear` | See tags in use, or replace the tags of one job |
+| `retention show [--preview-days N]`, `retention set DAYS\|off [--yes]` | How long kept recordings last. `set` needs `--yes` when it would delete recordings now |
+| `backup [-o F] [--include-audio] [--force]`, `restore F [--json]` | Save History as a zip (never replaces a file without `--force`), or add a backup's jobs to History |
+| `vocabulary show`, `add-term TERM...`, `add-fix FROM TO`, `remove TERM_OR_FROM`, `clear --yes` | Names and jargon hinted to the model, and spellings replaced in new transcripts |
+| `translate ID LANG [--json]` | Translate a finished transcript. Sends transcript text to NVIDIA NIM |
 | `batches list [--limit 1-200] [--offset N] [--json]` | Stored batches, newest first, one page at a time |
 | `batches delete ID [--json]` | Delete a finished batch and all of its jobs |
 | `ai summary ID`, `ai action-items ID` `[--json]` | Summary or action items for a completed job. Sends transcript text to NVIDIA NIM |
 | `storage [--json]` | Job and batch counts and disk use |
 
 Model options for `transcribe` and `batch submit`: `--model` (default `small`), `--runtime`, `--compute-type`
-(default `int8`), `--language` (default `auto`), `--beam-size` (default 5), `--no-vad`, `--prompt`, `--translate` (English text, multilingual Whisper models only) and `--keep-audio`
-(stores the recording with the job; off by default).
+(default `int8`), `--language` (default `auto`), `--beam-size` (default 5), `--no-vad`, `--prompt`, `--translate` (English text, multilingual Whisper models only), `--keep-audio`
+(stores the recording with the job; off by default) and `--mark-unsure` (records the words the model was unsure of).
+Unsure words appear in History and as `unsure` on `--json` segments, not in exported files.
 
 Upload rule: videos, and non-WAV audio over 1 GiB, are sent as extracted 16 kHz mono WAV by both `transcribe`
 and `batch submit`. `models cache delete` removes one catalog model's files. It returns an error while a job is using that model.
@@ -131,7 +139,8 @@ job or batch is running, the CLI waits and retries every 3 s until `--timeout` r
 With `--json`, stdout is `{"format": "...", "files": [record, ...]}`. Read `files[0]` for one file.
 Each record has `source`, `status` (`completed`/`incomplete`/`failed`), `error` (null on success),
 `duration_seconds`, `language`, `segments` and `text`. It has `output` only when `-o` or
-`--output-dir` is given, and `diarization` when `--diarize` was used. The CLI prints
+`--output-dir` is given, and `diarization` when `--diarize` was used. `job_ids` lists the server jobs behind the
+file (one per chunk); pass them to `tags set`, `job export` or `job rerun`. The CLI prints
 `[stt] batch <id> started` to stderr in every mode, so a run that times out can still be recovered
 with `batch export`.
 
@@ -201,12 +210,22 @@ want to type commands. Drop files into the watch folder; transcripts appear in t
 python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --format srt   # runs until Ctrl-C
 python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --once         # one pass, then exits
 python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --once --retry-failed
+python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --tag Meetings --keep-audio
 ```
 
 Options: `--output-dir` (required), `--format txt|srt|vtt|json|md|docx` (default `txt`), `--model`, `--language`,
 `--diarize`, `--beam-size`, `--no-vad`, `--prompt`, `--compute-type`, `--chunk-seconds`, `--runtime`,
 `--interval` (seconds between scans, default 5), `--once`, `--file-timeout` (seconds allowed per
-file, default 3600; a file that runs longer is cancelled and counts as a failed attempt), `--retry-failed`.
+file, default 3600; a file that runs longer is cancelled and counts as a failed attempt), `--retry-failed`,
+`--tag TAG` (repeatable), `--keep-audio`, `--mark-unsure`.
+
+- `--tag` tags the jobs in History, not the transcript files. A long file split into chunks has one job per chunk
+  and each is tagged; there is no merged job. If a tag cannot be saved, the watcher logs a warning and still writes
+  the transcript.
+- `--keep-audio` stores each recording on the server with its job. The file is then one job and is not split, so
+  `--chunk-seconds` does not apply.
+- `--mark-unsure` records doubtful words with the job; the transcript files do not show them.
+- The background install script (below) does not accept these three options yet.
 
 What it does:
 
@@ -252,7 +271,7 @@ What it does not do:
 - It is not a service by default. It does not start the backend, and it does not start at login. On macOS
   you can install a launch agent for it (see "Run in the background"); nothing is loaded until you run the
   `launchctl` command that the install script prints.
-- It does not move, rename or delete recordings, and it does not edit a transcript after writing it.
+- It does not move, rename or delete recordings in the watch folder, and it does not edit a transcript after writing it.
 - It transcribes one file at a time, because the server has one worker.
 - Run one watcher per output folder. The output folder lock refuses a second watcher, so the same file is
   not transcribed twice.
@@ -329,7 +348,8 @@ Use `--diarize` (CLI) or `diarize=true` (API) only when the user wants to know w
 `POST /api/jobs/{id}/ai` with `{"mode": "summary"}` or `{"mode": "action_items"}` asks NVIDIA NIM
 (`nvidia/nemotron-3-ultra-550b-a55b`) to summarise a finished transcript or list its action items.
 The result is stored on the job as `ai_results`. It is the only call in this skill that sends
-transcript text to a hosted service.
+transcript text to a hosted service, apart from translation into another language
+(`translate`, `POST /api/jobs/{id}/translation`).
 
 - **Only when the user asks.** Call it only when the user asks for a summary or action items of a
   transcript. Never call it as part of transcribing, batching, watching a folder, or to "be helpful".
@@ -351,6 +371,23 @@ transcript text to a hosted service.
 curl -s -X POST http://127.0.0.1:8765/api/jobs/<job-id>/ai -H 'Content-Type: application/json' \
   -d '{"mode": "action_items"}'
 ```
+
+## History, recordings and vocabulary
+
+```sh
+python3 scripts/stt_cli.py transcribe call.m4a --keep-audio --json      # files[0].job_ids
+python3 scripts/stt_cli.py job rerun <job-id> --model medium            # then: job status <new-id> --wait 60
+python3 scripts/stt_cli.py tags set <job-id> Clients Q3
+python3 scripts/stt_cli.py backup -o history.zip --include-audio
+python3 scripts/stt_cli.py vocabulary add-fix "cube ernetes" Kubernetes
+```
+
+- Deleting jobs, `retention set`, `vocabulary clear` and `backup --force` remove things. Do them only when the
+  user asks, and do not add `--yes` or `--force` on your own: report what would be lost and ask.
+- A backup holds every transcript in plain text. Keep it where the user wants it and do not upload it.
+- `translate` follows the same consent rule as the AI commands below: tell the user the transcript text goes to
+  NVIDIA NIM and get their agreement first. It gives `503` without a key and `502` when NIM fails. `--translate`
+  on `transcribe` is different: it runs locally and writes English only.
 
 ## Errors
 
