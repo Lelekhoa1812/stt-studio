@@ -36,7 +36,7 @@ python3 scripts/stt_cli.py status        # {"status": "ok", "active_jobs": 0, ..
 If that fails, start it from the repository root:
 
 ```sh
-./scripts/dev.sh                                              # backend + web UI
+./scripts/start.sh                                            # engine + web UI at http://127.0.0.1:8765
 backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5   # backend only
 ```
 

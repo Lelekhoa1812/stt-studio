@@ -13,7 +13,7 @@ Please do not publish recordings, transcripts, model files, credentials, or expl
 ## Security and privacy notes
 
 - The FastAPI service accepts audio on its local HTTP endpoint and stores uploads in a temporary file while processing. It removes that file when processing completes or fails. A copy of the recording is kept in the data folder only when the caller asks for it (`keep_audio`), with permissions for the current user only.
-- Transcripts, edits, speaker names and AI results are stored unencrypted in the local SQLite database until you delete them.
+- Transcripts, edits, speaker names and AI results are stored unencrypted in the local SQLite database until you delete them. A backup file downloaded from History holds the same text, and the recordings if you include them, also unencrypted.
 - The optional AI modes send transcript text, never audio, to NVIDIA NIM, and only when a mode is chosen.
 - The model may be downloaded on first use; check your environment's network policy before doing so.
 - The API does not implement authentication or network service protections. Bind it to `127.0.0.1` and do not expose it to untrusted networks.
