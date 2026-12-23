@@ -74,7 +74,7 @@ function wrap(text: string): string[] {
 function cues(text: string, start: number, end: number): { start: number; end: number; lines: string[] }[] {
   const lines = wrap(text)
   const groups = Array.from({ length: Math.ceil(lines.length / CUE_LINES) }, (_, i) => lines.slice(i * CUE_LINES, (i + 1) * CUE_LINES))
-  if (groups.length < 2 || end <= start) return [{ start, end, lines }]
+  if (groups.length < 2 || end <= start) return groups.map(group => ({ start, end, lines: group }))
   const size = (group: string[]) => group.reduce((sum, line) => sum + chars(line), 0)
   const total = size(lines)
   let done = 0, begins = start

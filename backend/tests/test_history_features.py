@@ -56,6 +56,10 @@ def test_tags_are_tidied_counted_and_filter_history(client):
     assert client.get("/api/tags").json()["tags"] == [{"tag": "Client work", "count": 1}, {"tag": "Urgent", "count": 2}]
     assert [job["id"] for job in client.get("/api/jobs", params={"tag": "Client work"}).json()["jobs"]] == [one]
     assert client.get("/api/jobs", params={"tag": "Client"}).json()["total"] == 0
+    other = submit(client, "third.wav")["id"]
+    respelled = client.put(f"/api/jobs/{other}/tags", json={"tags": ["urgent", "Cafe\u0301\u0000"]}).json()["tags"]
+    assert respelled == ["Urgent", "Caf\u00e9"]
+    assert client.put(f"/api/jobs/{other}/tags", json={"tags": ["caf\u00e9"]}).json()["tags"] == ["caf\u00e9"]  # its only use
     assert client.put(f"/api/jobs/{one}/tags", json={"tags": ["x" * 41]}).status_code == 422
     assert client.put("/api/jobs/missing/tags", json={"tags": []}).status_code == 404
 
@@ -123,6 +127,12 @@ def test_a_changed_or_foreign_backup_restores_nothing_and_writes_nowhere_else(cl
     head = {"format": "stt-studio-backup", "version": 1}
     bad = [b"not a zip", _zip("{"), _zip({"format": "other"}), _zip({**head, "jobs": [{**row, "status": "running"}]}),
            _zip({**head, "jobs": [{**row, "segments": [{"text": 1}]}]}), _zip({**head, "jobs": [{**row, "id": "../x"}]})]
+    ok = {**row, "audio_file": None}
+    bad += [_zip({**head, "jobs": None}), _zip({**head, "batches": 5}), _zip({**head, "version": True, "jobs": [ok]}),
+            _zip({**head, "jobs": [{**ok, "info": {"duration": float("nan")}}]}),
+            _zip(json.dumps({**head, "jobs": [{**ok, "info": {"duration": 1}}]}).replace('"duration": 1', '"duration": 1e999')),
+            _zip({**head, "jobs": [{**ok, "info": {"note": "\ud800"}}]}),
+            _zip({**head, "jobs": [{**ok, "segments": [{"start": 0, "end": 1, "text": "x", "speaker": 4}]}]})]
     for body in bad:
         assert client.post("/api/restore", files={"file": ("b.zip", body)}).status_code == 422
     assert client.get("/api/jobs").json()["total"] == 0

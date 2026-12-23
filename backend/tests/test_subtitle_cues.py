@@ -41,6 +41,7 @@ def test_unspaced_scripts_are_cut_and_long_words_are_not():
     assert link in exporters.to_srt([{"start": 0, "end": 2, "text": f"See {link} now"}]).split("\n")
 
 
-def test_a_segment_without_a_length_is_wrapped_but_not_split():
+def test_a_segment_without_a_length_keeps_two_lines_a_cue_at_the_same_times():
     cues = _cues(exporters.to_srt([{"start": 3, "end": 3, "text": LONG}]))
-    assert len(cues) == 1 and all(len(line) <= 42 for line in cues[0][2:])
+    assert len(cues) == 2 and {cue[1] for cue in cues} == {"00:00:03,000 --> 00:00:03,000"}
+    assert all(len(cue) <= 4 for cue in cues) and " ".join(line for cue in cues for line in cue[2:]) == LONG

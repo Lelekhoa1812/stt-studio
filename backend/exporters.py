@@ -69,8 +69,8 @@ def _cues(text: str, start: float, end: float) -> list[tuple[float, float, list[
     by the length of each part."""
     lines = _wrap(text)
     groups = [lines[i:i + CUE_LINES] for i in range(0, len(lines), CUE_LINES)]
-    if len(groups) < 2 or end <= start:
-        return [(start, end, lines)]
+    if len(groups) < 2 or end <= start:  # no time to share: every part keeps the segment's own times
+        return [(start, end, group) for group in groups]
     total = sum(len(line) for line in lines)
     cues, done, begins = [], 0, start
     for group in groups:

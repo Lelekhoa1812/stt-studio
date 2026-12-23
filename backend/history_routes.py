@@ -12,13 +12,14 @@ import os
 import shutil
 import tempfile
 import time
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Annotated, Any, Callable, Literal
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, StringConstraints, ValidationError, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from starlette.background import BackgroundTask
 
 from backend.audio_store import MEDIA_TYPES, STORED_NAME
@@ -43,7 +44,9 @@ def clean_tags(values: list[str]) -> list[str]:
     """Trimmed labels without repeats, ignoring case; the first spelling wins."""
     seen: dict[str, str] = {}
     for value in values:
-        tag = " ".join(value.split())
+        spaced = " ".join(value.split())
+        # One form for accented letters, so two tags that look the same are the same; no control characters.
+        tag = unicodedata.normalize("NFC", "".join(ch for ch in spaced if unicodedata.category(ch) not in ("Cc", "Cs")))
         if tag:
             seen.setdefault(tag.casefold(), tag)
     tags = list(seen.values())
@@ -106,8 +109,10 @@ class StoredJob(BaseModel):
     def rows_have_times_and_text(cls, rows):
         for row in rows or []:
             times = (row.get("start"), row.get("end"))
-            if not isinstance(row.get("text"), str) or not all(
-                    isinstance(t, (int, float)) and math.isfinite(t) for t in times):
+            unsure = row.get("unsure", [])
+            if not isinstance(row.get("text"), str) or not isinstance(row.get("speaker") or "", str) \
+                    or not (isinstance(unsure, list) and all(isinstance(word, str) for word in unsure)) \
+                    or not all(isinstance(t, (int, float)) and math.isfinite(t) for t in times):
                 raise ValueError("every segment needs a start, an end and text")
         return rows
 
@@ -156,7 +161,10 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
             job = find_job(job_id)
             if job is None:
                 raise HTTPException(404, "Job not found")
-            job.tags = request.tags
+            # A tag keeps the spelling it already has elsewhere, so "work" and "Work" cannot become two tags.
+            spelling = {row["tag"].casefold(): row["tag"] for row in api.state.store.tag_counts()
+                        if not (row["count"] == 1 and row["tag"] in job.tags)}
+            job.tags = [spelling.get(tag.casefold(), tag) for tag in request.tags]
             api.state.store.save_job(job)
             return {"id": job_id, "tags": job.tags}
 
@@ -245,7 +253,11 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
             if sum(entry.file_size for entry in entries.values()) > MAX_RESTORE_BYTES:
                 raise HTTPException(413, "The backup unpacks to more than can be restored at once")
             data = json.loads(archive.read(manifest))
-            if not isinstance(data, dict) or data.get("format") != BACKUP_FORMAT or data.get("version") != BACKUP_VERSION:
+            # NaN, Infinity and half an emoji are accepted by the parser but could never be sent back to the app.
+            json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            if not isinstance(data, dict) or data.get("format") != BACKUP_FORMAT \
+                    or type(data.get("version")) is not int or data["version"] != BACKUP_VERSION \
+                    or not isinstance(data.get("jobs", []), list) or not isinstance(data.get("batches", []), list):
                 raise HTTPException(422, "This is not an STT Studio backup, or it was made by a newer version")
             jobs = [StoredJob.model_validate(row) for row in data.get("jobs", [])]
             batches = [StoredBatch.model_validate(row) for row in data.get("batches", [])]
@@ -278,7 +290,7 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
             except BaseException:
                 api.state.audio.delete(*written)
                 raise
-        return {"restored": len(restored), "already_present": len(jobs) - len(restored), "recordings": recordings}
+        return {"restored": len(restored), "already_present": len({job.id for job in jobs}) - len(restored), "recordings": recordings}
 
     @api.post("/api/restore", responses={422: {"description": "Not a readable STT Studio backup"}})
     async def restore(file: UploadFile = File(...)):
@@ -286,8 +298,7 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
         path = await store_upload(file, MAX_RESTORE_BYTES)
         try:
             return await asyncio.to_thread(read_backup, path)
-        except (zipfile.BadZipFile, json.JSONDecodeError, UnicodeDecodeError, ValidationError, RecursionError, EOFError,
-                NotImplementedError, RuntimeError) as exc:
+        except (zipfile.BadZipFile, ValueError, RecursionError, EOFError, NotImplementedError, RuntimeError) as exc:
             logger.warning("A backup was refused: %s", exc.__class__.__name__)
             raise HTTPException(422, "This backup is damaged or was changed, so nothing was restored") from None
         except OSError:
