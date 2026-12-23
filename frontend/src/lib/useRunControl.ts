@@ -103,6 +103,8 @@ export function useRunControl({ docs, messages: { setError, setNotice, flash }, 
     if (hydratedJobId.current === job.id) return
     writeRunningJob(null); setBusy(false)
     hydratedJobId.current = job.id
+    // Names the engine gave recognised voices arrive with the finished job.
+    if (job.speaker_names && Object.keys(job.speaker_names).length) workspaceNames.load(job.speaker_names)
     const rows = jobRows(job)
     if (rows.length || job.has_audio) setUnsavedRecording(null)  // no speech found means the recording is still all there is
     if (rows.length) workspace.load(rows, { jobId: job.id, editedAt: job.edited_at ?? null })
@@ -122,7 +124,7 @@ export function useRunControl({ docs, messages: { setError, setNotice, flash }, 
     const sentLanguage = caps.languageHint === 'auto' ? 'auto' : (forcedLanguage ?? language)
     const body = new FormData()
     body.append('file', file)
-    appendRunFields(body, { settings: options.settings, choice, language: sentLanguage, labelSpeakers, markUnsure: options.markUnsure })
+    appendRunFields(body, { settings: options.settings, choice, language: sentLanguage, labelSpeakers, markUnsure: options.markUnsure, batched: options.batched })
     if (keepAudio) body.append('keep_audio', 'true')
     try {
       const result: any = await api('/api/jobs', { method: 'POST', body })

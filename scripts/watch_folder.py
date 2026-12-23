@@ -247,6 +247,8 @@ def transcribe_args(args: argparse.Namespace) -> argparse.Namespace:
         argv.append("--keep-audio")
     if args.mark_unsure:
         argv.append("--mark-unsure")
+    if args.folder:
+        argv += ["--folder", args.folder]
     return stt_cli.build_parser().parse_args(argv)
 
 
@@ -572,6 +574,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tag", action="append", metavar="TAG",
                         help="Tag every job this watcher creates; repeat for several. Tags are on the jobs in History, "
                              "not in the transcript files. A long file split into chunks has one tagged job per chunk")
+    parser.add_argument("--folder", type=stt_cli._folder_name, metavar="NAME",
+                        help="File every job this watcher creates in this History folder; / between levels")
     parser.add_argument("--keep-audio", action="store_true",
                         help="Keep each recording on the server with its job. A file is then one job and is not split, "
                              "so --chunk-seconds does not apply")

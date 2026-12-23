@@ -25,6 +25,9 @@ export function sameTranscript(a: Segment[], b: Segment[]): boolean {
   return a === b || (a.length === b.length && a.every((row, i) => row.text === b[i].text && row.start === b[i].start && row.end === b[i].end && row.speaker === b[i].speaker))
 }
 
+/** Imported from plain text: no row has a time, so none is shown. */
+export const untimed = (rows: Array<{ end: number }>) => rows.length > 0 && !rows.some(row => row.end > 0)
+
 export function timecode(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds || 0))
   return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(part => String(part).padStart(2, '0')).join(':')

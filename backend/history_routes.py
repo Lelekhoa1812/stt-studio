@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 from starlette.background import BackgroundTask
 
-from backend import exporters, vocabulary
+from backend import exporters, folders, vocabulary
 from backend.audio_store import MEDIA_TYPES, STORED_NAME
 
 logger = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ MAX_MANIFEST_BYTES = 256 * 1024 ** 2
 BACKUP_FIELDS = ("id", "status", "created_at", "model", "runtime", "compute_type", "language", "beam_size", "vad_filter",
                  "segments", "info", "error", "progress", "cancel_requested", "filename", "batch_id", "diarize",
                  "ai_results", "ignored_controls", "speaker_names", "task", "original_segments", "edited_at",
-                 "audio_file", "tags", "initial_prompt", "mark_unsure")
+                 "audio_file", "tags", "initial_prompt", "mark_unsure", "folder")
 
 
 def clean_tags(values: list[str]) -> list[str]:
@@ -107,6 +107,12 @@ class StoredJob(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=100)
     initial_prompt: Annotated[str, StringConstraints(max_length=4000)] | None = None
     mark_unsure: bool = False
+    folder: Annotated[str, StringConstraints(max_length=1000)] | None = None
+
+    @field_validator("folder")
+    @classmethod
+    def valid_folder(cls, value):
+        return folders.clean_folder(value) if value else None
 
     @field_validator("segments", "original_segments")
     @classmethod

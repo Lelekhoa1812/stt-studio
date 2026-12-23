@@ -17,6 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 
 from backend import exporters
 from backend.downloads import download_response
+from backend.request_checks import _use_batched
 
 MAX_OFFSET = 2**53  # larger values do not fit a database integer
 
@@ -77,7 +78,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
                            beam_size: int = Form(5), vad_filter: bool = Form(True),
                            initial_prompt: str | None = Form(None), diarize: bool = Form(False),
                          task: str = Form("transcribe"), keep_audio: bool = Form(False),
-                           mark_unsure: bool = Form(False)):
+                           mark_unsure: bool = Form(False), batched: bool = Form(False)):
         if not files:
             raise HTTPException(422, "Choose at least one audio file")
         if len(files) > deps.max_batch_files:
@@ -115,6 +116,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
                               filename=name, batch_id=batch_id, diarize=diarize, task=task, keep_audio=keep_audio) for name, _ in stored]
         for job in jobs:
             job.mark_unsure = job.control.mark_unsure = mark_unsure
+            _use_batched(job, batched)
         try:
             with api.state.jobs_lock:
                 if another_job_active():

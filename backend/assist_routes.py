@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from backend import exporters, nim, vocabulary
 from backend.transcript_digest import transcript_digest
 from backend.model_catalog import MLX_LANGUAGE_NAMES
+from backend.request_checks import _spoken_language
 
 logger = logging.getLogger("backend.app")
 
@@ -64,6 +65,7 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
                                                              available_runtimes=runtimes)
         language = deps.normalize_language(language)
         deps.require_model_language(model, runtime, language)
+        language = _spoken_language(model, language)
         accepted = deps.accept_controls(model, runtime, 1, True, None)
         with api.state.jobs_lock:
             busy = any(job.status in ("queued", "running") for job in api.state.jobs.values())

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Captions, ChevronDown, Download, FileJson2, FileText } from 'lucide-react'
 import { responseError, saveBlob, sendJson } from '@/lib/api'
-import { toStored, type Segment } from '@/lib/transcript'
+import { toStored, untimed, type Segment } from '@/lib/transcript'
 import { speakerDisplayName, toJson, toSrt, toTxt, toVtt, type SpeakerNames } from '@/lib/transcriptExport'
 
 const FORMATS = [
@@ -47,6 +47,6 @@ export function ExportMenu({ rows, names, filename, cancelled, onError }: { rows
   }
   return <div className="export-wrap" ref={wrap} onKeyDown={onKeyDown}>
     <button ref={trigger} type="button" className="export-button" disabled={!rows.length} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}><Download size={15}/> Export <ChevronDown size={14}/></button>
-    {open && <div className="export-menu" role="menu">{FORMATS.map(format => <button key={format.type} type="button" role="menuitem" tabIndex={-1} onClick={() => void save(format)}>{format.icon} {format.label}</button>)}</div>}
+    {open && <div className="export-menu" role="menu">{FORMATS.filter(format => !untimed(rows) || (format.type !== 'srt' && format.type !== 'vtt')).map(format => <button key={format.type} type="button" role="menuitem" tabIndex={-1} onClick={() => void save(format)}>{format.icon} {format.label}</button>)}</div>}
   </div>
 }

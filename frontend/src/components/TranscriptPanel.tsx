@@ -2,11 +2,13 @@ import { Copy, HardDrive, LoaderCircle, RefreshCw, Trash2, X } from 'lucide-reac
 import { AiModes, type AiSupport } from '@/components/AiModes'
 import { AudioPlayer } from '@/components/AudioPlayer'
 import { ExportMenu } from '@/components/ExportMenu'
+import { FolderEditor } from '@/components/Folders'
 import { RunProgress } from '@/components/RunProgress'
 import { TagEditor } from '@/components/TagEditor'
 import { TranscriptEditor } from '@/components/TranscriptEditor'
 import { TranscriptEmpty } from '@/components/TranscriptEmpty'
 import { Translation } from '@/components/Translation'
+import { TranscriptWarnings } from '@/components/TranscriptWarnings'
 import { api } from '@/lib/api'
 import { ignoredControlsMessage } from '@/lib/ignoredControls'
 import { isActive, prettyError } from '@/lib/jobs'
@@ -43,7 +45,7 @@ export function TranscriptPanel(props: Props) {
   const viewedEditable = /^(completed|cancelled)$/.test(String(viewed?.status ?? ''))
   const panelFilename = historyOpen ? viewedName : workspaceFilename
   const panelRunning = !historyOpen && running
-  const diarizationReport = (shownJob?.info as { diarization?: { status?: string; reason?: string } } | null | undefined)?.diarization
+  const diarizationReport = (shownJob?.info as { diarization?: { status?: string; reason?: string; recognised?: Record<string, string> } } | null | undefined)?.diarization
   const damage = (shownJob?.info as { audio_damaged?: unknown } | null | undefined)?.audio_damaged, audioDamaged = typeof damage === 'string' ? damage : ''
   const detectedLanguage = (job?.info as { language?: unknown } | null | undefined)?.language
   const detectedCode = typeof detectedLanguage === 'string' ? detectedLanguage : ''
@@ -85,11 +87,15 @@ export function TranscriptPanel(props: Props) {
         </button>
       </div>
       : <div className="history-banner">
-        <HardDrive size={14}/><span>The audio was not kept, so there is no playback. Turn on “Keep the audio in History” before a run to keep it.</span>
+        <HardDrive size={14}/><span>{(viewed.info as { imported?: unknown } | null | undefined)?.imported
+          ? 'Imported from a file, so there is no audio.'
+          : 'The audio was not kept, so there is no playback. Turn on “Keep the audio in History” before a run to keep it.'}</span>
       </div>)}
     {historyOpen&&viewed&&<div className="saved-meta">
       <TagEditor key={viewed.id} jobId={viewed.id} tags={Array.isArray(viewed.tags) ? viewed.tags as string[] : []}
         onSaved={tags=>docs.updateJob(viewed.id, prev=>({ ...prev, tags }))}/>
+      <FolderEditor key={`folder-${viewed.id}`} jobId={viewed.id} folder={typeof viewed.folder === 'string' ? viewed.folder : ''}
+        onSaved={folder=>docs.updateJob(viewed.id, prev=>({ ...prev, folder }))}/>
       {viewed.has_audio&&<button type="button" className="button-secondary rerun-button" onClick={props.onRerun} disabled={viewedActive}>
         <RefreshCw size={14}/> Transcribe again
       </button>}
@@ -112,6 +118,7 @@ export function TranscriptPanel(props: Props) {
       <strong>Speaker labels could not be produced.</strong><span>{diarizationReport.reason || 'No reason was given.'}</span><span>The transcript is still usable.</span>
     </div>}
     {!panelRunning&&audioDamaged&&<div className="speaker-failure" role="note"><strong>Some of this recording could not be read.</strong><span>{audioDamaged}</span></div>}
+    {!panelRunning&&!viewedActive&&<TranscriptWarnings info={shownJob?.info}/>}
     {ignoredNotice&&<p className="field-hint ignored-controls-note" role="status">{ignoredNotice}</p>}
     {!historyOpen&&done&&control.runLanguage==='auto'&&detectedCode&&<p className="field-hint detected-language">Detected: {languageName(detectedCode)}</p>}
     {languageMismatch&&<div className="language-note">
@@ -125,7 +132,7 @@ export function TranscriptPanel(props: Props) {
     {!panelSegments.length
       ? <div className="transcript-empty"><TranscriptEmpty historyOpen={historyOpen} job={job} viewed={viewed} running={panelRunning} done={done} error={error}/></div>
       : <TranscriptEditor key={shownJob?.id ?? (projectId || 'workspace')} transcript={transcript} filtered={search.filtered} query={search.query}
-        onQuery={search.setQuery} searchRef={search.searchRef} names={panelNames} namesUnsaved={naming.unsaved} onRename={ai.renameSpeaker} player={player}
+        onQuery={search.setQuery} searchRef={search.searchRef} names={panelNames} namesUnsaved={naming.unsaved} voiceJobId={diarizationReport?.status==='completed'?shownJob?.id:undefined} recognisedNames={diarizationReport?.recognised} onRename={ai.renameSpeaker} player={player}
         editable={historyOpen?viewedEditable:!props.isProcessing} busy={panelRunning||viewedActive} selectedId={props.selectedId} storageText={storageText}
         vocabularyFixes={typeof fixes==='number'?fixes:undefined} onReload={()=>void history.reloadTranscript()} onRestore={transcript.editedAt?()=>history.setRestoreConfirm(true):undefined}/>}
   </section>

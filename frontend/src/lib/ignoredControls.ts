@@ -2,6 +2,7 @@ const CONTROL_LABELS: Record<string, string> = {
   beam_size: 'beam size',
   vad_filter: 'voice activity detection',
   initial_prompt: 'vocabulary hint',
+  batched: 'batched mode',
 }
 
 function label(control: string) {

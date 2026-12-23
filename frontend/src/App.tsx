@@ -15,6 +15,7 @@ import { SourcePanel } from '@/components/SourcePanel'
 import { Topbar } from '@/components/Topbar'
 import { TranscriptDialogs } from '@/components/TranscriptDialogs'
 import { TranscriptPanel } from '@/components/TranscriptPanel'
+import { KnownSpeakers } from '@/components/KnownSpeakers'
 import { VocabularyPanel } from '@/components/VocabularyPanel'
 import { WorkspaceDialogs } from '@/components/WorkspaceDialogs'
 import { api } from '@/lib/api'
@@ -89,7 +90,7 @@ export default function App() {
     }
   }
 
-  const { settings, translate, keepAudio, labelSpeakers, setLabelSpeakers, markUnsure, setMarkUnsure } = options
+  const { settings, translate, keepAudio, labelSpeakers, setLabelSpeakers, markUnsure, setMarkUnsure, batched, setBatched } = options
   const { health, models, mediaCaps, refresh } = engine
   const { selectedRuntime, caps, effectiveSpeakerSupport, effectiveCompute, task, modelIsLoaded, canMarkUnsure } = choice
   const effectiveAiSupport: AiSupport = !historyOpen && docs.workspace.saveState === 'gone'
@@ -106,7 +107,7 @@ export default function App() {
   const recordingWarning = source.unsavedRecording ? ' The recording in the workspace is not saved anywhere else and will be lost.' : ''
   const batchSettings = {
     model: settings.model, runtime: selectedRuntime, compute: effectiveCompute, language: caps.languageHint === 'auto' ? 'auto' : settings.language,
-    translate: task === 'translate', keepAudio, markUnsure: markUnsure && canMarkUnsure, ...(caps.beamSize ? { beam: settings.beam } : {}), ...(caps.vad ? { vad: settings.vad } : {}),
+    translate: task === 'translate', keepAudio, batched: batched && selectedRuntime === 'faster-whisper', markUnsure: markUnsure && canMarkUnsure, ...(caps.beamSize ? { beam: settings.beam } : {}), ...(caps.vad ? { vad: settings.vad } : {}),
     ...(caps.initialPrompt ? { prompt: settings.prompt } : {}),
   }
 
@@ -129,7 +130,8 @@ export default function App() {
             <ConfigPanel settings={settings} onChange={options.changeSettings} models={models} computeTypes={engine.computeTypes} languages={engine.languages}
               beamMax={engine.beamMax} languageHint={options.languageHint} onLanguage={options.changeLanguage} translate={translate}
               onTranslate={options.changeTranslate} keepAudio={keepAudio} onKeepAudio={options.setKeepAudio}
-              markUnsure={markUnsure} canMarkUnsure={canMarkUnsure} onMarkUnsure={setMarkUnsure} labelSpeakers={labelSpeakers}
+              markUnsure={markUnsure} canMarkUnsure={canMarkUnsure} onMarkUnsure={setMarkUnsure}
+              batched={batched} canBatch={selectedRuntime === 'faster-whisper'} onBatched={setBatched} labelSpeakers={labelSpeakers}
               speakerSupport={effectiveSpeakerSupport} onLabelSpeakers={setLabelSpeakers} onAddModel={engine.addCustomModel} disabled={isProcessing}
               offline={health==='offline'} loaded={modelIsLoaded} loading={run.modelLoading} onLoad={()=>void control.loadModel()}/>
             <RunDock messages={!historyOpen&&alerts} pollingPaused={run.pollingPaused} busy={run.busy} engineBusy={engine.engineBusy} locked={locked}
@@ -146,7 +148,8 @@ export default function App() {
             {engine.modelsError&&health==='online'&&<p className="subtle-error">Model list unavailable. Showing common models.</p>}
           </section>
           {historyOpen && <HistoryPanel online={health !== 'offline'} activeId={viewed?.id} activeHasAudio={viewed?.has_audio} beforeRead={history.beforeRead}
-            activeTags={viewed?.tags as string[] | undefined} followed={followed} reloadKey={reloadKey} onRecordingsDeleted={recheckAudio}
+            activeTags={viewed?.tags as string[] | undefined} activeFolder={viewed?.folder as string | null | undefined}
+            onFiled={(id, folder) => docs.updateJob(id, prev => ({ ...prev, folder }))} followed={followed} reloadKey={reloadKey} onRecordingsDeleted={recheckAudio}
             messages={alerts} onOpen={history.openHistoryJob} onDeleted={history.forgetDeletedJob}/>}
           <TranscriptPanel docs={docs} messages={messages} control={control} history={history} ai={ai} aiSupport={effectiveAiSupport} search={search}
             player={player} savedPlayer={savedPlayer} selectedId={selection.activeSegmentId} workspaceFilename={workspaceFilename}
@@ -155,6 +158,7 @@ export default function App() {
           {/* After the transcript, so a narrow window reaches it sooner. A wide one puts these back under the settings. */}
           <section className="extra-column" hidden={historyOpen} aria-label="Vocabulary and models">
             <VocabularyPanel online={health !== 'offline'} termsUsed={selectedRuntime === 'faster-whisper'}/>
+            <KnownSpeakers online={health !== 'offline'}/>
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>
         </div>

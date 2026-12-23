@@ -483,6 +483,34 @@
             "detectedLanguage": true
           },
           "cancellation": true
+        },
+        {
+          "id": "distil-large-v3.5",
+          "label": "Distil Large v3.5 (English only)",
+          "repository": "distil-whisper/distil-large-v3.5-ct2",
+          "repositorySource": "https://huggingface.co/distil-whisper/distil-large-v3.5-ct2",
+          "repositoryPublisher": "Distil-Whisper",
+          "repositoryPublisherOrganization": "distil-whisper",
+          "repositoryPublisherProfile": "https://huggingface.co/distil-whisper",
+          "license": "MIT",
+          "languages": "English",
+          "downloadSize": "≈ 1.5 GB",
+          "controls": {
+            "language": true,
+            "vad": true,
+            "beamSize": true,
+            "initialPrompt": true,
+            "wordTimestamps": false,
+            "diarization": true,
+            "hotwords": false,
+            "translation": false
+          },
+          "emits": {
+            "segments": true,
+            "wordTimestamps": false,
+            "detectedLanguage": true
+          },
+          "cancellation": true
         }
       ]
     },

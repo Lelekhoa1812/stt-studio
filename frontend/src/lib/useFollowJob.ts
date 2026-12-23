@@ -30,6 +30,7 @@ export function useFollowJob(docs: Documents, { flash, setError }: ReturnType<ty
             current.saved.load(rows, { jobId: id, editedAt: next.edited_at ?? null }); lines = rows.length
           }
         }
+        if (!active && current.viewed?.id === id && next.speaker_names && Object.keys(next.speaker_names).length) current.savedNames.load(next.speaker_names)
         if (active) { timer = window.setTimeout(poll, 1000); return }
         setId(''); onEnd()
         if (next.status === 'completed') flash('The new transcription is ready in History.', 6000)

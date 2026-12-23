@@ -4,7 +4,8 @@ Usage: <diarizer-python> diarize_cli.py
 Reads HF_TOKEN from the environment and loads the pyannote pipeline once. Then it reads one JSON request per line on
 stdin, {"id": ..., "audio": "<wav>", "out": "<turns.json>", "log": "<log file>"}, and writes one JSON reply per line
 on stdout: {"ready": true} after loading, then {"id": ..., "ok": true|false} per request. Turns are written to out as
-{"turns": [[start_ms, end_ms, "spk_0"], ...], "device": "..."}; a failure traceback goes to log.
+{"turns": [[start_ms, end_ms, "spk_0"], ...], "device": "..."}; with "embeddings": true in the request it adds "embeddings": {"spk_0": [float, ...]}. A failure
+traceback goes to log.
 This file must not import backend modules: it runs under the diarizer's own Python.
 """
 
@@ -59,15 +60,22 @@ def load(token: str):
     return pipeline, device
 
 
-def diarize(pipeline, device: str, audio: str, out: str) -> None:
-    result = pipeline(audio)
+def diarize(pipeline, device: str, audio: str, out: str, embeddings: bool = False) -> None:
+    # Voice fingerprints are biometric data, so they are only computed and written when the request asks.
+    result, vectors = pipeline(audio, return_embeddings=True) if embeddings else (pipeline(audio), None)
     names: dict[str, str] = {}
     turns = []
     for segment, _track, label in result.itertracks(yield_label=True):
         name = names.setdefault(label, f"spk_{len(names)}")
         turns.append([int(segment.start * 1000), int(segment.end * 1000), name])
+    payload = {"turns": turns, "device": device}
+    if vectors is not None:
+        # vectors[i] belongs to result.labels()[i]; a row of zeros or NaN means there is no fingerprint.
+        payload["embeddings"] = {
+            names[label]: [float(value) for value in vector] for label, vector in zip(result.labels(), vectors)
+            if label in names and any(vector) and all(value - value == 0 for value in vector)}
     with open(out, "w", encoding="utf-8") as handle:
-        json.dump({"turns": turns, "device": device}, handle)
+        json.dump(payload, handle)
 
 
 def _reply(protocol, message: dict) -> None:
@@ -93,7 +101,7 @@ def serve() -> int:
     for line in sys.stdin:
         request = json.loads(line)
         try:
-            diarize(pipeline, device, request["audio"], request["out"])
+            diarize(pipeline, device, request["audio"], request["out"], request.get("embeddings") is True)
             _reply(protocol, {"id": request["id"], "ok": True})
         except Exception:
             with open(request["log"], "w", encoding="utf-8") as log:

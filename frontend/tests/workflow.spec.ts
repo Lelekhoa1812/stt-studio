@@ -516,6 +516,9 @@ test('shows the model size and a first-download notice only for models that are 
     ] },
   }))
   await page.goto('/')
+  // A first visit starts on the downloaded model; the notice is for one the person picks that is not.
+  await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('base')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('small')
   await expect(page.locator('.model-provenance').getByText('Size 500 MB', { exact: true })).toBeVisible()
   await expect(page.getByText('First use downloads this model (500 MB) from Hugging Face.')).toBeVisible()
 

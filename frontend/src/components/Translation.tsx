@@ -3,7 +3,7 @@ import { ChevronDown, Copy, Download, Languages, LoaderCircle } from 'lucide-rea
 import type { AiSupport } from '@/components/AiModes'
 import { api, responseError, saveBlob, sendJson } from '@/lib/api'
 import { prettyError, type Job } from '@/lib/jobs'
-import { timecode, type Segment } from '@/lib/transcript'
+import { timecode, untimed, type Segment } from '@/lib/transcript'
 import { transcriptDigest } from '@/lib/transcriptDigest'
 import { speakerDisplayName, type SpeakerNames } from '@/lib/transcriptExport'
 import type { Documents } from '@/lib/useDocuments'
@@ -78,10 +78,10 @@ export function Translation({ job, rows, names, languages, support, filename, do
       {result && <section aria-label={`${nameOf(language)} translation`} className="translation-result">
         {stale && <div className="alert" role="status"><div><strong>The transcript has changed since this was translated.</strong><span>Translate again to match the current text.</span></div></div>}
         <ol className="translation-lines" tabIndex={0} aria-label="Translated lines">{translated.map((line, index) =>
-          <li key={index}><span className="translation-time">{timecode(line.start)}</span><span dir="auto" lang={language}>{line.speaker && <strong>{line.speaker}: </strong>}{line.text}</span></li>)}</ol>
+          <li key={index}><span className="translation-time">{untimed(rows) ? index + 1 : timecode(line.start)}</span><span dir="auto" lang={language}>{line.speaker && <strong>{line.speaker}: </strong>}{line.text}</span></li>)}</ol>
         <div className="ai-result-actions">
           <button type="button" className="button-secondary" onClick={() => void copy()}><Copy size={14}/> Copy translation</button>
-          {FORMATS.map(([format, label]) => <button key={format} type="button" className="button-secondary" onClick={() => void download(format)} aria-label={`Download translation as ${label}`}><Download size={14}/> {label}</button>)}
+          {FORMATS.filter(([format]) => format === 'txt' || !untimed(rows)).map(([format, label]) => <button key={format} type="button" className="button-secondary" onClick={() => void download(format)} aria-label={`Download translation as ${label}`}><Download size={14}/> {label}</button>)}
         </div>
         <p className="field-hint">Written by {result.model ?? 'NVIDIA NIM'}. Check it before you rely on it.</p>
       </section>}

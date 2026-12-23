@@ -24,7 +24,7 @@ import subprocess  # noqa: F401
 import sys  # noqa: F401
 import tempfile  # noqa: F401
 
-from backend import audio_timeline, diarization, exporters, instance_lock, nim, vocabulary
+from backend import audio_timeline, diarization, exporters, instance_lock, nim, transcript_checks, vocabulary
 # The moved names are imported here so that callers and tests keep finding them on backend.app.
 from backend.history_routes import register_history_routes, retention_loop
 from backend.web_ui import register_web_ui
@@ -54,7 +54,7 @@ from backend.runtimes import (_model_factory, _note_transcribed_part, _TimelineC
 from backend.request_checks import (MAX_INITIAL_PROMPT_CHARS, _download_error, _public_error, _require_audio,  # noqa: F401
                                     _normalize_language, _require_model_language, _normalize_task,
                                     _check_initial_prompt, AcceptedControls, _accept_controls, _require_diarization,
-                                    _run_diarization, _validate_model_settings)
+                                    _run_diarization, _spoken_language, _validate_model_settings)
 from backend.uploads import (_PLAYLIST_STARTS, _is_playlist, _store_upload, _LIVE_UPLOADS, _LIVE_UPLOADS_LOCK,  # noqa: F401
                              _track_upload, _untrack_upload, _descriptor_path, _process_has_open, _owner_is_gone,
                              _sweep_stale_temp_files)
@@ -64,7 +64,9 @@ from backend.transcription_routes import TranscriptionDeps, register_transcripti
 from backend.model_routes import ModelDeps, register_model_routes  # noqa: F401
 from backend.batch_routes import BatchDeps, register_batch_routes  # noqa: F401
 from backend.job_routes import register_job_routes
+from backend.known_speakers import register_known_speaker_routes
 from backend.transcript_routes import register_transcript_routes
+from backend.library_routes import register_library_routes
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +119,13 @@ API_ENDPOINTS = (
     {"method": "POST", "path": "/api/jobs/{job_id}/cancel", "purpose": "Cancel a queued or running job (partial text is kept)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/ai", "purpose": "Summary or action items for a finished job via NVIDIA NIM; sends transcript text only (503 without a key). Modes summary, action_items, and the quote-checked summary_cited, action_items_cited and speaker_names (items carry a quote, start time and segment_id; unverifiable items are dropped and counted)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/speaker-log", "purpose": "Suggest speaker names from a meeting bot speaking log, e.g. {\"events\": [{\"t\": 1.5, \"name\": \"Priya\", \"active\": true}]}; returns {\"suggestions\": {\"Speaker 1\": \"Priya\"}} and saves nothing"},
+    {"method": "GET", "path": "/api/known-speakers", "purpose": "Whether known speakers are recognised (off by default) and the saved names; voice fingerprints are never returned"},
+    {"method": "PUT", "path": "/api/known-speakers/enabled", "purpose": "Set {\"enabled\": true|false}; fingerprints are biometric data kept only on this computer, and turning it off deletes them all"},
+    {"method": "POST", "path": "/api/known-speakers", "purpose": "Remember a voice: {\"job_id\", \"label\", \"name\"} of a job transcribed with speaker labels while recognition was on"},
+    {"method": "PATCH", "path": "/api/known-speakers/{speaker_id}", "purpose": "Rename a saved voice"},
+    {"method": "DELETE", "path": "/api/known-speakers/{speaker_id}", "purpose": "Forget one saved voice and its fingerprints"},
+    {"method": "DELETE", "path": "/api/known-speakers", "purpose": "Forget every saved voice and fingerprint"},
+    {"method": "GET", "path": "/api/jobs/{job_id}/voices", "purpose": "Speaker labels of a job that can be remembered"},
     {"method": "PUT", "path": "/api/jobs/{job_id}/speaker-names", "purpose": "Save the names given to speaker labels, e.g. {\"names\": {\"Speaker 1\": \"Priya\"}}; History and the job JSON then carry speaker_names. Replaces every name"},
     {"method": "PATCH", "path": "/api/jobs/{job_id}/speaker-names", "purpose": "Change only the speaker names sent and keep the others; an empty name removes one"},
     {"method": "GET", "path": "/api/jobs/{job_id}/export", "purpose": "Download a finished job as txt, srt, vtt, json, md or docx (?format=). Saved speaker names replace the labels; ?speaker_names=false keeps Speaker 1, Speaker 2"},
@@ -135,6 +144,10 @@ API_ENDPOINTS = (
     {"method": "GET", "path": "/api/tags", "purpose": "Every tag in use with its job count; GET /api/jobs?tag= filters by one"},
     {"method": "PUT", "path": "/api/jobs/{job_id}/tags", "purpose": "Replace a job's tags, e.g. {\"tags\": [\"Clients\"]}"},
     {"method": "POST", "path": "/api/jobs/delete", "purpose": "Delete several finished jobs, e.g. {\"ids\": [\"…\"]}; running or unknown ids are skipped"},
+    {"method": "GET", "path": "/api/folders", "purpose": "Every History folder with its count, subfolders included; GET /api/jobs?folder= filters by one"},
+    {"method": "POST", "path": "/api/jobs/folder", "purpose": "File transcripts, e.g. {\"ids\": [\"…\"], \"folder\": \"Clients/Acme\"}; null takes them out"},
+    {"method": "POST", "path": "/api/folders/rename", "purpose": "Rename a folder and everything under it, e.g. {\"folder\": \"Clients\", \"to\": \"Customers\"}"},
+    {"method": "POST", "path": "/api/import", "purpose": "Add an .srt, .vtt or .txt file (multipart field file, optional folder) to History as a finished transcript"},
     {"method": "GET", "path": "/api/settings", "purpose": "Stored settings; ?preview_days=N counts the recordings that limit would delete"},
     {"method": "PUT", "path": "/api/settings", "purpose": "Set {\"audio_retention_days\": N or null}; older kept recordings are deleted, transcripts stay"},
     {"method": "GET", "path": "/api/backup", "purpose": "All of History as a zip; ?include_audio=true adds the kept recordings"},
@@ -461,17 +474,25 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 if job.runtime == "faster-whisper":
                     prompt = vocabulary.hint(saved, prompt, MAX_INITIAL_PROMPT_CHARS)
                 rows, info = api.state.models.transcribe(
-                    source, model=job.model, compute_type=job.compute_type, language=job.language,
+                    source, model=job.model, compute_type=job.compute_type, language=_spoken_language(job.model, job.language),
                     beam_size=job.beam_size, vad_filter=job.vad_filter, initial_prompt=prompt,
                     task=job.task, runtime=job.runtime, control=job.control)
                 # Returned rows are the transcript of record. Earlier checkpoints already saved segments.
                 if job.keep_audio and not job.audio_file:
                     info = {**info, "audio": {"kept": False, "reason": "The recording could not be saved; check disk space."}}
+                if job.runtime == "faster-whisper":
+                    if job.control.batched:
+                        info = {**info, "batched": True}
+                    heard = job.control.heard_speech and any(row.get("text") for row in rows)
+                    if warnings := transcript_checks.warnings_for(
+                            _spoken_language(job.model, job.language), info, job.control.sparse, heard):
+                        info = {**info, "warnings": warnings}
                 if job.control.audio_damaged:
                     info = {**info, "audio_damaged": audio_timeline.DAMAGED_MESSAGE}
                 job.segments, job.info = rows, info
                 if job.diarize:
-                    job.info = {**info, "diarization": _run_diarization(job, source, info.get("duration"))}
+                    job.info = {**info, "diarization": _run_diarization(job, source, info.get("duration"),
+                                                                        api.state.store, api.state.jobs_lock)}
                 fixed, fixes = vocabulary.apply(saved, job.segments)
                 if fixes:  # the unfixed text stays restorable, like the text behind any other edit
                     job.original_segments, job.segments, job.edited_at = job.segments, fixed, time.time()
@@ -507,8 +528,10 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         accept_controls=_accept_controls, default_model=DEFAULT_MODEL, max_active_jobs=MAX_ACTIVE_JOBS,
         terminal_statuses=TERMINAL_STATUSES))
     register_job_routes(api, find_job)
+    register_known_speaker_routes(api, find_job)
     register_transcript_routes(api, find_job)
     register_history_routes(api, find_job, _store_upload, Job)
+    register_library_routes(api, find_job, Job)
     register_assist_routes(api, AssistDeps(
         find_job=find_job, store_upload=_store_upload, require_audio=_require_audio,
         validate_model_settings=_validate_model_settings, normalize_language=_normalize_language,

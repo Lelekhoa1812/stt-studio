@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from backend import diarization
+from backend import diarization, known_speakers
 from backend.job_store import DEFAULT_BEAM_SIZE, Job
 from backend.live_config import live
 from backend.model_catalog import (COMPUTE_TYPES, KNOWN_MODELS, MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID,
@@ -89,6 +89,12 @@ def _normalize_language(language: str | None) -> str | None:
     return code
 
 
+def _spoken_language(model: str, language: str | None) -> str | None:
+    """An English-only model must be told so: some can still guess another language and write nonsense."""
+    catalog_model = MODEL_CATALOG_BY_ID.get(MODEL_ALIASES.get(model, model))
+    return "en" if language is None and catalog_model and catalog_model.get("languages") == "English" else language
+
+
 def _require_model_language(model: str, runtime: str, language: str | None) -> None:
     """Refuse a language this model cannot accept, before any upload is stored."""
     if language is None:
@@ -147,6 +153,17 @@ def _accept_controls(model: str, runtime: str, beam_size: int, vad_filter: bool,
     return AcceptedControls(beam_size, vad_filter, initial_prompt, ignored)
 
 
+def _use_batched(job: Job, batched: bool) -> None:
+    """Turn on the batched pipeline for a faster-whisper job; other runtimes report it as ignored."""
+    if not batched:
+        return
+    if job.runtime != FasterWhisperAdapter.runtime_id:
+        job.ignored_controls = [*job.ignored_controls, "batched"]
+        return
+    job.control.batched = True
+    job.vad_filter = True  # the pipeline cuts the audio at pauses, so voice detection is always on
+
+
 def _require_diarization(requested: bool, runtime: str) -> None:
     if not requested:
         return
@@ -159,19 +176,33 @@ def _require_diarization(requested: bool, runtime: str) -> None:
         raise HTTPException(422, state["reason"])
 
 
-def _run_diarization(job: Job, path: Path, duration: float | None) -> dict[str, Any]:
+def _run_diarization(job: Job, path: Path, duration: float | None, store: Any = None,
+                     lock: Any = None) -> dict[str, Any]:
     """Attach speaker labels to a finished transcript. A failure keeps the transcript and records the reason."""
     report: dict[str, Any] = {"model": diarization.MODEL_ID, "license": diarization.MODEL_LICENSE}
     try:
+        # Fingerprints are only asked for while the person has recognition turned on.
+        voices: dict[str, list[float]] | None = {} if store is not None and known_speakers.enabled(store) else None
+        extra = {} if voices is None else {"voices": voices}
         turns = diarization.diarize_file(path, seconds=duration, should_stop=lambda: job.cancel_requested,
-                                         cache_dir=live().MODEL_CACHE)
+                                         cache_dir=live().MODEL_CACHE, **extra)
     except Exception as exc:
         if job.cancel_requested:
             return {**report, "status": "cancelled", "speakers": 0}
         logger.exception("Speaker labelling failed for job %s; keeping the transcript", job.id)
         reason = diarization.redact_paths(_public_error(exc))
         return {**report, "status": "failed", "speakers": 0, "reason": reason}
-    speakers = diarization.attach_speakers(job.segments, turns)
+    labels: dict[str, str] = {}
+    speakers = diarization.attach_speakers(job.segments, turns, labels)
+    if voices:
+        try:
+            with lock:
+                recognised = known_speakers.record(
+                    store, job, {labels[raw]: vector for raw, vector in voices.items() if raw in labels})
+            if recognised:
+                report["recognised"] = recognised
+        except Exception:  # the labels are good without names
+            logger.warning("Could not check job %s against the saved voices", job.id)
     if not speakers and job.segments:
         report["reason"] = "No voices could be told apart in this recording, so its lines have no speaker labels."
     return {**report, "status": "completed", "speakers": speakers}

@@ -287,9 +287,10 @@ def _worker_for(python: Path, token: str, cache_dir: Path | None, deadline: floa
 
 
 def _request(worker: _Worker, audio: Path, out: Path, log: Path, deadline: float,
-             should_stop: Callable[[], bool] | None) -> None:
+             should_stop: Callable[[], bool] | None, embeddings: bool = False) -> None:
     request_id = uuid.uuid4().hex
-    message = json.dumps({"id": request_id, "audio": str(audio), "out": str(out), "log": str(log)})
+    message = json.dumps({"id": request_id, "audio": str(audio), "out": str(out), "log": str(log),
+                          **({"embeddings": True} if embeddings else {})})
     try:
         worker.process.stdin.write(message + "\n")
         worker.process.stdin.flush()
@@ -376,8 +377,12 @@ def _to_wav(source: Path, target: Path, should_stop: Callable[[], bool] | None =
 
 def diarize_file(source: Path, *, seconds: float | None = None,
                  should_stop: Callable[[], bool] | None = None,
-                 cache_dir: Path | None = None) -> list[tuple[float, float, str]]:
-    """Speaker turns as (start_seconds, end_seconds, raw_label). Raises DiarizationError on any failure."""
+                 cache_dir: Path | None = None,
+                 voices: dict[str, list[float]] | None = None) -> list[tuple[float, float, str]]:
+    """Speaker turns as (start_seconds, end_seconds, raw_label). Raises DiarizationError on any failure.
+
+    Pass an empty dict as `voices` to have it filled with a voice fingerprint per raw label.
+    """
     python = diarizer_python()
     token = hf_token()
     if python is None or token is None:
@@ -393,7 +398,7 @@ def diarize_file(source: Path, *, seconds: float | None = None,
             _cancel_idle_timer()  # a request is in progress; the idle clock restarts when it finishes
             try:
                 worker = _worker_for(python, token, cache_dir, deadline, should_stop)
-                _request(worker, wav_path, out_path, log_path, deadline, should_stop)
+                _request(worker, wav_path, out_path, log_path, deadline, should_stop, voices is not None)
             finally:
                 _arm_idle_timer()
         try:
@@ -403,6 +408,8 @@ def diarize_file(source: Path, *, seconds: float | None = None,
     raw = payload.get("turns") if isinstance(payload, dict) else None
     if not isinstance(raw, list):
         raise DiarizationError("Speaker labelling returned unexpected output")
+    if voices is not None and isinstance(payload.get("embeddings"), dict):
+        voices.update(payload["embeddings"])
     turns = []
     for item in raw:
         if isinstance(item, list) and len(item) == 3 and isinstance(item[2], str):
@@ -419,7 +426,8 @@ OVERLAP_RATIO = 0.3  # a runner-up holding this share of the winner's overlap ma
 NEAREST_TURN_SECONDS = 1.5  # a segment with no overlapping turn takes the speaker of a turn this close
 
 
-def attach_speakers(segments: list[dict[str, Any]], turns: list[tuple[float, float, str]]) -> int:
+def attach_speakers(segments: list[dict[str, Any]], turns: list[tuple[float, float, str]],
+                    labels: dict[str, str] | None = None) -> int:
     """Label each segment with the speaker who talks longest inside it. Returns the number of speakers applied.
 
     Labels are numbered "Speaker 1", "Speaker 2", ... in order of each speaker's first labelled segment. A segment
@@ -459,6 +467,8 @@ def attach_speakers(segments: list[dict[str, Any]], turns: list[tuple[float, flo
     names = {raw: f"Speaker {index}" for index, raw in enumerate(ordered, start=1)}
     for segment, raw in winners:
         segment["speaker"] = names[raw]
+    if labels is not None:
+        labels.update(names)  # raw label -> the label now on the segments
     return len(names)
 
 

@@ -198,10 +198,12 @@ def _paragraphs(segments: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     for row in _clean_rows(segments):
         text, speaker = _one_line(row["text"]), _one_line(row.get("speaker") or "")
         last = blocks[-1] if blocks else None
-        if last and last["speaker"] == speaker and row["start"] - last["start"] < PARAGRAPH_SECONDS:
+        start = row["start"] if row["end"] else None  # None: a transcript without times keeps its own lines
+        if start is not None and last and last["speaker"] == speaker and last["start"] is not None \
+                and start - last["start"] < PARAGRAPH_SECONDS:
             last["text"] += f" {text}"
         else:
-            blocks.append({"start": row["start"], "speaker": speaker, "text": text})
+            blocks.append({"start": start, "speaker": speaker, "text": text})
     return blocks
 
 
@@ -236,8 +238,10 @@ def _markdown(blocks: list[tuple[str, Any]]) -> str:
     out = []
     for kind, content in blocks:
         if kind == "speech":
-            speaker = f"**{_md(content['speaker'])}** " if content["speaker"] else ""
-            out.append(f"{speaker}`{short_clock(content['start'])}`\n\n{_md(content['text'])}")
+            head = [f"**{_md(content['speaker'])}**"] if content["speaker"] else []
+            if content["start"] is not None:
+                head.append(f"`{short_clock(content['start'])}`")
+            out.append("\n\n".join(filter(None, [" ".join(head), _md(content["text"])])))
         else:
             out.append({"title": "# {}", "heading": "## {}", "note": "*{}*"}[kind].format(_md(content)))
     return "\n\n".join(out) + "\n"
@@ -248,7 +252,10 @@ def _word(blocks: list[tuple[str, Any]]) -> bytes:
     for kind, content in blocks:
         if kind == "speech":
             label = [(content["speaker"] + "  ", "SpeakerName")] if content["speaker"] else []
-            paragraphs.append(Paragraph("SpeakerLine", [*label, (short_clock(content["start"]), "Timestamp")]))
+            if content["start"] is not None:
+                label.append((short_clock(content["start"]), "Timestamp"))
+            if label:
+                paragraphs.append(Paragraph("SpeakerLine", label))
             paragraphs.append(Paragraph("Normal", [(content["text"], None)]))
         else:
             style = {"title": "Title", "heading": "Heading1", "note": "Note"}[kind]
@@ -270,7 +277,16 @@ def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transc
         return _DOCUMENTS[fmt](_document_blocks(title, [(None, list(segments), CANCELLED_NOTE if cancelled else None)]))
     if fmt not in _RENDERERS:
         raise ValueError(f"format must be one of: {', '.join(EXPORT_FORMATS)}")
-    return _RENDERERS[fmt](list(segments))
+    rows = list(segments)
+    if fmt in ("srt", "vtt") and untimed(rows):
+        raise ValueError("This transcript has no timestamps, so it cannot be saved as subtitles. Use txt, md, docx or json.")
+    return _RENDERERS[fmt](rows)
+
+
+def untimed(segments: Iterable[dict[str, Any]]) -> bool:
+    """A transcript imported from plain text: no row has a time."""
+    rows = _clean_rows(segments)
+    return bool(rows) and not any(row["end"] for row in rows)
 
 
 def render_bytes(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript") -> bytes:

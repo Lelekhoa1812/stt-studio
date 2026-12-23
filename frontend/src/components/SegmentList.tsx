@@ -14,12 +14,12 @@ export function SpeakerTag({ speaker, labels, names }: { speaker?: string; label
   return speaker ? <span className={`speaker-tag speaker-tone-${labels.indexOf(speaker) % 4}`} title={speaker}>{speakerDisplayName(speaker, names)}</span> : null
 }
 
-type RowProps = { segment: Segment; tone: number; speakerName?: string; isLast: boolean; isPlaying: boolean; isSelected: boolean; editable: boolean; playable: boolean; actions: SegmentActions }
+type RowProps = { segment: Segment; tone: number; speakerName?: string; isLast: boolean; isPlaying: boolean; isSelected: boolean; editable: boolean; playable: boolean; actions: SegmentActions; line?: number }
 
 // Memoised: with thousands of lines, only the ones that changed are drawn again while audio plays or someone types.
-const SegmentRow = memo(function SegmentRow({ segment, tone, speakerName, isLast, isPlaying, isSelected, editable, playable, actions }: RowProps) {
+const SegmentRow = memo(function SegmentRow({ segment, tone, speakerName, isLast, isPlaying, isSelected, editable, playable, actions, line }: RowProps) {
   const text = useRef<HTMLTextAreaElement>(null)
-  const time = timecode(segment.start)
+  const time = line ? `line ${line}` : timecode(segment.start)  // `line` is set when the transcript has no times
   // An edit can disable the button that was just pressed from the keyboard. The line then takes the focus.
   const edit = (button: HTMLButtonElement, action: () => void) => {
     const focused = document.activeElement === button
@@ -32,7 +32,7 @@ const SegmentRow = memo(function SegmentRow({ segment, tone, speakerName, isLast
     text.current?.focus(); text.current?.setSelectionRange(at, at + word.length)
   }
   return <div className={`segment-row${isPlaying ? ' segment-active' : ''}${isSelected ? ' segment-selected' : ''}`} data-segment-id={segment.id} aria-current={isSelected ? 'true' : undefined}>
-    <button type="button" className="timestamp" onClick={() => actions.play(segment.start)} disabled={!playable} title={playable ? 'Play from this timestamp' : 'There is no audio to play for this transcript'}>{time}</button>
+    {line ? <span className="timestamp" aria-hidden="true">{line}</span> : <button type="button" className="timestamp" onClick={() => actions.play(segment.start)} disabled={!playable} title={playable ? 'Play from this timestamp' : 'There is no audio to play for this transcript'}>{time}</button>}
     <div className="segment-text">
       {segment.speaker && <span className={`speaker-tag speaker-tone-${tone}`} title={segment.speaker}>{speakerName}</span>}
       <textarea ref={text} dir="auto" aria-label={`Transcript segment at ${time}`} value={segment.text} readOnly={!editable} onChange={e => actions.change(segment.id, e.target.value)} rows={1} style={{ '--rows': Math.max(1, Math.ceil(segment.text.length / 60)) } as CSSProperties}/>
@@ -47,9 +47,9 @@ const SegmentRow = memo(function SegmentRow({ segment, tone, speakerName, isLast
   </div>
 })
 
-type ListProps = { rows: Segment[]; lastId?: string; labels: string[]; names: SpeakerNames; playingId?: string; selectedId: string | null; follow: boolean; editable: boolean; playable: boolean; actions: SegmentActions }
+type ListProps = { rows: Segment[]; lastId?: string; labels: string[]; names: SpeakerNames; playingId?: string; selectedId: string | null; follow: boolean; editable: boolean; playable: boolean; actions: SegmentActions; numbers?: Map<string, number> }
 
-export const SegmentList = memo(function SegmentList({ rows, lastId, labels, names, playingId, selectedId, follow, editable, playable, actions }: ListProps) {
+export const SegmentList = memo(function SegmentList({ rows, lastId, labels, names, playingId, selectedId, follow, editable, playable, actions, numbers }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
   // Scrolls only this list, never the page, and never while someone is typing in it.
   useEffect(() => {
@@ -61,7 +61,7 @@ export const SegmentList = memo(function SegmentList({ rows, lastId, labels, nam
     if (top < box.scrollTop || top + row.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTo({ top: top - box.clientHeight / 3, behavior: 'smooth' })
   }, [playingId, follow])
   return <div className="segments-list" ref={list}>
-    {rows.map(segment => <SegmentRow key={segment.id} segment={segment} tone={segment.speaker ? labels.indexOf(segment.speaker) % 4 : 0} speakerName={segment.speaker && speakerDisplayName(segment.speaker, names)} isLast={segment.id === lastId} isPlaying={segment.id === playingId} isSelected={segment.id === selectedId} editable={editable} playable={playable} actions={actions}/>)}
+    {rows.map(segment => <SegmentRow key={segment.id} segment={segment} tone={segment.speaker ? labels.indexOf(segment.speaker) % 4 : 0} speakerName={segment.speaker && speakerDisplayName(segment.speaker, names)} isLast={segment.id === lastId} isPlaying={segment.id === playingId} isSelected={segment.id === selectedId} editable={editable} playable={playable} actions={actions} line={numbers?.get(segment.id)}/>)}
     {!rows.length && <div className="no-results" role="status" aria-live="polite">No matching lines. Try another search.</div>}
   </div>
 })

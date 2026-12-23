@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from backend import transcript_checks
 from backend.job_store import JobControl
 from backend.live_config import live
 from backend.media import (DecodeFailed, NoSamples, _PCM_RATE, _bounded_decode_command, _decode, _find_cut_points,
@@ -70,6 +71,10 @@ class _TimelineControl:
     def mark_unsure(self) -> bool:
         return self._control is not None and self._control.mark_unsure
 
+    @property
+    def batched(self) -> bool:
+        return self._control is not None and self._control.batched
+
 
 class InferenceAdapter(Protocol):
     """Runtime contract: load, warm, and return normalized transcript data."""
@@ -82,6 +87,9 @@ class InferenceAdapter(Protocol):
                    vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    control: JobControl | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]: ...
 
+
+# Parts of up to 30 seconds decoded together. Cancellation and progress are checked between groups of this size.
+BATCH_SIZE = 8
 
 # A word the model gave less than this probability is offered to the person to check.
 UNSURE_PROBABILITY = 0.5
@@ -112,9 +120,18 @@ class FasterWhisperAdapter:
                    vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    control: JobControl | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         mark = control is not None and control.mark_unsure
-        segments, info = instance.transcribe(audio, language=language, beam_size=beam_size,
-                                             vad_filter=vad_filter, initial_prompt=initial_prompt, task=task,
-                                             **({"word_timestamps": True} if mark else {}))
+        options: dict[str, Any] = dict(language=language, beam_size=beam_size, vad_filter=vad_filter,
+                                       initial_prompt=initial_prompt, task=task,
+                                       **({"word_timestamps": True} if mark else {}))
+        transcriber = instance
+        if control is not None and control.batched:
+            from faster_whisper import BatchedInferencePipeline
+
+            transcriber = BatchedInferencePipeline(instance)
+            # Batched decoding cuts the audio at pauses, so voice detection is always on. Without timestamps it
+            # would return one line for each 30 seconds.
+            options.update(vad_filter=True, without_timestamps=False, batch_size=BATCH_SIZE)
+        segments, info = transcriber.transcribe(audio, **options)
         duration = float(getattr(info, "duration", 0) or 0)
         rows: list[dict[str, Any]] = []
         for s in segments:
@@ -296,6 +313,19 @@ def _chunk_meta(language_state: tuple[Any, Any], duration: float, chunk_count: i
             "duration": duration, "chunk_count": chunk_count}
 
 
+def _check_part(audio: Any, rows: list[dict[str, Any]], control: Any) -> None:
+    """Record stretches of one part where speech gave hardly any text. A failed check never fails the job."""
+    job_control = getattr(control, "_control", control)
+    offset = getattr(control, "_offset", 0.0)
+    try:
+        spans = transcript_checks._speech_spans(audio)
+        job_control.heard_speech = job_control.heard_speech or bool(spans)
+        for start, end in transcript_checks.sparse_stretches(audio, rows, spans):
+            job_control.sparse.append((round(start + offset, 1), round(end + offset, 1)))
+    except Exception:
+        logger.warning("Could not check the transcript for missing text", exc_info=True)
+
+
 class ModelManager:
     def __init__(self, factory: Callable[[str, str], Any] = _model_factory,
                  adapters: dict[str, InferenceAdapter] | None = None):
@@ -389,8 +419,11 @@ class ModelManager:
         """Run one decoded part. `options` holds the request's language, beam_size, vad_filter, initial_prompt and task."""
         if control is not None:
             control.check()
-        return adapter.transcribe(instance, audio, **options,
-                                  **({"control": control} if control is not None else {}))
+        rows, meta = adapter.transcribe(instance, audio, **options,
+                                        **({"control": control} if control is not None else {}))
+        if control is not None and adapter.runtime_id == FasterWhisperAdapter.runtime_id:
+            _check_part(audio, rows, control)
+        return rows, meta
 
     def _transcribe_within_limit(self, path: Path, *, duration: float, model: str, compute_type: str,
                                  options: dict[str, Any], runtime: str, control: JobControl | None):

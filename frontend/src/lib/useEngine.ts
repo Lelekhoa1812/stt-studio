@@ -1,13 +1,23 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AiSupport } from '@/components/AiModes'
 import { type SpeakerSupport, UNKNOWN_SPEAKER_SUPPORT } from '@/components/SpeakerLabelOption'
 import { api } from '@/lib/api'
 import { prettyError, type EngineLimits } from '@/lib/jobs'
 import type { MediaCaps } from '@/lib/mediaAccept'
 import { customModel, modelList, presets, REPOSITORY_ID, type Model } from '@/lib/models'
+import { savedModel } from '@/lib/session'
 import type { RunOptions } from '@/lib/useRunSettings'
 
 type LoadedModel = { model: string; compute_type: string; runtime?: string }
+
+const DEFAULT_ORDER = ['small', 'medium', 'large-v3-turbo', 'large-v3', 'base', 'tiny']
+
+// The downloaded model to start on when "small" is not downloaded: a familiar Whisper size first, then anything on disk.
+function downloadedDefault(available: Model[]): string | undefined {
+  const cached = available.filter(item => item.cached)
+  return (DEFAULT_ORDER.map(id => cached.find(item => item.id === id)).find(Boolean)
+    ?? cached.find(item => (item.runtime || 'faster-whisper') === 'faster-whisper') ?? cached[0])?.id
+}
 
 /** What the local engine reports: health, models and capabilities, refreshed every 15 seconds. */
 export function useEngine(options: RunOptions, setError: (message: string) => void) {
@@ -25,6 +35,8 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
   const [speakerSupport, setSpeakerSupport] = useState<SpeakerSupport>(UNKNOWN_SPEAKER_SUPPORT)
   const [aiSupport, setAiSupport] = useState<AiSupport>({ checked: false, available: false, reason: null })
 
+  const defaultPicked = useRef(false)
+
   const refresh = useCallback(async () => {
     try {
       const data: any = await api('/api/health')
@@ -40,6 +52,12 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
       if (startModel && !startModel.custom && !available.some(item => item.id === startModel.id)) {
         setSettings(current => current.model === startModel.id ? { ...current, model: 'small' } : current)
       }
+      // A first visit starts on "small". If that is not downloaded but another model is, start there, so it works offline.
+      if (!defaultPicked.current && !startModel && !savedModel()) {
+        const ready = downloadedDefault(available)
+        if (ready) setSettings(current => current.model === 'small' ? { ...current, model: ready } : current)
+      }
+      defaultPicked.current = true
       setModels([...available, ...customModelsRef.current.filter(custom => !available.some(item => item.id === custom.id))])
       if (Array.isArray(data.compute_types) && data.compute_types.length) setComputeTypes(data.compute_types)
       setModelsError('')

@@ -18,6 +18,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 
 from backend import exporters
 from backend.downloads import download_response
+from backend.request_checks import _use_batched
 
 MAX_OFFSET = 2**53  # larger values do not fit a database integer
 
@@ -53,7 +54,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                          vad_filter: bool = Form(True), initial_prompt: str | None = Form(None),
                          diarize: bool = Form(False),
                          task: str = Form("transcribe"), keep_audio: bool = Form(False),
-                         mark_unsure: bool = Form(False)):
+                         mark_unsure: bool = Form(False), batched: bool = Form(False)):
         options = check_options(model=model, compute_type=compute_type, runtime=runtime, language=language,
                                 beam_size=beam_size, vad_filter=vad_filter, initial_prompt=initial_prompt,
                                 diarize=diarize, task=task)
@@ -61,7 +62,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         path = await deps.store_upload(file)
         await asyncio.to_thread(deps.require_audio, [path])
         return await enqueue(options, path, filename=Path(file.filename or "audio").name[:255], keep_audio=keep_audio,
-                             mark_unsure=mark_unsure)
+                             mark_unsure=mark_unsure, batched=batched)
 
     def check_options(*, model, compute_type, runtime, language, beam_size, vad_filter, initial_prompt, diarize, task):
         """Refuse settings the model or runtime cannot take; return the job fields they stand for."""
@@ -79,9 +80,10 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                     ignored_controls=accepted.ignored, diarize=diarize, task=task)
 
     async def enqueue(options, path: Path, *, filename: str | None, keep_audio: bool, mark_unsure: bool,
-                      tags: list[str] | None = None):
-        job = deps.job_type(id=str(uuid.uuid4()), **options, filename=filename, keep_audio=keep_audio, tags=tags or [])
+                      batched: bool = False, tags: list[str] | None = None, folder: str | None = None):
+        job = deps.job_type(id=str(uuid.uuid4()), **options, filename=filename, keep_audio=keep_audio, tags=tags or [], folder=folder)
         job.mark_unsure = job.control.mark_unsure = mark_unsure
+        _use_batched(job, batched)
         try:
             with api.state.jobs_lock:
                 active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
@@ -103,7 +105,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                         language: str | None = Form(None), beam_size: int | None = Form(None),
                         vad_filter: bool | None = Form(None), initial_prompt: str | None = Form(None),
                         diarize: bool | None = Form(None), task: str | None = Form(None),
-                        mark_unsure: bool | None = Form(None)):
+                        mark_unsure: bool | None = Form(None), batched: bool | None = Form(None)):
         """Transcribe a kept recording again as a new job. The old transcript stays, and both share the recording.
 
         A setting that is not sent is the one the first transcription used; language=auto asks for detection.
@@ -113,6 +115,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
             if source is None or not source.audio_file:
                 raise HTTPException(404, "No recording is kept for this job")
             name, filename, tags = source.audio_file, source.filename, list(source.tags)
+            folder = source.folder
             if model is None or model == source.model:  # another model brings its own runtime and precision
                 model, runtime = source.model, runtime or source.runtime
                 compute_type = compute_type or source.compute_type
@@ -124,12 +127,14 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
             task = task or source.task
             initial_prompt = source.initial_prompt if initial_prompt is None else initial_prompt
             mark_unsure = source.mark_unsure if mark_unsure is None else mark_unsure
+            batched = bool((source.info or {}).get("batched")) if batched is None else batched
         options = check_options(model=model, compute_type=compute_type, runtime=runtime, language=language,
                                 beam_size=beam_size, vad_filter=vad_filter, initial_prompt=initial_prompt,
                                 diarize=diarize, task=task)
         deps.ensure_job_slot()
         path = await asyncio.to_thread(share_recording, name)
-        return await enqueue(options, path, filename=filename, keep_audio=True, mark_unsure=mark_unsure, tags=tags)
+        return await enqueue(options, path, filename=filename, keep_audio=True, mark_unsure=mark_unsure, batched=batched,
+                             tags=tags, folder=folder)
 
     def share_recording(name: str) -> Path:
         """A temporary name for a kept recording, which the new job then owns like an upload."""
@@ -163,14 +168,16 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
 
     @api.get("/api/jobs")
     def list_jobs(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=MAX_OFFSET),
-                  q: str = Query("", max_length=200), tag: str = Query("", max_length=40)):
+                  q: str = Query("", max_length=200), tag: str = Query("", max_length=40),
+                  folder: str = Query("", max_length=304)):
         """Stored jobs, newest first, without segments. Read GET /api/jobs/{id} for a transcript.
 
+        `folder` keeps the jobs filed in that folder or in one under it.
         `q` keeps jobs whose file name, speaker names or text contain it, ignoring case and accents. Each then has
         `match`: the first segment that contains it, or null when only the file name or a speaker name does.
         """
         with api.state.jobs_lock:
-            stored, total = api.state.store.list_jobs(limit, offset, q, tag)
+            stored, total = api.state.store.list_jobs(limit, offset, q, tag, folder)
             items = [api.state.jobs.get(job.id, job) for job in stored]
             summaries = []
             for job in items:
@@ -227,6 +234,9 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         if status not in ("completed", "cancelled"):
             raise HTTPException(409, f"The job is {status}; export is available once it completes or is cancelled")
         stem = Path(filename or "transcript").stem
-        body = exporters.render(exporters.with_speaker_names(segments, names), fmt, title=stem,
-                                cancelled=status == "cancelled")
+        try:
+            body = exporters.render(exporters.with_speaker_names(segments, names), fmt, title=stem,
+                                    cancelled=status == "cancelled")
+        except ValueError as exc:  # subtitles of a transcript without times
+            raise HTTPException(422, str(exc)) from None
         return download_response(body, exporters.MEDIA_TYPES[fmt], stem, fmt)

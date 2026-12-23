@@ -46,7 +46,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
-from backend import audio_timeline, exporters, media_scan  # noqa: E402  (one formatter shared with the HTTP API)
+from backend import audio_timeline, exporters, folders, media_scan  # noqa: E402  (one formatter shared with the HTTP API)
 
 DEFAULT_URL = "http://127.0.0.1:8765"
 DEFAULT_CHUNK_SECONDS = 1200     # 20 minutes: bounded memory per job and cheap retries
@@ -61,6 +61,9 @@ LARGE_UPLOAD_BYTES = 1024 ** 3   # non-WAV inputs above this are extracted to WA
 TOOL_OUTPUT_BYTE_CAP = 1024 ** 2   # ffprobe stdout/stderr: refuse unbounded reads
 MAX_RETENTION_DAYS = 3650          # the server's limits, checked here so the message is readable
 MAX_VOCABULARY_ENTRIES, MAX_VOCABULARY_LENGTH = 200, 80
+# HTTP_PROXY applies to urlopen even for loopback hosts, which would send transcripts to the proxy.
+# This command only ever talks to loopback, so no request of it takes a proxy.
+urllib.request.install_opener(urllib.request.build_opener(urllib.request.ProxyHandler({})))
 
 
 class CliError(Exception):
@@ -539,6 +542,7 @@ def _model_fields(args) -> dict[str, object]:
         "task": "translate" if args.translate else "transcribe",
         "keep_audio": args.keep_audio,
         "mark_unsure": True if getattr(args, "mark_unsure", False) else None,
+        "batched": True if getattr(args, "batched", False) else None,
     }
 
 
@@ -629,6 +633,11 @@ def _run_group(start: int, group: list[WorkItem], args, deadline: float, results
     for offset, job in enumerate(state["jobs"]):
         results[start + offset] = job
     return timed_out
+
+
+def _elapsed(seconds: float) -> str:
+    seconds = int(seconds)
+    return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
 def cmd_transcribe(args) -> int:
@@ -723,8 +732,13 @@ def cmd_transcribe(args) -> int:
                 record["language"] = record["language"] or job_info.get("language")
                 if job_info.get("audio_damaged"):
                     record["warning"] = job_info["audio_damaged"]
+                for doubt in job_info.get("warnings") or []:
+                    # A part's times count from its own start, so say where that is.
+                    place = f" (times count from {_elapsed(item.offset)})" if item.offset and "start" in doubt else ""
+                    record.setdefault("warnings", []).append(f"{doubt['message']}{place}")
                 if job_info.get("diarization") is not None:
                     record["diarization"] = job_info["diarization"]
+                recognised = (job_info.get("diarization") or {}).get("recognised") or {}
                 for row in job.get("segments") or []:
                     # Whisper can report an end a little past the chunk; clamp so captions never overlap.
                     start = row["start"]
@@ -736,7 +750,7 @@ def cmd_transcribe(args) -> int:
                         start = min(start, end)
                     segment = {"start": start + item.offset, "end": end + item.offset, "text": row["text"]}
                     if row.get("speaker"):
-                        segment["speaker"] = row["speaker"]
+                        segment["speaker"] = recognised.get(row["speaker"], row["speaker"])
                     if row.get("unsure"):
                         segment["unsure"] = row["unsure"]
                     segments.append(segment)
@@ -747,10 +761,22 @@ def cmd_transcribe(args) -> int:
     for record in per_source:
         if record.get("warning"):
             print(f"warning: {record['source']}: {record['warning']}", file=sys.stderr)
+        for message in record.get("warnings") or []:
+            print(f"warning: {record['source']}: {message}", file=sys.stderr)
         report = record.get("diarization") or {}
+        for label, name in (report.get("recognised") or {}).items():
+            job_id = (record.get("job_ids") or ["JOB_ID"])[0]
+            print(f"note: {record['source']}: {label} was recognised as {name} from a saved voice; check it "
+                  f"(job export {job_id} --raw-labels keeps the labels)", file=sys.stderr)
         if report.get("status") == "failed":
             # The transcript is still valid; only the speaker labels are missing.
             print(f"warning: {record['source']}: no speaker labels ({report.get('reason')})", file=sys.stderr)
+    filed = [job_id for record in per_source for job_id in record.get("job_ids") or []]
+    if args.folder and filed:
+        try:
+            _move(filed, args.folder)
+        except CliError as exc:  # the transcripts are done; only their folder is missing
+            print(f"warning: not filed in {args.folder}: {exc}", file=sys.stderr)
     exit_code = 0
     taken_names: set[str] = set()
     for index, record in enumerate(per_source):
@@ -948,6 +974,7 @@ def cmd_job_rerun(args) -> int:
         "model": args.model, "runtime": args.runtime, "compute_type": args.compute_type, "language": args.language,
         "beam_size": args.beam_size, "vad_filter": args.vad_filter, "initial_prompt": args.prompt,
         "diarize": args.diarize, "task": args.task, "mark_unsure": True if args.mark_unsure else None,
+        "batched": args.batched,
     }
     fields = {name: value for name, value in given.items() if value is not None}
     emit(json.loads(call("POST", f"/api/jobs/{_path_id(args.job_id)}/rerun", fields=fields, files=[], timeout=900)))
@@ -981,6 +1008,8 @@ def cmd_jobs_list(args) -> int:
     params = {"limit": args.limit, "offset": args.offset, "q": args.search}
     if args.tag is not None:
         params["tag"] = args.tag
+    if args.folder is not None:
+        params["folder"] = args.folder
     data = get_json("/api/jobs", params=params)
     if args.json:
         emit(data)
@@ -988,7 +1017,7 @@ def cmd_jobs_list(args) -> int:
     jobs = data.get("jobs") or []
     total = data.get("total", len(jobs))
     if not jobs:
-        print("No matching jobs." if (args.search or args.tag) and not total else "No jobs stored." if not total else f"No jobs at offset {args.offset}; {total} job(s) in total.")
+        print("No matching jobs." if (args.search or args.tag or args.folder) and not total else "No jobs stored." if not total else f"No jobs at offset {args.offset}; {total} job(s) in total.")
         return 0
     print(f"{'ID':<36}  {'STATUS':<10}  {'CREATED':<16}  FILE")
     for job in jobs:
@@ -996,8 +1025,12 @@ def cmd_jobs_list(args) -> int:
               f"{job.get('filename') or '-'}")
         if job.get("tags"):
             print(f"{'':<36}  tags: {', '.join(job['tags'])}")
+        if job.get("folder"):
+            print(f"{'':<36}  folder: {job['folder']}")
         if job.get("match"):
-            print(f"{'':<36}  {exporters.short_clock(job['match'].get('start') or 0)}  {job['match'].get('text')}")
+            untimed = (job.get("info") or {}).get("timed") is False
+            stamp = "" if untimed else f"{exporters.short_clock(job['match'].get('start') or 0)}  "
+            print(f"{'':<36}  {stamp}{job['match'].get('text')}")
     print(f"Showing {args.offset + 1}-{args.offset + len(jobs)} of {total} job(s).")
     return 0
 
@@ -1144,6 +1177,79 @@ def cmd_tags_set(args) -> int:
         saved = result.get("tags") or []
         print(f"Tags of {args.job_id}: {', '.join(saved) if saved else '(none)'}")
     return 0
+
+
+def _move(job_ids: list[str], folder: str | None) -> dict:
+    """File transcripts (None takes them out of their folder), in requests the server accepts."""
+    moved, skipped, saved = [], [], folder
+    for start in range(0, len(job_ids), 500):
+        reply = json.loads(call("POST", "/api/jobs/folder", keep_null=True,
+                                json_body={"ids": job_ids[start:start + 500], "folder": folder}))
+        moved += reply.get("moved") or []
+        skipped += reply.get("skipped") or []
+        saved = reply.get("folder")
+    return {"folder": saved, "moved": moved, "skipped": skipped}
+
+
+def cmd_folders_list(args) -> int:
+    data = get_json("/api/folders")
+    if args.json:
+        emit(data)
+        return 0
+    rows = data.get("folders") or []
+    if not rows:
+        print("No folders yet.")
+    for row in rows:
+        print(f"{row.get('folder')}  ({row.get('count')} job(s))")
+    return 0
+
+
+def cmd_folders_set(args) -> int:
+    for job_id in args.job_ids:
+        _path_id(job_id)  # refuses an empty id
+    result = _move(args.job_ids, args.folder)
+    if args.json:
+        emit(result)
+    else:
+        place = f"Filed in {result['folder']}" if result["folder"] else "Taken out of their folder"
+        print(f"{place}: {len(result['moved'])} job(s).")
+        for row in result["skipped"]:
+            print(f"error: {row.get('id')} was not moved: {row.get('reason')}", file=sys.stderr)
+    return 1 if result["skipped"] else 0
+
+
+def cmd_folders_rename(args) -> int:
+    result = post_json("/api/folders/rename", {"folder": args.folder, "to": args.to})
+    if args.json:
+        emit(result)
+    else:
+        print(f"Renamed to {result.get('folder')}: {result.get('moved')} job(s).")
+    return 0
+
+
+def cmd_import(args) -> int:
+    paths = [Path(name).expanduser() for name in args.files]
+    for path in paths:
+        if not path.is_file():
+            raise CliError(f"No such file: {path}")
+    imported, failed = [], []
+    for path in paths:  # one bad file must not stop the others
+        try:
+            job = json.loads(call("POST", "/api/import", fields={"folder": args.folder},
+                                  files=[("file", path, path.name)], timeout=900))
+        except ServerUnreachable:
+            raise
+        except CliError as exc:
+            failed.append({"source": str(path), "error": str(exc)})
+            print(f"error: {path}: {exc}", file=sys.stderr)
+            continue
+        imported.append({"source": str(path), "id": job["id"], "segments": len(job.get("segments") or []),
+                         "folder": job.get("folder")})
+        if not args.json:
+            print(f"Imported {path.name} as {job['id']} ({imported[-1]['segments']} lines).")
+    if args.json:
+        emit({"imported": imported, "failed": failed})
+    return 1 if failed else 0
 
 
 def _describe_retention(days: object) -> str:
@@ -1302,6 +1408,61 @@ def cmd_vocabulary_clear(args) -> int:
     return _save_vocabulary(args, [], [])
 
 
+def _print_voices(args, data: dict) -> int:
+    if args.json:
+        emit(data)
+        return 0
+    if not data.get("enabled"):
+        print("Recognising known speakers is off. `voices on` turns it on.")
+        return 0
+    print("Recognising known speakers is on.")
+    for person in data.get("speakers") or []:
+        print(f"{person['id']}  {person['name']}")
+    if not data.get("speakers"):
+        print("No voices saved yet.")
+    return 0
+
+
+def cmd_voices_show(args) -> int:
+    return _print_voices(args, get_json("/api/known-speakers"))
+
+
+def cmd_voices_on(args) -> int:
+    if not args.json:
+        print("Voice fingerprints are biometric data. They are stored only on the computer running STT Studio.")
+    return _print_voices(args, put_json("/api/known-speakers/enabled", {"enabled": True}))
+
+
+def cmd_voices_off(args) -> int:
+    if not args.yes:
+        raise CliError("Turning this off deletes every saved voice and fingerprint. Nothing was changed. "
+                       "Run again with --yes to go ahead.", usage=True)
+    data = put_json("/api/known-speakers/enabled", {"enabled": False})
+    if not args.json:
+        print("All saved voices and voice fingerprints were deleted.")
+    return _print_voices(args, data)
+
+
+def cmd_voices_remember(args) -> int:
+    return _print_voices(args, post_json("/api/known-speakers",
+                                         {"job_id": args.job_id, "label": args.label, "name": args.name}))
+
+
+def cmd_voices_rename(args) -> int:
+    path = f"/api/known-speakers/{_path_id(args.speaker_id)}"
+    return _print_voices(args, json.loads(call("PATCH", path, json_body={"name": args.name})))
+
+
+def cmd_voices_forget(args) -> int:
+    if bool(args.speaker_id) == args.all:
+        raise CliError("Give a voice id, or --all", usage=True)
+    path = "/api/known-speakers" + ("" if args.all else f"/{_path_id(args.speaker_id)}")
+    data = json.loads(call("DELETE", path))
+    if not args.json:
+        print("The saved voice data was deleted.")
+    return _print_voices(args, data)
+
+
 def cmd_translate(args) -> int:
     # Only transcript text is sent to NVIDIA NIM, never audio. The server answers 503 with the reason if no key is set.
     result = post_json(f"/api/jobs/{_path_id(args.job_id)}/translation", {"language": args.language}, timeout=900)
@@ -1329,6 +1490,9 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mark-unsure", action="store_true",
                         help="Record the words the model was unsure of (shown in History and in --json segments, "
                              "not in exported files)")
+    parser.add_argument("--batched", action="store_true",
+                        help="Decode faster-whisper parts in batches: can be faster on long recordings, always uses "
+                             "voice detection and may be less accurate")
 
 
 def _positive_seconds(value: str) -> float:
@@ -1365,6 +1529,13 @@ def _int_in_range(low: int, high: int | None = None):
     return parse
 
 
+def _folder_name(value: str) -> str:
+    try:
+        return folders.clean_folder(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def _retention_days(value: str) -> int | str:
     return "off" if value == "off" else _int_in_range(1, MAX_RETENTION_DAYS)(value)
 
@@ -1398,6 +1569,7 @@ def _add_rerun_options(parser: argparse.ArgumentParser) -> None:
         pair.add_argument(on, dest=dest, action="store_const", const=on_value, help=f"{text}: on")
         pair.add_argument(off, dest=dest, action="store_const", const=off_value, help=f"{text}: off")
     parser.add_argument("--mark-unsure", action="store_true", help="Record the words the model was unsure of")
+    parser.add_argument("--batched", action=argparse.BooleanOptionalAction, help="Batched decoding")
 
 
 def _format_option(parser: argparse.ArgumentParser, default: str = "txt") -> None:
@@ -1453,7 +1625,35 @@ def build_parser() -> argparse.ArgumentParser:
                             help=f"Whole-command budget in seconds (default: {DEFAULT_TIMEOUT})")
     transcribe.add_argument("--diarize", action="store_true",
                             help="Label speakers (local pyannote). Needs HF_TOKEN on the server; files are not split")
+    transcribe.add_argument("--folder", type=_folder_name, metavar="NAME",
+                            help="File the transcripts in this History folder; / between levels")
     transcribe.set_defaults(func=cmd_transcribe)
+
+    importer = sub.add_parser("import", help="Add .srt, .vtt or .txt files to History as transcripts without audio")
+    importer.add_argument("files", nargs="+")
+    importer.add_argument("--folder", type=_folder_name, metavar="NAME", help="File them in this History folder")
+    _json_option(importer, "Print the new job ids as JSON")
+    importer.set_defaults(func=cmd_import)
+
+    folder_parser = sub.add_parser("folders", help="List History folders, file jobs in them, or rename one")
+    folder_sub = folder_parser.add_subparsers(dest="folders_command", required=True, metavar="ACTION")
+    folder_list = folder_sub.add_parser("list", help="Every folder, counting its subfolders")
+    _json_option(folder_list)
+    folder_list.set_defaults(func=cmd_folders_list)
+    folder_set = folder_sub.add_parser("set", help="File jobs in a folder; / between levels")
+    folder_set.add_argument("folder", type=_folder_name, metavar="FOLDER")
+    folder_set.add_argument("job_ids", nargs="+", metavar="JOB_ID")
+    _json_option(folder_set)
+    folder_set.set_defaults(func=cmd_folders_set)
+    folder_clear = folder_sub.add_parser("clear", help="Take jobs out of their folder")
+    folder_clear.add_argument("job_ids", nargs="+", metavar="JOB_ID")
+    _json_option(folder_clear)
+    folder_clear.set_defaults(func=cmd_folders_set, folder=None)
+    folder_rename = folder_sub.add_parser("rename", help="Rename a folder and everything under it")
+    folder_rename.add_argument("folder", metavar="FOLDER")
+    folder_rename.add_argument("to", type=_folder_name, metavar="NEW_NAME")
+    _json_option(folder_rename)
+    folder_rename.set_defaults(func=cmd_folders_rename)
 
     batch = sub.add_parser("batch", help="Queue several files and manage the batch")
     batch_sub = batch.add_subparsers(dest="batch_command", required=True, metavar="ACTION")
@@ -1515,6 +1715,7 @@ def build_parser() -> argparse.ArgumentParser:
     jobs_list.add_argument("--search", default=None, metavar="TEXT",
                            help="Only jobs whose file name, speaker names or transcript contain TEXT")
     jobs_list.add_argument("--tag", default=None, help="Only jobs carrying this tag")
+    jobs_list.add_argument("--folder", default=None, help="Only jobs filed in this folder or under it")
     jobs_list.add_argument("--json", action="store_true", help="Print the JSON response instead of a table")
     jobs_list.set_defaults(func=cmd_jobs_list)
     jobs_delete = jobs_sub.add_parser("delete", help="Delete finished jobs and their transcripts")
@@ -1613,6 +1814,31 @@ def build_parser() -> argparse.ArgumentParser:
             action.add_argument("--yes", action="store_true", help="Confirm removing everything")
         _json_option(action)
         action.set_defaults(func=func)
+
+    voices = sub.add_parser("voices", help="Recognise known speakers: opt in and manage saved voices")
+    voices_sub = voices.add_subparsers(dest="voices_command", required=True, metavar="ACTION")
+    for name, func, text in (
+            ("show", cmd_voices_show, "Whether it is on, and the saved voices"),
+            ("on", cmd_voices_on, "Turn it on (stores voice fingerprints, which are biometric data)"),
+            ("off", cmd_voices_off, "Turn it off and delete every stored fingerprint"),
+            ("remember", cmd_voices_remember, "Save the voice behind a speaker label of a job"),
+            ("rename", cmd_voices_rename, "Rename a saved voice"),
+            ("forget", cmd_voices_forget, "Delete one saved voice, or all of them")):
+        action = voices_sub.add_parser(name, help=text)
+        action.set_defaults(func=func)
+        _json_option(action)
+        if name == "off":
+            action.add_argument("--yes", action="store_true", help="Go ahead with deleting")
+        elif name == "remember":
+            action.add_argument("job_id")
+            action.add_argument("label", help='The speaker label, for example "Speaker 1"')
+            action.add_argument("name")
+        elif name == "rename":
+            action.add_argument("speaker_id")
+            action.add_argument("name")
+        elif name == "forget":
+            action.add_argument("speaker_id", nargs="?")
+            action.add_argument("--all", action="store_true", help="Delete every saved voice and fingerprint")
 
     translate = sub.add_parser(
         "translate", help="Translate a finished transcript (sends transcript text to NVIDIA NIM)",

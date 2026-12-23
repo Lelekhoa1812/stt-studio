@@ -41,6 +41,9 @@ class JobControl:
         self._cancelled = threading.Event()
         self.audio_damaged = False  # set when part of the recording could not be decoded
         self.mark_unsure = False  # the request asks for the words the model doubted
+        self.batched = False  # the request asks for faster-whisper's batched pipeline
+        self.sparse: list[tuple[float, float]] = []  # stretches of speech with suspiciously little text
+        self.heard_speech = False
         self.on_segment: Callable[[dict[str, Any], float], None] | None = None
         self.on_part: Callable[[], None] | None = None
 
@@ -251,6 +254,8 @@ class JobStore:
             # Incremental auto-vacuum lets deletions return space to the filesystem; it only applies to new files.
             self._conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
             self._conn.execute("PRAGMA journal_mode = WAL")
+            # Deleted rows are overwritten, so a forgotten voice fingerprint does not linger in free pages.
+            self._conn.execute("PRAGMA secure_delete = ON")
             try:
                 self._migrate()
             except BaseException:
@@ -343,9 +348,10 @@ class JobStore:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return _job_from_row(row) if row is not None else None
 
-    def list_jobs(self, limit: int, offset: int, query: str = "", tag: str = "") -> tuple[list[Job], int]:
+    def list_jobs(self, limit: int, offset: int, query: str = "", tag: str = "",
+                  folder: str = "") -> tuple[list[Job], int]:
         """Jobs without segments, newest first. `query` keeps those whose file name, speaker names or text hold it,
-        and `tag` those carrying exactly that label."""
+        `tag` those carrying exactly that label, and `folder` those filed in it or under it."""
         wanted = fold(query)
         clauses, values = [], []
         if wanted:
@@ -354,6 +360,9 @@ class JobStore:
         if tag:
             clauses.append("EXISTS (SELECT 1 FROM json_each(jobs.tags) WHERE json_each.value = ?)")
             values.append(tag)
+        if folder:
+            clauses.append("(folder = ? OR substr(folder, 1, ?) = ?)")
+            values.extend((folder, len(folder) + 1, folder + "/"))
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._db() as conn:
             total = conn.execute(f"SELECT COUNT(*) FROM jobs{where}", values).fetchone()[0]
@@ -367,6 +376,20 @@ class JobStore:
                                 "GROUP BY tag ORDER BY tag COLLATE NOCASE").fetchall()
         return [{"tag": row["tag"], "count": row["count"]} for row in rows]
 
+    def folder_counts(self) -> list[tuple[str, int]]:
+        """Each folder that has a transcript directly in it, with how many."""
+        with self._db() as conn:
+            return [(row[0], row[1]) for row in conn.execute(
+                "SELECT folder, COUNT(*) FROM jobs WHERE folder IS NOT NULL GROUP BY folder")]
+
+    def rename_folders(self, renamed: dict[str, str]) -> int:
+        """Move the transcripts of each folder to its new name in one transaction. Returns how many moved."""
+        cases = " ".join("WHEN ? THEN ?" for _ in renamed)
+        marks = ", ".join("?" * len(renamed))
+        with self._db() as conn, conn:  # one statement, so a swap of names cannot move a row twice
+            return conn.execute(f"UPDATE jobs SET folder = CASE folder {cases} END WHERE folder IN ({marks})",
+                                [value for pair in renamed.items() for value in pair] + list(renamed)).rowcount
+
     def get_setting(self, key: str) -> Any:
         with self._db() as conn:
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
@@ -375,6 +398,18 @@ class JobStore:
     def set_setting(self, key: str, value: Any) -> None:
         with self._db() as conn, conn:
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, json.dumps(value)))
+
+    def filter_voiceprints(self, keep: Callable[[dict, dict], dict]) -> None:
+        """Replace each job's voice fingerprints with `keep(fingerprints, speaker_names)` and purge the removed ones."""
+        with self._db() as conn, conn:
+            rows = conn.execute("SELECT id, speaker_embeddings, speaker_names FROM jobs "
+                                "WHERE speaker_embeddings != '{}'").fetchall()
+            for row in rows:
+                voices = json.loads(row["speaker_embeddings"])
+                kept = keep(voices, json.loads(row["speaker_names"]))
+                if len(kept) != len(voices):
+                    conn.execute("UPDATE jobs SET speaker_embeddings = ? WHERE id = ?", (json.dumps(kept), row["id"]))
+        self._reclaim()  # empties the write-ahead log, which still holds the old values
 
     def audio_older_than(self, cutoff: float) -> list[str]:
         """Ids of finished jobs created before `cutoff` that still have a kept recording."""

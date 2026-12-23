@@ -235,7 +235,7 @@ def _catalog_entries():
 
 def test_every_catalog_entry_declares_controls_emits_cancellation_and_size():
     entries = _catalog_entries()
-    assert len(entries) == 25
+    assert len(entries) == 26
     for _family, model in entries:
         assert set(model["controls"]) == CONTROL_KEYS, model["id"]
         assert all(isinstance(value, bool) for value in model["controls"].values()), model["id"]
@@ -380,7 +380,7 @@ def test_model_cache_lists_every_catalog_entry_with_cached_flag_and_bytes(monkey
     body = client.get("/api/models/cache").json()
     ids = [entry["id"] for entry in body["models"]]
     assert ids == [model["id"] for model in app_module.MODEL_CATALOG]
-    assert len(ids) == len(set(ids)) == 25
+    assert len(ids) == len(set(ids)) == 26
     entries = {entry["id"]: entry for entry in body["models"]}
     assert entries["small"] == {"id": "small", "cached": True, "sizeBytes": 100}
     # A partial download is not cached, but its bytes are still on disk.

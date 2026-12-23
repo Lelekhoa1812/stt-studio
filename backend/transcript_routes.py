@@ -136,5 +136,8 @@ def register_transcript_routes(api: FastAPI, find_job: Callable[[str], Any]) -> 
         """Render the segments in the request, so an unsaved edit can be exported. Nothing is stored."""
         fmt = _known_format(request.format)
         rows = [segment.model_dump(exclude_none=True) for segment in request.segments]
-        body = exporters.render(rows, fmt, title=request.title, cancelled=request.cancelled)
+        try:
+            body = exporters.render(rows, fmt, title=request.title, cancelled=request.cancelled)
+        except ValueError as exc:  # subtitles of a transcript without times
+            raise HTTPException(422, str(exc)) from None
         return download_response(body, exporters.MEDIA_TYPES[fmt], request.title, fmt)

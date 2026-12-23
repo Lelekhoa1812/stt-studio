@@ -290,6 +290,8 @@ select option, select optgroup { background: var(--panel); color: var(--text); }
 .speaker-name-field > span:first-child { font-size: 13px; color: var(--soft); min-width: 74px; }
 .speaker-name-field input { flex: 1 1 130px; }
 .voice-samples { display: flex; gap: 4px; }
+.voice-note { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+button.voice-note { flex-basis: auto; }
 .voice-samples .button-secondary { padding: 0 9px; }
 .segments-list { position: relative; overflow-y: auto; flex: 1 1 0; min-height: 200px; padding: 4px 10px 12px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .segment-row { display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; gap: 8px; padding: 8px 6px; border-bottom: 1px solid var(--line); border-radius: 6px; content-visibility: auto; contain-intrinsic-size: auto 48px; }
@@ -638,3 +640,10 @@ html { scroll-padding-bottom: 96px; }
   .radix-switch { position: relative; }
   .radix-switch::after { content: ''; position: absolute; inset: -11px -3px; }
 }
+
+/* History folders */
+.history-folder { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.folder-editor { display: flex; flex: 1 1 240px; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; color: var(--muted); }
+.folder-editor input { flex: 1 1 140px; min-width: 0; max-width: 260px; height: 36px; padding: 0 10px; border: 1px solid var(--control); border-radius: 7px; background: var(--inset); color: var(--text); font-size: 13px; }
+.folder-editor > p { flex-basis: 100%; margin: 0; }
+@media (max-width: 600px), (pointer: coarse) { .folder-editor input { height: 44px; } }

@@ -17,6 +17,7 @@ type Props = {
   translate: boolean; onTranslate: (value: boolean) => void
   keepAudio: boolean; onKeepAudio: (value: boolean) => void
   markUnsure: boolean; canMarkUnsure: boolean; onMarkUnsure: (value: boolean) => void
+  batched: boolean; canBatch: boolean; onBatched: (value: boolean) => void
   labelSpeakers: boolean; speakerSupport: SpeakerSupport; onLabelSpeakers: (value: boolean) => void
   onAddModel: (id: string) => boolean
   disabled: boolean; offline: boolean; loaded: boolean; loading: boolean; onLoad: () => void
@@ -44,12 +45,13 @@ function PublisherMark({ model }: { model?: Model }) {
 
 const computeLabel = (type: string) => type === 'int8' ? 'Int8 · less memory' : type === 'float16' ? 'Float16 · faster on NVIDIA GPUs' : type
 
-export function ConfigPanel({ settings, onChange, models, computeTypes, languages, beamMax, languageHint, onLanguage, translate, onTranslate, keepAudio, onKeepAudio, markUnsure, canMarkUnsure, onMarkUnsure, labelSpeakers, speakerSupport, onLabelSpeakers, onAddModel, disabled, offline, loaded, loading, onLoad }: Props) {
+export function ConfigPanel({ settings, onChange, models, computeTypes, languages, beamMax, languageHint, onLanguage, translate, onTranslate, keepAudio, onKeepAudio, markUnsure, canMarkUnsure, onMarkUnsure, batched, canBatch, onBatched, labelSpeakers, speakerSupport, onLabelSpeakers, onAddModel, disabled, offline, loaded, loading, onLoad }: Props) {
   const { model, compute, language, beam, vad, prompt } = settings
   const [filter, setFilter] = useState(''), [customId, setCustomId] = useState('')
   const selected = models.find(item => item.id === model)
   const caps = capabilitiesOf(selected)
   const autoOnly = caps.languageHint === 'auto'
+  const batching = batched && canBatch
   const shown = useMemo(() => { const term = filter.trim().toLowerCase(); if (!term) return models; return models.filter(item => item.id === model || [item.name, item.family, item.publisher, item.runtime, item.id].some(value => String(value ?? '').toLowerCase().includes(term))) }, [models, filter, model])
   const addCustom = () => { if (onAddModel(customId.trim())) setCustomId('') }
   return <div className="panel config-panel">
@@ -65,12 +67,13 @@ export function ConfigPanel({ settings, onChange, models, computeTypes, language
       <div className="speaker-option"><label className="speaker-option-label"><input type="checkbox" checked={translate && caps.translation} disabled={disabled || !caps.translation} onChange={e => onTranslate(e.target.checked)} aria-describedby="translate-hint"/><strong>Translate to English</strong></label><small id="translate-hint">{caps.translation ? 'Writes English text from speech in another language. Runs on this Mac.' : 'This model cannot translate. Choose Small, Medium or Large v3.'}</small></div>
       <SpeakerLabelOption checked={labelSpeakers} support={speakerSupport} disabled={disabled} onChange={onLabelSpeakers}/>
       <div className="speaker-option"><label className="speaker-option-label"><input type="checkbox" checked={markUnsure && canMarkUnsure} disabled={disabled || !canMarkUnsure} onChange={e => onMarkUnsure(e.target.checked)} aria-describedby="unsure-hint"/><strong>Mark words to check</strong></label><small id="unsure-hint">{canMarkUnsure ? 'Lists words the model was unsure of under each line. Transcription is a little slower.' : 'This model cannot mark words. Choose a faster-whisper model.'}</small></div>
+      <div className="speaker-option"><label className="speaker-option-label"><input type="checkbox" checked={batching} disabled={disabled || !canBatch} onChange={e => onBatched(e.target.checked)} aria-describedby="batched-hint"/><strong>Batched mode</strong></label><small id="batched-hint">{canBatch ? 'Can be faster on long recordings. Always skips silence, and may be less accurate. Text and Cancel update every few minutes of audio.' : 'This model cannot run in batches. Choose a faster-whisper model.'}</small></div>
       <div className="speaker-option"><label className="speaker-option-label"><input type="checkbox" checked={keepAudio} disabled={disabled} onChange={e => onKeepAudio(e.target.checked)} aria-describedby="keep-audio-hint"/><strong>Keep the audio in History</strong></label><small id="keep-audio-hint">Stores a copy on this Mac so you can play the saved transcript later. Off, the engine deletes its copy when the run ends.</small></div>
     </div>
     <details className="advanced"><summary><span><Settings2 size={14}/> Advanced options</span><ChevronDown size={14}/></summary><div className="advanced-body">
       {caps.computeTypes && <label className="field"><span className="field-label">Compute type</span><span className="select-wrap"><select value={compute} disabled={disabled} onChange={e => onChange({ compute: e.target.value })}>{computeTypes.map(type => <option key={type} value={type}>{computeLabel(type)}</option>)}</select><ChevronDown size={15}/></span>{compute === 'float16' && <span className="field-hint">Float16 is faster on NVIDIA GPUs and may be slower on Apple Silicon CPU runs.</span>}</label>}
       {caps.beamSize && <label className="field"><span className="field-label">Beam size <b>{beam}</b></span><input type="range" min="1" max={beamMax} value={beam} disabled={disabled} onChange={e => onChange({ beam: Number(e.target.value) })}/><span className="field-hint">Larger beams can improve accuracy, with slower processing.</span></label>}
-      {caps.vad && <label className="toggle-row"><span><strong>Voice activity detection</strong><small>Skip silent sections for faster results.</small></span><Switch.Root checked={vad} disabled={disabled} onCheckedChange={value => onChange({ vad: value })} className="radix-switch" aria-label="Voice activity detection"><Switch.Thumb className="radix-switch-thumb"/></Switch.Root></label>}
+      {caps.vad && <label className="toggle-row"><span><strong>Voice activity detection</strong><small>{batching ? 'Batched mode always uses it.' : 'Skip silent sections for faster results.'}</small></span><Switch.Root checked={vad || batching} disabled={disabled || batching} onCheckedChange={value => onChange({ vad: value })} className="radix-switch" aria-label="Voice activity detection"><Switch.Thumb className="radix-switch-thumb"/></Switch.Root></label>}
       {caps.initialPrompt && <label className="field prompt-field"><span className="field-label">Vocabulary hint <em>optional</em> <span className="prompt-count">{prompt.length} / {PROMPT_MAX}</span></span><textarea value={prompt} maxLength={PROMPT_MAX} disabled={disabled} onChange={e => onChange({ prompt: e.target.value })} placeholder="Names, technical terms, or phrases to recognise…" rows={2}/></label>}
       <div className="field custom-model-field"><span className="field-label">Custom model repository</span><div className="custom-model-input"><input aria-label="Custom model repository" value={customId} disabled={disabled} onChange={e => setCustomId(e.target.value)} placeholder="owner/model (CTranslate2 Whisper)"/><button type="button" className="button-secondary" disabled={disabled || !customId.trim()} onClick={addCustom}>Add</button></div><span className="field-hint">Downloads on demand. The repository must contain a CTranslate2 Whisper model.</span></div>
     </div></details>
