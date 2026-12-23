@@ -364,12 +364,23 @@ def _is_prose(line: str, words_needed: int) -> bool:
     return len(words) >= words_needed and any(not (word.istitle() or word.isupper()) for word in words)
 
 
+def _already_in(line: str, language: str) -> bool:
+    """Whether a line is mostly in the target language's script already, so leaving it unchanged is right."""
+    script = _SCRIPTS.get(language)
+    letters = [ch for ch in line if ch.isalpha()]
+    if not script or not letters or sum(bool(script.search(ch)) for ch in letters) * 2 <= len(letters):
+        return False
+    kana = any("\u3040" <= ch <= "\u30ff" for ch in line)  # kanji alone could be Chinese
+    return kana if language == "Japanese" else not (kana and language in ("Chinese", "Cantonese"))
+
+
 def _check_translation(sources: list[str], text: str, language: str, same_language: bool) -> None:
     """Refuse a reply that left the lines as they were. Live models have answered whole batches in English."""
     pairs = list(zip(sources, _numbered_reply(text, len(sources))))
     script = _SCRIPTS.get(language)
     foreign = [reply for source, reply in pairs if script and _is_prose(source, 2)]
-    untouched = [_norm(source) == _norm(reply) for source, reply in pairs if not same_language and _is_prose(source, 3)]
+    untouched = [_norm(source) == _norm(reply) for source, reply in pairs
+                 if not same_language and _is_prose(source, 3) and not _already_in(source, language)]
     if sum(not script.search(reply) for reply in foreign) * 2 > len(foreign) or sum(untouched) * 2 > len(untouched):
         raise NimRequestError(None, f"NVIDIA NIM did not translate the text into {language}. Try again.", model_fault=True)
 

@@ -248,3 +248,14 @@ def test_licence_notices_ship_with_the_web_app():
     notices = (ROOT / "frontend/public/THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
     for name in [*json.loads((ROOT / "frontend/package.json").read_text())["dependencies"], "scheduler"]:
         assert re.search(rf"^{re.escape(name)} \d", notices, re.MULTILINE), name
+
+
+def test_lines_already_in_the_target_language_may_stay_as_they_are():
+    from backend import nim
+    japanese = ["今日は配送の予定を確認します。", "倉庫の在庫が二つ足りません。", "昼までに業者へ電話します。"]
+    english = "We will review the delivery schedule today."
+    reply = "\n".join(f"<<{n}>> {line}" for n, line in enumerate(japanese + ["今日は配送予定を確認します。"], 1))
+    nim._check_translation(japanese + [english], reply, "Japanese", False)
+    with pytest.raises(nim.NimRequestError):  # Chinese kept as it was is not Japanese
+        chinese = ["今天我们要检查交货时间表。"] * 3
+        nim._check_translation(chinese, "\n".join(f"<<{n}>> {line}" for n, line in enumerate(chinese, 1)), "Japanese", False)
