@@ -345,6 +345,11 @@ Use `--diarize` (CLI) or `diarize=true` (API) only when the user wants to know w
   spurious speakers. Forcing a speaker count was tested and made the two-person split worse, so
   it is not offered.
 
+- **Known speakers** (off by default): `voices on` stores voice fingerprints, which are biometric
+  data, on this machine. `voices remember JOB_ID "Speaker 1" NAME` saves a voice, and later diarized
+  jobs may name it. Turn it on only when the user asks. A recognised name is a guess: say so.
+  `voices off --yes` deletes every stored fingerprint.
+
 ## AI summaries and action items (optional)
 
 `POST /api/jobs/{id}/ai` with `{"mode": "summary"}` or `{"mode": "action_items"}` asks NVIDIA NIM

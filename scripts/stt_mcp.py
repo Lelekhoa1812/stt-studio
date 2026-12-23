@@ -150,7 +150,9 @@ def get_transcript(args: dict) -> dict:
         speaker = names.get(row.get("speaker") or "") or row.get("speaker")
         label = f"{speaker}: " if speaker else ""
         lines.append(f"[{_clock(row.get('start'))}] {label}{str(row.get('text') or '').strip()}")
-    return {**_job_view(job), **_page("\n".join(lines), args["offset"], args["max_chars"])}
+    warnings = [w["message"] for w in (job.get("info") or {}).get("warnings") or [] if w.get("message")]
+    return {**_job_view(job), **({"warnings": warnings} if warnings else {}),
+            **_page("\n".join(lines), args["offset"], args["max_chars"])}
 
 
 def transcribe_file(args: dict) -> dict:
