@@ -192,6 +192,17 @@ def test_qwen_live_caption_uses_saved_vocabulary_terms(monkeypatch, data_dir):
     assert all(call.get("system_prompt") == "Kubernetes" for call in fake.calls)
 
 
+def test_qwen_live_caption_applies_saved_fixes(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, fake = _mlx_client()
+    assert client.put("/api/vocabulary", json={"replacements": [{"from": "mlx", "to": "MLX"}]}).status_code == 200
+    response = client.post("/api/live", files={"file": ("live.wav", io.BytesIO(b"audio"), "audio/wav")},
+                           data={"model": MLX_MODEL})
+    assert response.status_code == 200, response.text
+    assert response.json()["segments"][0]["text"] == "hello from MLX"
+    assert fake.calls
+
+
 def test_qwen_openai_prompt_reaches_the_model(monkeypatch, data_dir):
     _media_tools(monkeypatch)
     monkeypatch.setattr(app_module, "_model_is_cached", lambda repository: True)
