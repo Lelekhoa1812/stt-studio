@@ -132,7 +132,7 @@ export default function App() {
               onTranslate={options.changeTranslate} keepAudio={keepAudio} onKeepAudio={options.setKeepAudio}
               markUnsure={markUnsure} canMarkUnsure={canMarkUnsure} onMarkUnsure={setMarkUnsure}
               batched={batched} canBatch={selectedRuntime === 'faster-whisper'} onBatched={setBatched} labelSpeakers={labelSpeakers}
-              speakerSupport={effectiveSpeakerSupport} onLabelSpeakers={setLabelSpeakers} onAddModel={engine.addCustomModel} disabled={isProcessing}
+              speakerSupport={effectiveSpeakerSupport} onLabelSpeakers={setLabelSpeakers} onAddModel={engine.addCustomModel} disabled={locked}
               offline={health==='offline'} loaded={modelIsLoaded} loading={run.modelLoading} onLoad={()=>void control.loadModel()}/>
             <RunDock messages={!historyOpen&&alerts} pollingPaused={run.pollingPaused} busy={run.busy} engineBusy={engine.engineBusy} locked={locked}
               hasFile={Boolean(file)} onRun={control.pressRunButton}/>
@@ -159,7 +159,7 @@ export default function App() {
           <section className="extra-column" hidden={historyOpen} aria-label="Vocabulary and models">
             <VocabularyPanel online={health !== 'offline'} termsUsed={Boolean(caps.initialPrompt)}/>
             <KnownSpeakers online={health !== 'offline'}/>
-            <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
+            <ModelStorage models={models} online={health !== 'offline'} busy={locked} onChanged={() => void refresh()}/>
           </section>
         </div>
         <div hidden={historyOpen}>
