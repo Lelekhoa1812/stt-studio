@@ -259,6 +259,19 @@ def test_qwen_openai_uses_saved_vocabulary_terms(monkeypatch, data_dir):
     assert all(call.get("system_prompt") == "A meeting., Kubernetes" for call in fake.calls)
 
 
+def test_qwen_openai_applies_saved_vocabulary_fixes(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    monkeypatch.setattr(app_module, "_model_is_cached", lambda repository: True)
+    client, fake = _mlx_client()
+    assert client.put("/api/vocabulary", json={"replacements": [{"from": "mlx", "to": "MLX"}]}).status_code == 200
+    response = client.post("/v1/audio/transcriptions",
+                           files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                           data={"model": MLX_MODEL})
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "hello from MLX"
+    assert fake.calls
+
+
 def test_models_endpoint_says_qwen_accepts_a_vocabulary_hint():
     client, _ = _mlx_client()
     models = {row["id"]: row for row in client.get("/api/models").json()["models"]}
