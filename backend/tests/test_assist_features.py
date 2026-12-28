@@ -23,6 +23,13 @@ class Manager:
     def snapshot(self):
         return []
 
+    def unload(self):
+        return {"unloaded": [], "loaded_models": []}
+
+    def load(self, model, compute_type, runtime="faster-whisper"):
+        return {"model": model, "compute_type": compute_type, "loaded": True, "runtime": runtime,
+                "warmup": "complete", "device": "cpu"}
+
     def transcribe(self, path, **options):
         self.calls.append(options)
         self.started.set()
@@ -284,6 +291,54 @@ def test_a_rerun_is_refused_while_a_live_caption_is_running(client):
     rerun = client.post(f"/api/jobs/{kept['id']}/rerun")
     assert rerun.status_code == 202, rerun.text
     assert client.get(f"/api/jobs/{rerun.json()['id']}", params={"wait": 10}).json()["status"] == "completed"
+
+
+def test_unload_is_refused_while_a_live_caption_is_running(client):
+    models = client.app.state.models
+    models.release = threading.Event()
+    first: dict[str, object] = {}
+
+    def run():
+        first["response"] = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert models.started.wait(5)
+        busy = client.post("/api/models/unload")
+        assert busy.status_code == 409, busy.text
+        assert "transcription is running" in busy.json()["detail"]
+    finally:
+        models.release.set()
+        worker.join(5)
+    assert first["response"].status_code == 200
+    models.release = None
+    models.started.clear()
+    assert client.post("/api/models/unload").status_code == 200
+
+
+def test_load_is_refused_while_a_live_caption_is_running(client):
+    models = client.app.state.models
+    models.release = threading.Event()
+    first: dict[str, object] = {}
+
+    def run():
+        first["response"] = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert models.started.wait(5)
+        busy = client.post("/api/models/load", json={"model": "tiny", "compute_type": "int8"})
+        assert busy.status_code == 409, busy.text
+        assert "transcription is running" in busy.json()["detail"]
+    finally:
+        models.release.set()
+        worker.join(5)
+    assert first["response"].status_code == 200
+    models.release = None
+    models.started.clear()
+    assert client.post("/api/models/load", json={"model": "tiny", "compute_type": "int8"}).status_code == 200
 
 
 def test_a_transcript_is_translated_line_by_line_and_saved_per_language(client, monkeypatch):

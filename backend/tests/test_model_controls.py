@@ -667,6 +667,33 @@ def test_delete_is_refused_while_the_model_is_loaded_and_a_job_runs(monkeypatch,
     assert client.delete("/api/models/cache/tiny").json()["deleted"] is True
 
 
+def test_delete_is_refused_while_the_model_is_loaded_and_a_live_caption_runs(monkeypatch, tmp_path):
+    _media_tools(monkeypatch, duration=2.0)
+    cache = _use_cache(monkeypatch, tmp_path)
+    tiny = _cached_model(cache, "Systran/faster-whisper-tiny")
+    model = PausingWhisper()
+    client = _pausing_client(model)
+    first: dict[str, object] = {}
+
+    def run():
+        first["response"] = client.post("/api/live", files={"file": ("live.wav", io.BytesIO(b"audio"), "audio/wav")},
+                                        data={"model": "tiny"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert _wait_for(lambda: model.paused.is_set())
+        refused = client.delete("/api/models/cache/tiny")
+        assert refused.status_code == 409
+        assert "transcription is running" in refused.json()["detail"]
+        assert tiny.is_dir()
+    finally:
+        model.resume.set()
+        worker.join(5)
+    assert first["response"].status_code == 200
+    assert client.delete("/api/models/cache/tiny").json()["deleted"] is True
+
+
 def test_delete_of_another_model_is_allowed_while_a_job_runs(monkeypatch, tmp_path):
     _media_tools(monkeypatch, duration=2.0)
     cache = _use_cache(monkeypatch, tmp_path)

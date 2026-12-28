@@ -143,7 +143,7 @@ JSON body:
 and runs a one-second silent warmup. Returns `{"model", "compute_type", "loaded": true,
 "runtime", "warmup": "complete", "device"}`. A failed download or load returns `503`. The call
 can take minutes on a cold model and runs in the worker thread pool, so health checks stay
-responsive.
+responsive. `409` if a job or a live caption is running.
 
 ## POST /api/models/unload
 
@@ -155,7 +155,7 @@ runtime was used.
  "loaded_models": []}
 ```
 
-`409` if a job is running. Model swaps release the previous model automatically.
+`409` if a job or a live caption is running. Model swaps release the previous model automatically.
 
 ## GET /api/models/cache
 
@@ -178,7 +178,7 @@ Catalog ids that contain a slash (MLX repositories) work in the path unchanged.
 ```
 
 `deleted` is `false` when nothing was cached. Errors: `404` for an id outside the catalog; `409` while a job is
-queued or running for that model, while a transcription is running on that model when it is loaded, or while a
+queued or running for that model, while that model is loaded and a job or live caption is running, or while a
 model is being loaded; `422` if the folder would resolve outside the model cache.
 
 ## POST /api/probe
@@ -633,10 +633,10 @@ Most error bodies are `{"detail": "<message>"}`. Validation errors (422 from a b
 | `400` | Malformed `Content-Length` on an upload |
 | `403` | Non-loopback peer, non-loopback `Host`, or non-local `Origin` on a mutation |
 | `404` | Unknown job or batch id, or one that was deleted |
-| `409` | Export before completion, export of a failed job, unload while running, cancel after completion, delete while queued or running, AI mode before the job completes |
+| `409` | Export before completion, export of a failed job, unload or load while a job or live caption is running, cancel after completion, delete while queued or running, AI mode before the job completes |
 | `413` | Upload over the configured byte limit |
 | `422` | Invalid model/runtime/compute type/`beam_size`/format/language length, empty upload, undecodable media, a file with no audio track, `wait` outside 0–60, `diarize=true` when speaker labels are unavailable or the runtime does not offer them |
-| `429` | Another job or batch is active |
+| `429` | Another job or batch is active, or a live caption is running |
 | `502` | AI mode: NVIDIA NIM refused every key, returned an error, or was unreachable |
 | `503` | Model could not be downloaded, loaded or warmed; local job storage is unavailable (the body names no paths); or an AI mode was requested with no NVIDIA key configured |
 

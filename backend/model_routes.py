@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from backend import diarization
+from backend.request_checks import live_caption_running
 
 
 class LoadRequest(BaseModel):
@@ -60,10 +61,13 @@ def register_model_routes(api: FastAPI, deps: ModelDeps) -> None:
                 "custom_model_runtime": "CTranslate2 / faster-whisper",
                 "custom_model_help": "Custom Hugging Face repositories must contain a compatible CTranslate2 Whisper model."}
 
+    def transcription_running() -> bool:
+        return live_caption_running(api) or any(j.status == "running" for j in api.state.jobs.values())
+
     @api.post("/api/models/unload")
     def unload_models():
         with api.state.jobs_lock:
-            if any(j.status == "running" for j in api.state.jobs.values()):
+            if transcription_running():
                 raise HTTPException(409, "A transcription is running; wait for it or cancel it before unloading")
         diarization.stop_diarizer()
         return api.state.models.unload()
@@ -95,7 +99,7 @@ def register_model_routes(api: FastAPI, deps: ModelDeps) -> None:
             raise HTTPException(422, str(exc)) from None
         with api.state.jobs_lock:
             jobs = list(api.state.jobs.values())
-            running = any(j.status == "running" for j in jobs)
+            running = transcription_running()
             # A queued job for this model would download into the folder as it is removed.
             wanted = any(j.model == model_id and j.status in ("queued", "running") for j in jobs)
             loaded = any(entry["model"] == model_id for entry in api.state.models.snapshot())
@@ -121,7 +125,7 @@ def register_model_routes(api: FastAPI, deps: ModelDeps) -> None:
         runtime, compute_type = deps.validate_model_settings(request.model, request.compute_type, 1, request.runtime,
                                                              available_runtimes=runtimes())
         with api.state.jobs_lock:
-            if any(j.status == "running" for j in api.state.jobs.values()):
+            if transcription_running():
                 raise HTTPException(409, "A transcription is running; wait for it or cancel it before loading a model")
         try:
             return api.state.models.load(request.model, compute_type, runtime)
