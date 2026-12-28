@@ -36,7 +36,7 @@ from backend.job_store import (DEFAULT_BEAM_SIZE, DEFAULT_MODEL, INTERRUPTED_MES
                                JobCancelled, JobControl, JobStore, StorageError, _data_dir, _data_dir_label,
                                _file_size)
 from backend.model_catalog import (MODEL_CATALOG_PATH, RUNTIME_CAPABILITIES, MLX_LANGUAGE_NAMES, MLX_LANGUAGE_CODES,  # noqa: F401
-                                   model_capabilities, _MODEL_SIZES, _load_model_catalog, MODEL_CATALOG,
+                                   model_capabilities, accepts_prompt, _MODEL_SIZES, _load_model_catalog, MODEL_CATALOG,
                                    MODEL_CATALOG_BY_ID, MODEL_ALIASES, KNOWN_MODELS, COMPUTE_TYPES,
                                    WHISPER_LANGUAGE_CODES, _model_is_cached, _cache_folder, _shared_blobs,
                                    _folder_bytes, _remove_model_folder)
@@ -51,10 +51,10 @@ from backend.runtimes import (_model_factory, _note_transcribed_part, _TimelineC
                               FasterWhisperAdapter, _mlx_audio_available, _mlx_snapshot, _mlx_loader, _mlx_to_array,
                               _mlx_rows, _MlxInstance, MlxAudioAdapter, _default_adapters, ModelBusy, _with_offset,
                               _take_language, _chunk_meta, ModelManager, _release_accelerator_cache)
-from backend.request_checks import (MAX_INITIAL_PROMPT_CHARS, _download_error, _public_error, _require_audio,  # noqa: F401
-                                    _normalize_language, _require_model_language, _normalize_task,
+from backend.request_checks import (LIVE_CAPTION_BUSY, MAX_INITIAL_PROMPT_CHARS, _download_error, _public_error,  # noqa: F401
+                                    _require_audio, _normalize_language, _require_model_language, _normalize_task,
                                     _check_initial_prompt, AcceptedControls, _accept_controls, _require_diarization,
-                                    _run_diarization, _spoken_language, _validate_model_settings)
+                                    _run_diarization, _spoken_language, _validate_model_settings, live_caption_running)
 from backend.uploads import (_PLAYLIST_STARTS, _is_playlist, _store_upload, _LIVE_UPLOADS, _LIVE_UPLOADS_LOCK,  # noqa: F401
                              _track_upload, _untrack_upload, _descriptor_path, _process_has_open, _owner_is_gone,
                              _sweep_stale_temp_files)
@@ -119,6 +119,7 @@ API_ENDPOINTS = (
     {"method": "DELETE", "path": "/api/jobs/{job_id}", "purpose": "Delete a finished job, its transcript and any kept audio (409 while queued or running)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/cancel", "purpose": "Cancel a queued or running job (partial text is kept)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/ai", "purpose": "Summary or action items for a finished job via NVIDIA NIM; sends transcript text only (503 without a key). Modes summary, action_items, and the quote-checked summary_cited, action_items_cited and speaker_names (items carry a quote, start time and segment_id; unverifiable items are dropped and counted)"},
+    {"method": "POST", "path": "/api/jobs/{job_id}/ai/cancel", "purpose": "Stop a running AI mode for this job and do not save its result"},
     {"method": "POST", "path": "/api/jobs/{job_id}/speaker-log", "purpose": "Suggest speaker names from a meeting bot speaking log, e.g. {\"events\": [{\"t\": 1.5, \"name\": \"Priya\", \"active\": true}]}; returns {\"suggestions\": {\"Speaker 1\": \"Priya\"}} and saves nothing"},
     {"method": "GET", "path": "/api/known-speakers", "purpose": "Whether known speakers are recognised (off by default) and the saved names; voice fingerprints are never returned"},
     {"method": "PUT", "path": "/api/known-speakers/enabled", "purpose": "Set {\"enabled\": true|false}; fingerprints are biometric data kept only on this computer, and turning it off deletes them all"},
@@ -157,6 +158,7 @@ API_ENDPOINTS = (
     {"method": "PUT", "path": "/api/vocabulary", "purpose": "Replace them, e.g. {\"terms\": [\"Kubernetes\"], \"replacements\": [{\"from\": \"cube ernetes\", \"to\": \"Kubernetes\"}]}"},
     {"method": "POST", "path": "/api/live", "purpose": "Words in a short piece (up to 60 s) of a recording still being made; nothing is saved (429 while a job runs)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/translation", "purpose": "Translate a finished transcript, e.g. {\"language\": \"fr\"}, via NVIDIA NIM; sends transcript text only (503 without a key)"},
+    {"method": "POST", "path": "/api/jobs/{job_id}/translation/cancel", "purpose": "Stop a running translation for this job and do not save its result"},
     {"method": "POST", "path": "/v1/audio/transcriptions", "purpose": "OpenAI-compatible transcription: waits for the result and saves nothing; downloaded models only"},
     {"method": "POST", "path": "/v1/audio/translations", "purpose": "OpenAI-compatible translation into English"},
     {"method": "GET", "path": "/v1/models", "purpose": "OpenAI-compatible list of downloaded models"},
@@ -203,7 +205,9 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
     api.state.store = JobStore(_data_dir())
     api.state.audio = AudioStore(api.state.store.data_dir)
     api.state.jobs_lock = threading.Lock()
+    api.state.captioning = threading.Lock()  # held while a live caption is transcribing
     api.state.ai_in_flight = set()  # (job id, mode) pairs with a NIM call running
+    api.state.ai_cancelled = set()  # (job id, mode) pairs the caller asked to stop
     api.state.executor = SerialWorker("whisper-job")
     api.state.downloader = SerialWorker("model-wait")  # jobs whose model is still to be downloaded wait here
     api.state.stopping = False
@@ -385,12 +389,13 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 "beam_size": [1, 20],
             },
             "notes": [
-                "The server processes a long recording in parts when it is longer than max_audio_seconds.",
+                "The server processes a long recording in parts when it is longer than max_audio_seconds. Later parts overlap the previous cut.",
                 "task=translate returns English text from a multilingual Whisper model, on this machine. The turbo, distil "
                 "and English-only models cannot translate and are refused.",
                 "Video files are accepted directly; ffmpeg extracts the audio track.",
                 "On the mlx-audio runtime, Parakeet times each sentence. Qwen3-ASR gives no times, so it is cut at "
-                "pauses and its times are approximate (info.warnings says so). Neither offers speaker labels.",
+                "pauses and its times are approximate (info.warnings says so). Neither offers speaker labels. "
+                "Qwen3-ASR accepts a vocabulary hint; Parakeet does not.",
                 "diarize=true adds speaker labels (pyannote, local). It needs HF_TOKEN and the diarizer "
                 "environment, runs after transcription, and a failure keeps the transcript with a reason in "
                 "info.diarization. Speaker numbering is per job, so do not split a file when diarizing.",
@@ -488,7 +493,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 job.control.on_part = lambda: checkpoint_segments(job, force=True)
                 saved = vocabulary.load(api.state.store)
                 prompt = job.initial_prompt
-                if job.runtime == "faster-whisper":
+                if accepts_prompt(job.model, job.runtime):
                     prompt = vocabulary.hint(saved, prompt, MAX_INITIAL_PROMPT_CHARS)
                 rows, info = api.state.models.transcribe(
                     source, model=job.model, compute_type=job.compute_type, language=_spoken_language(job.model, job.language),
@@ -497,15 +502,15 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 # Returned rows are the transcript of record. Earlier checkpoints already saved segments.
                 if job.keep_audio and not job.audio_file:
                     info = {**info, "audio": {"kept": False, "reason": "The recording could not be saved; check disk space."}}
-                if job.runtime == "faster-whisper":
-                    if job.control.batched:
-                        info = {**info, "batched": True}
-                    heard = job.control.heard_speech and any(row.get("text") for row in rows)
-                    if warnings := transcript_checks.warnings_for(
-                            _spoken_language(job.model, job.language), info, job.control.sparse, heard, rows):
-                        info = {**info, "warnings": warnings}
-                elif rows and (MODEL_CATALOG_BY_ID.get(job.model) or {}).get("capabilities", {}).get("approximateTimes"):
-                    info = {**info, "warnings": [transcript_checks.APPROXIMATE_TIMES_WARNING]}
+                if job.runtime == "faster-whisper" and job.control.batched:
+                    info = {**info, "batched": True}
+                heard = job.control.heard_speech and any(row.get("text") for row in rows)
+                warnings = transcript_checks.warnings_for(
+                    _spoken_language(job.model, job.language), info, job.control.sparse, heard, rows)
+                if rows and (MODEL_CATALOG_BY_ID.get(job.model) or {}).get("capabilities", {}).get("approximateTimes"):
+                    warnings = [*warnings, transcript_checks.APPROXIMATE_TIMES_WARNING]
+                if warnings:
+                    info = {**info, "warnings": warnings}
                 if job.control.audio_damaged:
                     info = {**info, "audio_damaged": audio_timeline.DAMAGED_MESSAGE}
                 job.segments, job.info = rows, info
@@ -533,6 +538,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 finish(job, *outcome)
 
     def ensure_job_slot() -> None:
+        if live_caption_running(api):
+            raise HTTPException(429, LIVE_CAPTION_BUSY)
         with api.state.jobs_lock:
             active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
         if active >= MAX_ACTIVE_JOBS:

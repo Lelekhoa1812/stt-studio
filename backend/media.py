@@ -351,8 +351,13 @@ def _find_cut_points(path: Path, duration: float, chunk_seconds: float,
     return cuts
 
 
+def _part_overlap(chunk_seconds: float) -> float:
+    """Seconds of shared audio at each cut, so a word on the boundary is heard in both parts."""
+    return min(2.0, max(0.0, chunk_seconds / 2))
+
+
 def _part_spans(cuts: list[float], duration: float, chunk_seconds: float) -> list[tuple[float, float]]:
-    """Return (start, length) pairs. Each length is at most chunk_seconds and the spans cover the file."""
+    """Return (start, length) pairs. Later parts start before the previous cut; the spans cover the file."""
     points = [0.0]
     for cut in cuts:
         if points[-1] + 1e-3 < cut < duration:
@@ -368,7 +373,14 @@ def _part_spans(cuts: list[float], duration: float, chunk_seconds: float) -> lis
         remaining = end - cursor
         if remaining > 1e-3:
             spans.append((cursor, remaining))
-    return spans
+    if len(spans) < 2:
+        return spans
+    overlap = _part_overlap(chunk_seconds)
+    overlapped = [spans[0]]
+    for start, length in spans[1:]:
+        back = min(overlap, start)
+        overlapped.append((start - back, min(duration - (start - back), length + back)))
+    return overlapped
 
 
 def _read_pipe_bytes(pipe, limit: int) -> tuple[bytes, bool]:

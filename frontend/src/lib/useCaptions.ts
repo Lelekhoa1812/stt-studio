@@ -4,7 +4,7 @@ import { readableError } from '@/lib/errors'
 import { downsample, encodeWav } from '@/lib/wav'
 
 export type CaptionSettings = { model: string; modelName: string; runtime: string; compute: string; language: string; needsDownload: boolean }
-type Reply = { segments: Array<{ start: number; end: number; text: string }> }
+type Reply = { segments: Array<{ start: number; end: number; text: string }>; approximate_times?: boolean }
 
 const EVERY_MS = 4000
 const COMMIT_AFTER = 15  // seconds of audio before the earlier lines are kept and their sound is let go
@@ -17,11 +17,12 @@ type Capture = { chunks: Float32Array[]; start: number; length: number; rate: nu
 export function useCaptions(stream: MediaStream | null, enabled: boolean, settings: CaptionSettings) {
   const [lines, setLines] = useState<string[]>([]), [latest, setLatest] = useState('')
   const [status, setStatus] = useState(''), [error, setError] = useState('')
+  const [approximateTimes, setApproximateTimes] = useState(false)
   const current = useRef(settings)
   current.current = settings
 
   useEffect(() => {
-    setLines([]); setLatest(''); setError(''); setStatus('')
+    setLines([]); setLatest(''); setError(''); setStatus(''); setApproximateTimes(false)
     if (!stream || !enabled) return
     let context: AudioContext, source: MediaStreamAudioSourceNode, processor: ScriptProcessorNode
     try {
@@ -71,8 +72,10 @@ export function useCaptions(stream: MediaStream | null, enabled: boolean, settin
         const response = await fetch('/api/live', { method: 'POST', body, signal: request.signal })
         if (response.status === 429) { setStatus('Paused while another transcription runs.'); capture.sent = 0; return }
         if (!response.ok) throw await responseError(response)
-        const rows = ((await response.json()) as Reply).segments.filter(row => row.text.trim())
+        const reply = (await response.json()) as Reply
+        const rows = reply.segments.filter(row => row.text.trim())
         if (stopped) return
+        setApproximateTimes(reply.approximate_times === true)
         const texts = rows.map(row => row.text.trim()), at = (time: number) => from + Math.round(Math.min(time, seconds) * capture.rate)
         let kept = 0
         if (seconds > COMMIT_AFTER && rows.length > 1) { kept = rows.length - 1; dropBefore(at(rows[kept - 1].end)) }
@@ -91,5 +94,5 @@ export function useCaptions(stream: MediaStream | null, enabled: boolean, settin
     return () => { const running = !stopped; stopped = true; capture.request?.abort(); if (running) release() }
   }, [stream, enabled])
 
-  return { lines, latest, status, error }
+  return { lines, latest, status, error, approximateTimes }
 }

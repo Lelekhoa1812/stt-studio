@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +14,7 @@ from pydantic import BaseModel, Field
 from backend import exporters, nim, vocabulary
 from backend.job_store import StorageError
 from backend.transcript_digest import transcript_digest
-from backend.model_catalog import MLX_LANGUAGE_NAMES
+from backend.model_catalog import MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID, accepts_prompt
 from backend.request_checks import _spoken_language
 
 logger = logging.getLogger("backend.app")
@@ -45,8 +44,12 @@ class TranslationRequest(BaseModel):
     language: str = Field(max_length=12)
 
 
+class TranslationCancelRequest(BaseModel):
+    language: str = Field(max_length=12)
+
+
 def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
-    captioning = threading.Lock()
+    captioning = api.state.captioning
 
     @api.get("/api/vocabulary")
     def read_vocabulary():
@@ -69,13 +72,17 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
         language = deps.normalize_language(language)
         deps.require_model_language(model, runtime, language)
         language = _spoken_language(model, language)
-        accepted = deps.accept_controls(model, runtime, 1, True, None)
+        accepted = deps.accept_controls(model, runtime, 1, True, None, language)
+        language = accepted.language
         with api.state.jobs_lock:
             busy = any(job.status in ("queued", "running") for job in api.state.jobs.values())
         if busy or not captioning.acquire(blocking=False):
             raise HTTPException(429, "Live captions pause while something else is being transcribed")
         path = None
         try:
+            with api.state.jobs_lock:
+                if any(job.status in ("queued", "running") for job in api.state.jobs.values()):
+                    raise HTTPException(429, "Live captions pause while something else is being transcribed")
             path = await deps.store_upload(file, MAX_LIVE_BYTES)
             await asyncio.to_thread(deps.require_audio, [path])
             duration = (await asyncio.to_thread(deps.probe, path)).get("duration_seconds") or 0
@@ -85,7 +92,7 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
             rows, info = await asyncio.to_thread(
                 api.state.models.transcribe, path, model=model, compute_type=compute_type, language=language,
                 beam_size=accepted.beam_size, vad_filter=accepted.vad_filter, task="transcribe", runtime=runtime,
-                initial_prompt=vocabulary.hint(saved, None, deps.max_prompt_chars) if runtime == "faster-whisper" else None,
+                initial_prompt=vocabulary.hint(saved, None, deps.max_prompt_chars) if accepts_prompt(model, runtime) else None,
                 control=None)
         except HTTPException:
             raise
@@ -97,8 +104,12 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
             if path is not None:
                 path.unlink(missing_ok=True)
         rows, _ = vocabulary.apply(saved, rows)
-        return {"segments": [{key: row[key] for key in ("start", "end", "text")} for row in rows],
-                "language": info.get("language")}
+        answer = {"segments": [{key: row[key] for key in ("start", "end", "text")} for row in rows],
+                  "language": info.get("language")}
+        catalog_model = MODEL_CATALOG_BY_ID.get(MODEL_ALIASES.get(model, model))
+        if rows and (catalog_model or {}).get("capabilities", {}).get("approximateTimes"):
+            answer["approximate_times"] = True
+        return answer
 
     @api.post("/api/jobs/{job_id}/translation", responses={
         404: {"description": "Job not found"}, 409: {"description": "Not finished, or already translating"},
@@ -132,18 +143,29 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
             if flight in api.state.ai_in_flight:
                 raise HTTPException(409, "This translation is already running")
             api.state.ai_in_flight.add(flight)
+            api.state.ai_cancelled.discard(flight)
         try:
-            texts, model = nim.translate([row["text"] for row in spoken], language, keys,
-                                         source=MLX_LANGUAGE_NAMES.get(spoken_in or ""))
+            texts, model, usage = nim.translate([row["text"] for row in spoken], language, keys,
+                                                source=MLX_LANGUAGE_NAMES.get(spoken_in or ""),
+                                                cancelled=lambda: flight in api.state.ai_cancelled)
+        except nim.NimCancelled:
+            raise HTTPException(409, "This translation was cancelled") from None
         except nim.NimRequestError as exc:
             raise HTTPException(502, str(exc)) from None
         finally:
             with api.state.jobs_lock:
                 api.state.ai_in_flight.discard(flight)
+        with api.state.jobs_lock:
+            cancelled = flight in api.state.ai_cancelled
+            api.state.ai_cancelled.discard(flight)
+        if cancelled:
+            raise HTTPException(409, "This translation was cancelled")
         items = [{**{key: row[key] for key in ("start", "end", "speaker") if row.get(key) is not None}, "text": text}
                  for row, text in zip(spoken, texts)]
         result = {"mode": "translation", "language": code, "text": "\n".join(texts), "items": items, "model": model,
                   "created_at": time.time(), "source_digest": transcript_digest(rows)}
+        if usage:
+            result["usage"] = usage
         with api.state.jobs_lock:
             job = previous = None
             try:
@@ -161,3 +183,19 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
                     job.ai_results = previous  # memory must not hold what the database does not
                 return {**result, "saved": False, "warning": NOT_SAVED_MESSAGE}
         return result
+
+    @api.post("/api/jobs/{job_id}/translation/cancel", responses={
+        404: {"description": "Job not found"},
+        409: {"description": "This translation is not running"}})
+    def cancel_translation(job_id: str, request: TranslationCancelRequest):
+        """Ask a running translation to stop. A result that arrives after cancel is discarded."""
+        code = request.language.strip().lower()
+        flight = (job_id, f"translation:{code}")
+        with api.state.jobs_lock:
+            job = deps.find_job(job_id)
+            if job is None:
+                raise HTTPException(404, "Job not found")
+            if flight not in api.state.ai_in_flight:
+                raise HTTPException(409, "This translation is not running")
+            api.state.ai_cancelled.add(flight)
+        return {"id": job_id, "language": code, "cancelled": True}

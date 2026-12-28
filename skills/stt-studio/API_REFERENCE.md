@@ -23,6 +23,9 @@ do not expose the port.
 - [GET /api/jobs/{job_id}](#get-apijobsjob_id)
 - [POST /api/jobs/{job_id}/cancel](#post-apijobsjob_idcancel)
 - [POST /api/jobs/{job_id}/ai](#post-apijobsjob_idai)
+- [POST /api/jobs/{job_id}/ai/cancel](#post-apijobsjob_idaicancel)
+- [POST /api/jobs/{job_id}/translation](#post-apijobsjob_idtranslation)
+- [POST /api/jobs/{job_id}/translation/cancel](#post-apijobsjob_idtranslationcancel)
 - [GET /api/jobs/{job_id}/export](#get-apijobsjob_idexport)
 - [DELETE /api/jobs/{job_id}](#delete-apijobsjob_id)
 - [POST /api/batches](#post-apibatches)
@@ -32,6 +35,7 @@ do not expose the port.
 - [GET /api/batches/{batch_id}/export](#get-apibatchesbatch_idexport)
 - [DELETE /api/batches/{batch_id}](#delete-apibatchesbatch_id)
 - [GET /api/storage](#get-apistorage)
+- [History, vocabulary, live captions and OpenAI-compatible routes](#history-vocabulary-live-captions-and-openai-compatible-routes)
 - [Data shapes](#data-shapes)
 - [Errors](#errors)
 - [Environment variables](#environment-variables)
@@ -121,7 +125,7 @@ Only entries with `supported: true` for an installed runtime are listed. A custo
 Each entry also carries:
 
 - `size`: the approximate download size, a string such as `"≈ 480 MB"`, or `null`. It comes from the catalog's `downloadSize`.
-- `controls`: which request fields its runtime applies: `language`, `vad`, `beamSize`, `initialPrompt`, `wordTimestamps`, `diarization`, `hotwords`, `translation`.
+- `controls`: which request fields its runtime applies: `language`, `vad`, `beamSize`, `initialPrompt`, `wordTimestamps`, `diarization`, `hotwords`, `translation`. Qwen3-ASR overrides the MLX runtime default and sets `initialPrompt` true.
 - `emits`: which outputs it produces: `segments`, `wordTimestamps`, `detectedLanguage`.
 - `cancellation`: `true` when a running job can stop inside generation (faster-whisper stops between segments; MLX stops between Parakeet windows or Qwen3-ASR pieces).
 
@@ -202,7 +206,7 @@ ffprobe, and deletes it. Bounded by `max_upload_bytes`.
 When `transcribable` is false, `reason` explains why:
 
 - no audio track — `"The file has no audio track to transcribe."`
-- longer than one decode part — `"This file is longer than max_audio_seconds. The server will process it in parts."`
+- longer than one decode part — `"This file is longer than max_audio_seconds. The server will process it in parts."` Later parts overlap the previous cut so a word on the boundary is kept.
 
 `422` when the file is empty or ffprobe cannot read it.
 
@@ -226,10 +230,11 @@ When `transcribable` is false, `reason` explains why:
 
 `202` response: `{"id": "<uuid>", "status": "queued", "ignored_controls": []}`. A file with no audio track is refused with `422` and `The file has no audio track to transcribe.` before the job is queued.
 
-`ignored_controls` lists, by request field name, the Whisper-only controls the runtime accepted but cannot apply: `beam_size` (any value other than 5), `vad_filter` (when true) and `initial_prompt` (when non-empty). The MLX runtime ignores all three, so an MLX request is accepted rather than refused. The same list appears on every job object, including batch files. Those controls are stored as `NULL` for such a job.
+`ignored_controls` lists, by request field name, the controls the model accepted but cannot apply: `beam_size` (any value other than 5), `vad_filter` (when true), `initial_prompt` (when non-empty), `language` (when the model is auto-detect only), `batched` and `mark_unsure`. Parakeet ignores those when they are requested. Qwen3-ASR applies `initial_prompt` as its system prompt and still ignores beam size, VAD, batched mode and `mark_unsure`. The same list appears on every job object, including batch files. Unused beam size, VAD, prompt and language are stored as `NULL`; ignored `mark_unsure` is stored as false.
 
 One submission runs at a time (`max_active_jobs: 1`). A batch queues its files and the worker runs
-them one after another. A second job or batch returns `429`; the CLI waits and retries. Uploads are
+them one after another. A second job or batch returns `429`; the CLI waits and retries. A job, rerun
+or batch also returns `429` while a live caption is running. Uploads are
 capped at `max_upload_bytes` plus a 1 MiB multipart allowance, enforced before parsing from both
 `Content-Length` and streamed chunks. The file count is checked after the body is accepted.
 
@@ -262,11 +267,12 @@ job reaches `completed`, `failed` or `cancelled`, or when the wait expires.
   "has_audio": false,
   "speaker_names": {},
   "ai_results": [],
+  "ai_running": [],
   "ignored_controls": []
 }
 ```
 
-`ai_results` lists the stored [AI modes](#post-apijobsjob_idai) for the job, one entry per mode (`[]` until one is run). `GET /api/jobs` omits it.
+`ai_results` lists the stored [AI modes](#post-apijobsjob_idai) for the job, one entry per mode (`[]` until one is run). `ai_running` lists the modes still in flight for that job, including `translation:<code>` while a translation is running. `GET /api/jobs` omits both.
 
 Statuses: `queued`, `running`, `completed`, `failed`, `cancelled`. `segments` grows while a job
 runs (a cancelled job keeps what it produced). Finished jobs stay available until deleted, including
@@ -342,11 +348,20 @@ Response `200`:
 
 ```json
 {"mode": "summary", "text": "Overview: the team agreed on a Friday beta.\n- Beta ships on Friday\n- ...",
- "model": "nvidia/nemotron-3-ultra-550b-a55b", "created_at": 1795146600.12}
+ "model": "nvidia/nemotron-3-ultra-550b-a55b", "created_at": 1795146600.12,
+ "usage": {"prompt_tokens": 23, "completion_tokens": 2, "total_tokens": 25}}
 ```
 
 The result is stored in the job's `ai_results`. A repeat request for the same mode replaces the stored
 result for that mode. Stored results survive a server restart and are deleted with the job.
+`usage` is present only when NVIDIA NIM returned readable token counts. It is omitted when the reply
+had none. The counts are not a price.
+
+## POST /api/jobs/{job_id}/ai/cancel
+
+Stops a running AI mode for this job. Body: `{"mode": "summary"}` (same mode names as `/ai`).
+Returns `{"id", "mode", "cancelled": true}`. `409` if that mode is not running, `404` if the job is unknown.
+Cancel closes the in-flight NIM HTTP call. A NIM reply that arrives after cancel is discarded and not saved.
 
 Behaviour and limits:
 
@@ -366,6 +381,27 @@ Behaviour and limits:
 | `422` | Unknown `mode`, empty transcript, or transcript over 150,000 characters (the detail says so) |
 | `502` | NVIDIA NIM refused every configured key, returned an error, or could not be reached (no key or URL in the detail) |
 | `503` | No `NVIDIA_NIM_API_KEY_*` is configured; the detail names the variable |
+
+## POST /api/jobs/{job_id}/translation
+
+Translates a finished transcript line by line. Body: `{"language": "fr"}`. Only transcript text goes to
+NVIDIA NIM. The result is stored in `ai_results` as `mode: "translation"` for that language.
+When NIM returns readable token counts, the result includes `usage` with those counts summed across batches.
+
+| Code | When |
+| --- | --- |
+| `404` | Unknown job id |
+| `409` | The job is not finished, or this language is already being translated |
+| `422` | Unknown language, empty transcript, or transcript over the character limit |
+| `502` | NVIDIA NIM refused, timed out or returned an unusable reply |
+| `503` | No NVIDIA NIM key is configured |
+
+## POST /api/jobs/{job_id}/translation/cancel
+
+Stops a running translation for this job. Body: `{"language": "fr"}`.
+Returns `{"id", "language", "cancelled": true}`. `409` if that language is not being translated, `404` if
+the job is unknown. Cancel closes the in-flight NIM HTTP call. A NIM reply that arrives after cancel is
+discarded and not saved.
 
 ## GET /api/jobs/{job_id}/export
 
@@ -492,6 +528,60 @@ Where results are kept and how much space they take.
 last path component). It is never an absolute path. `bytes` counts the SQLite database and its WAL and
 SHM files; kept audio is counted separately. `free_bytes` is the free space on that disk (`null` if unknown). Set the folder with `WHISPER_DATA_DIR`; the default is `data/` in the repository.
 
+## History, vocabulary, live captions and OpenAI-compatible routes
+
+These routes are listed by `GET /api/capabilities`. They stay on this Mac.
+
+### POST /api/jobs/{job_id}/rerun
+
+Transcribe a kept recording again as a new job. The old transcript stays. Optional multipart fields match `POST /api/jobs`; omitted fields keep the first job's settings. `202` with the new job id. `404` if the job is unknown. `422` if the recording was not kept.
+
+### Tags, folders and import
+
+- `GET /api/tags` returns `{"tags": [{"tag", "count"}, ...]}`. `GET /api/jobs?tag=` filters History.
+- `PUT /api/jobs/{job_id}/tags` with `{"tags": ["Clients"]}` replaces that job's tags. Tags are trimmed, empty values dropped, and a tag longer than 40 characters is `422`.
+- `GET /api/folders` returns `{"folders": [{"folder", "count"}, ...]}`. `GET /api/jobs?folder=` filters History, including subfolders.
+- `POST /api/jobs/folder` with `{"ids": ["…"], "folder": "Clients/Acme"}` files transcripts. `"folder": null` takes them out. Unknown ids are skipped.
+- `POST /api/folders/rename` with `{"folder": "Clients", "to": "Customers"}` renames a folder and everything under it.
+- `POST /api/import` accepts multipart `file` (`.srt`, `.vtt` or `.txt`) and optional `folder`. `201` with the new finished job. Nothing is transcribed.
+
+### Settings, backup and restore
+
+- `GET /api/settings` returns `{"audio_retention_days": N or null}`. `?preview_days=N` adds `would_delete`.
+- `PUT /api/settings` with `{"audio_retention_days": N or null}` sets how long kept recordings stay. Transcripts are not deleted. `0` is refused.
+- `GET /api/backup` downloads History as a zip. `?include_audio=true` adds kept recordings. Voice fingerprints are never included.
+- `POST /api/restore` accepts multipart `file` of a backup zip and adds jobs that are not already in History.
+
+### Vocabulary
+
+- `GET /api/vocabulary` returns `{"terms": [...], "replacements": [{"from", "to"}, ...]}`.
+- `PUT /api/vocabulary` replaces both lists. Terms are a hint for later faster-whisper and Qwen3-ASR jobs and live captions. Parakeet ignores them. Replacements are applied to the finished text. They match whole words in spaced scripts, including Korean, and keep a Korean particle after the word. Japanese, Chinese and Thai match inside a longer run of text. Each term or side is 1–80 characters, at most 200 of each. A bad value is `422`.
+
+### Known speakers
+
+Recognition is off by default. Fingerprints stay in the local database and are never returned.
+
+- `GET /api/known-speakers` returns `{"enabled", "limit", "speakers": [{"id", "name"}, ...]}`.
+- `PUT /api/known-speakers/enabled` with `{"enabled": true|false}`. Turning it off deletes every saved fingerprint.
+- `POST /api/known-speakers` with `{"job_id", "label", "name"}` remembers a voice from a diarized job. `409` if recognition is off or the list is full.
+- `PATCH /api/known-speakers/{speaker_id}` with `{"name"}` renames a saved voice.
+- `DELETE /api/known-speakers/{speaker_id}` forgets one voice. `DELETE /api/known-speakers` forgets every voice.
+- `GET /api/jobs/{job_id}/voices` returns `{"enabled", "labels"}` for labels that can be remembered.
+
+### POST /api/live
+
+Multipart `file` plus optional `model`, `compute_type`, `runtime` and `language`. Returns `{"segments": [{"start","end","text"}], "language"}` and saves nothing. Saved terms are hinted to faster-whisper and Qwen3-ASR, and saved fixes rewrite the caption text. Qwen3-ASR also returns `"approximate_times": true`, and the workspace live captions say those times are approximate. At most 60 seconds and 4 MiB. `429` while a job or another caption is running. `422` for a longer clip or an unknown model. `413` over the byte cap.
+
+### OpenAI-compatible routes
+
+These wait for the result and save nothing. Only downloaded models are used; a missing model is `503` and does not start a download.
+
+- `POST /v1/audio/transcriptions` — multipart `file` and `model`. Optional `language`, `prompt`, `temperature`, `response_format` (`json`, `text`, `srt`, `vtt`, `verbose_json`) and word timestamps. Default JSON is `{"text": "..."}`. Qwen3-ASR `verbose_json` includes the `approximate_times` warning, and its SRT/VTT keep one cue per speech piece.
+- `POST /v1/audio/translations` — same shape, English text.
+- `GET /v1/models` — `{"data": [{"id"}, ...]}` of downloaded models, including the `whisper-1` alias when `small` is cached.
+
+Errors on `/v1` use `{"error": {"message", "type", "param"}}`. A busy engine, including a live caption in progress, is `429` with `rate_limit_error`.
+
 ## Speaker labels (`diarize`)
 
 Set `diarize=true` on `POST /api/jobs` or `POST /api/batches`. Labelling runs locally after
@@ -572,7 +662,7 @@ Most error bodies are `{"detail": "<message>"}`. Validation errors (422 from a b
 ## Command-line client
 
 `scripts/stt_cli.py` (standard library only) wraps this API, extracts video audio, splits long
-files at pauses, retries `429`, and writes exports:
+files at pauses, overlaps later chunks with the previous cut, retries `429`, and writes exports:
 
 ```sh
 python3 scripts/stt_cli.py status
@@ -619,7 +709,7 @@ Flags (from `build_parser` in `scripts/stt_cli.py`):
 | `batch submit FILE...` | model options below; `--diarize` |
 | `batch status ID` | `--wait SECONDS` (optional, must be greater than 0). Polls about once a second. Exit 0 when `done` is true, exit 1 when the budget ends |
 | `batch cancel ID` | none |
-| `batch export ID` | `--format txt\|json` (default `json`); `-o/--output`; `--force` (needed to replace a file) |
+| `batch export ID` | `--format txt\|json\|md\|docx` (default `json`); `-o/--output`; `--force` (needed to replace a file) |
 | `job status ID` | `--wait SECONDS` (default 0, max 60) |
 | `job cancel ID` | none |
 | `job export ID` | `--format txt\|srt\|vtt\|json\|md\|docx` (default `txt`); `-o/--output`; `--force` (needed to replace a file) |
@@ -653,6 +743,6 @@ mode, so export them with `batch export <batch-id>`. `batch status --wait SECOND
 `done` is true. Omit `--wait` to read the batch once.
 
 Known limits: jobs and batches persist until deleted, but a job running at a restart is marked failed rather than resumed; one submission runs at a time, and a batch's files run one after another;
-chunk joins can split a word where no pause exists; Qwen3-ASR (MLX) times are approximate, taken from
-the pauses it is cut at. Speaker labels are anonymous and
+later parts overlap the previous cut so a word on the boundary is kept, and a repeated boundary line is kept once; Qwen3-ASR (MLX) times are approximate, taken from
+the pauses it is cut at, and a later piece after a 30-second voice-detection split starts up to two seconds early. Finished jobs may carry `info.warnings` (`sparse_text`, `repeated_text`, and for faster-whisper also `uncertain_language` and `doubtful_text`; Qwen3-ASR also `approximate_times`). Speaker labels are anonymous and
 measured on few recordings (see SKILL.md, "Speaker labels"); overlapping speech is not separated.

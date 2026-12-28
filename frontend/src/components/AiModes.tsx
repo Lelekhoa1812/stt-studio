@@ -1,10 +1,12 @@
 import { Component, type ReactNode } from 'react'
 import { Copy, LoaderCircle, RefreshCw, X } from 'lucide-react'
+import { useElapsed } from '@/lib/useElapsed'
 
 export type AiMode = 'off' | 'summary' | 'action_items' | 'summary_cited' | 'action_items_cited' | 'speaker_names'
 // A cited item: its quote was checked word for word against the segment it points to.
 export type AiItem = { statement?: string; task?: string; owner?: string | null; due?: string | null; label?: string; name?: string; quote: string; start?: number | null; speaker?: string | null }
-export type AiResult = { mode: string; text: string; model?: string; created_at?: number; items?: AiItem[]; dropped?: number; source_digest?: string }
+export type AiUsage = { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+export type AiResult = { mode: string; text: string; model?: string; created_at?: number; items?: AiItem[]; dropped?: number; windows_failed?: number; source_digest?: string; usage?: AiUsage }
 export type AiSupport = { checked: boolean; available: boolean; reason: string | null }
 
 const OPTIONS: Array<[AiMode, string]> = [['off', 'Off'], ['summary', 'Summary'], ['action_items', 'Action items'], ['summary_cited', 'Recap + quotes'], ['action_items_cited', 'Tasks + quotes'], ['speaker_names', 'Suggest names']]
@@ -14,6 +16,7 @@ const cx = (...xs: Array<string | false | undefined | null>) => xs.filter(Boolea
 type Props = {
   support: AiSupport
   ready: boolean
+  empty?: boolean
   mode: AiMode
   result?: AiResult
   // The transcript changed after this result was written: say so, and offer a fresh run.
@@ -33,15 +36,24 @@ type Props = {
 }
 
 const validStart = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 86400 * 7
+const tokenCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0
+export const usageLine = (usage: unknown) => {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
+  const counts = usage as Record<string, unknown>
+  if (!tokenCount(counts.prompt_tokens) || !tokenCount(counts.completion_tokens) || !tokenCount(counts.total_tokens)) return null
+  return `NVIDIA NIM used ${counts.prompt_tokens} prompt tokens and ${counts.completion_tokens} completion tokens (${counts.total_tokens} total).`
+}
 const shortName = (name: string) => name.length > 40 ? `${name.slice(0, 40)}…` : name
 // A reply from the server is data: keep only items that are objects, and show a bad shape as plain text.
 const safeItems = (items: unknown): AiItem[] | undefined => Array.isArray(items) ? items.filter((item): item is AiItem => Boolean(item) && typeof item === 'object' && !Array.isArray(item)) : undefined
 
-function AiModesPanel({ support, ready, mode, result, stale, pending, error, saved, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
+function AiModesPanel({ support, ready, empty, mode, result, stale, pending, error, saved, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
   const cancel = () => { onCancel?.(); onSelect('off') }
+  const elapsed = useElapsed(mode !== 'off' && pending)
+  const tokens = usageLine(result?.usage)
   const enabled = ready && support.available
   const usable = (value: AiMode) => enabled || (ready && (value === 'off' || Boolean(saved?.includes(value))))
-  const hint = !support.checked ? 'Checking AI mode support…' : !support.available ? support.reason : !ready ? 'AI modes are available once the transcript is complete.' : null
+  const hint = !support.checked ? 'Checking AI mode support…' : !support.available ? support.reason : !ready ? (empty ? 'AI modes need transcript text.' : 'AI modes are available once the transcript is complete.') : null
   return <div className="ai-modes">
     <div className="ai-modes-bar">
       <div className="ai-switcher" role="radiogroup" aria-label="AI mode">
@@ -51,7 +63,7 @@ function AiModesPanel({ support, ready, mode, result, stale, pending, error, sav
     </div>
     {hint && <p className="ai-hint">{hint}</p>}
     {mode !== 'off' && (pending
-      ? <div className="ai-status"><span role="status" className="ai-status-text"><LoaderCircle size={15} className="spin"/> Generating {TITLES[mode].toLowerCase()}. This can take a few minutes.</span><button type="button" className="button-secondary" onClick={cancel}><X size={13}/> Cancel</button></div>
+      ? <div className="ai-status"><span role="status" className="ai-status-text"><LoaderCircle size={15} className="spin"/> Generating {TITLES[mode].toLowerCase()}. This can take a few minutes. {elapsed}s elapsed.</span><button type="button" className="button-secondary" onClick={cancel}><X size={13}/> Cancel</button></div>
       : error
         ? <div className="ai-error" role="alert"><div><strong>{TITLES[mode]} could not be generated.</strong><span>{error}</span></div><button type="button" className="button-secondary" onClick={onRun} disabled={!enabled}><RefreshCw size={14}/> Retry</button></div>
         : result
@@ -77,6 +89,8 @@ function AiModesPanel({ support, ready, mode, result, stale, pending, error, sav
                     {Boolean(result.dropped) && <small>{result.dropped} item(s) were left out because their quote was not found in the transcript.</small>}
                   </>
                 : <div className="ai-text" dir="auto">{result.text}</div>}
+              {Boolean(result.windows_failed) && <small>{result.windows_failed === 1 ? '1 transcript window could not be checked.' : `${result.windows_failed} transcript windows could not be checked.`}</small>}
+              {tokens && <small>{tokens}</small>}
               <small>Written by {result.model ?? 'NVIDIA NIM'}. {result.items ? 'Each quote was checked against the transcript.' : 'Check it against the transcript before you rely on it.'}</small>
             </section>
           : null)}

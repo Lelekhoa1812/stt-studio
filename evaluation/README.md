@@ -39,3 +39,11 @@ Run the synthetic unit tests with the Python standard library:
 ```sh
 python -m unittest discover -s evaluation/tests
 ```
+
+A local opt-in check transcribes synthesized speech with the cached small model and, when present, the cached Parakeet and Qwen models, and asserts WER at or under 10 percent. Small and Qwen also have a long-clip case with a vocabulary hint, gated at 3 percent. Parakeet has a long-clip case that applies saved fixes and asserts WER 0:
+
+```sh
+STT_STUDIO_REAL_WHISPER=1 python -m pytest backend/tests/test_real_wer.py
+```
+
+That run needs macOS `say`, `ffmpeg`, and the small model already in the cache. The Parakeet and Qwen cases also need `mlx-audio` and those caches. A plain test run skips it. CI stays offline and does not download models.

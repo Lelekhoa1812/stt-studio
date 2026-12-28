@@ -128,7 +128,7 @@ export default function App() {
             <SourcePanel source={source} isProcessing={isProcessing} mediaCaps={mediaCaps} player={workspacePlayer} filename={workspaceFilename}
               segments={segments} captions={captionSettings} onError={messages.setError} thenFocus={thenFocus}/>
             <ConfigPanel settings={settings} onChange={options.changeSettings} models={models} computeTypes={engine.computeTypes} languages={engine.languages}
-              beamMax={engine.beamMax} languageHint={options.languageHint} onLanguage={options.changeLanguage} translate={translate}
+              beamMax={engine.beamMax} languageHint={options.languageHint} onLanguage={options.changeLanguage} defaultLanguage={options.defaultLanguage} translate={translate}
               onTranslate={options.changeTranslate} keepAudio={keepAudio} onKeepAudio={options.setKeepAudio}
               markUnsure={markUnsure} canMarkUnsure={canMarkUnsure} onMarkUnsure={setMarkUnsure}
               batched={batched} canBatch={selectedRuntime === 'faster-whisper'} onBatched={setBatched} labelSpeakers={labelSpeakers}
@@ -157,7 +157,7 @@ export default function App() {
             hintedLanguage={caps.languageHint !== 'auto'} translationLanguages={engine.translationLanguages} thenFocus={thenFocus} onRerun={()=>setRerunOpen(true)}/>
           {/* After the transcript, so a narrow window reaches it sooner. A wide one puts these back under the settings. */}
           <section className="extra-column" hidden={historyOpen} aria-label="Vocabulary and models">
-            <VocabularyPanel online={health !== 'offline'} termsUsed={selectedRuntime === 'faster-whisper'}/>
+            <VocabularyPanel online={health !== 'offline'} termsUsed={Boolean(caps.initialPrompt)}/>
             <KnownSpeakers online={health !== 'offline'}/>
             <ModelStorage models={models} online={health !== 'offline'} busy={isProcessing} onChanged={() => void refresh()}/>
           </section>

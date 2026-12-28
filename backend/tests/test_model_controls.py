@@ -22,6 +22,7 @@ def _readable_pipe(value, default: bytes = b""):
     return io.BytesIO(default)
 
 MLX_MODEL = "mlx-community/Qwen3-ASR-0.6B-8bit"
+PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v3"
 
 
 class FakeWhisper:
@@ -93,6 +94,10 @@ def _mlx_client(model=None):
     return client, fake
 
 
+def _parakeet_client(model=None):
+    return _mlx_client(model)
+
+
 def _whisper_client():
     adapters = {"faster-whisper": FasterWhisperAdapter(lambda *_: FakeWhisper())}
     return TestClient(create_app(ModelManager(adapters=adapters)),
@@ -117,10 +122,159 @@ def _stored_row(data_dir: Path, job_id: str):
         db.close()
 
 
-def test_mlx_job_with_initial_prompt_is_accepted_and_reports_it_as_ignored(monkeypatch, data_dir):
+def test_qwen_job_keeps_the_vocabulary_hint_and_passes_it_to_the_model(monkeypatch, data_dir):
     _media_tools(monkeypatch)
     client, fake = _mlx_client()
     response = _post_job(client, initial_prompt="Acme, Dropbox", vad_filter="false")
+    assert response.status_code == 202
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["ignored_controls"] == []
+
+    job = _finished(client, body["id"])
+    assert job["status"] == "completed"
+    assert job["ignored_controls"] == []
+    assert job["segments"][0]["text"] == "hello from mlx"
+    assert fake.calls
+    assert all(call.get("system_prompt") == "Acme, Dropbox" for call in fake.calls)
+    # Beam size and VAD stay unused; the prompt is stored with the job.
+    assert _stored_row(data_dir, body["id"]) == (None, None)
+
+
+def test_qwen_job_adds_saved_vocabulary_terms_to_the_hint(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, fake = _mlx_client()
+    assert client.put("/api/vocabulary", json={"terms": ["Kubernetes"]}).status_code == 200
+    job = _finished(client, _post_job(client, initial_prompt="A meeting.", vad_filter="false").json()["id"])
+    assert job["status"] == "completed"
+    assert fake.calls
+    assert all(call.get("system_prompt") == "A meeting., Kubernetes" for call in fake.calls)
+
+
+def test_qwen_live_and_openai_answers_say_the_times_are_approximate(monkeypatch, data_dir):
+    _media_tools(monkeypatch, duration=8.0)
+    monkeypatch.setattr(app_module, "_model_is_cached", lambda repository: True)
+    long = ("We agreed to move the release to Thursday because the testers need two more days "
+            "to check the export formats on a phone and on the oldest laptop we support.")
+
+    class LongMlx(FakeMlx):
+        def generate(self, audio, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(text=long, segments=None, sentences=None, language=["English"])
+
+    client, _ = _mlx_client(LongMlx())
+    live = client.post("/api/live", files={"file": ("live.wav", io.BytesIO(b"audio"), "audio/wav")},
+                       data={"model": MLX_MODEL})
+    assert live.status_code == 200, live.text
+    assert live.json().get("approximate_times") is True
+    verbose = client.post("/v1/audio/transcriptions",
+                          files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                          data={"model": MLX_MODEL, "response_format": "verbose_json"})
+    assert verbose.status_code == 200, verbose.text
+    assert any(item.get("code") == "approximate_times" for item in verbose.json().get("warnings") or [])
+    srt = client.post("/v1/audio/transcriptions",
+                      files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                      data={"model": MLX_MODEL, "response_format": "srt"})
+    assert srt.status_code == 200, srt.text
+    cues = [block for block in srt.text.strip().split("\n\n") if block]
+    assert len(cues) == 1
+    assert "00:00:00,000 --> 00:00:08,000" in cues[0]
+
+
+def test_qwen_live_caption_uses_saved_vocabulary_terms(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, fake = _mlx_client()
+    assert client.put("/api/vocabulary", json={"terms": ["Kubernetes"]}).status_code == 200
+    response = client.post("/api/live", files={"file": ("live.wav", io.BytesIO(b"audio"), "audio/wav")},
+                           data={"model": MLX_MODEL})
+    assert response.status_code == 200, response.text
+    assert fake.calls
+    assert all(call.get("system_prompt") == "Kubernetes" for call in fake.calls)
+
+
+def test_qwen_openai_prompt_reaches_the_model(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    monkeypatch.setattr(app_module, "_model_is_cached", lambda repository: True)
+    client, fake = _mlx_client()
+    response = client.post("/v1/audio/transcriptions",
+                           files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                           data={"model": MLX_MODEL, "prompt": "Acme"})
+    assert response.status_code == 200, response.text
+    assert fake.calls
+    assert all(call.get("system_prompt") == "Acme" for call in fake.calls)
+
+
+def test_parakeet_live_caption_applies_saved_fixes_and_omits_a_prompt(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, fake = _parakeet_client()
+    assert client.put("/api/vocabulary", json={"terms": ["Kubernetes"],
+                                               "replacements": [{"from": "mlx", "to": "MLX"}]}).status_code == 200
+    response = client.post("/api/live", files={"file": ("live.wav", io.BytesIO(b"audio"), "audio/wav")},
+                           data={"model": PARAKEET_MODEL})
+    assert response.status_code == 200, response.text
+    assert response.json()["segments"][0]["text"] == "hello from MLX"
+    assert fake.calls
+    assert all("system_prompt" not in call for call in fake.calls)
+
+
+def test_parakeet_openai_applies_saved_fixes_and_refuses_a_prompt(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    monkeypatch.setattr(app_module, "_model_is_cached", lambda repository: True)
+    client, fake = _parakeet_client()
+    assert client.put("/api/vocabulary", json={"replacements": [{"from": "mlx", "to": "MLX"}]}).status_code == 200
+    response = client.post("/v1/audio/transcriptions",
+                           files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                           data={"model": PARAKEET_MODEL})
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "hello from MLX"
+    assert all("system_prompt" not in call for call in fake.calls)
+    refused = client.post("/v1/audio/transcriptions",
+                          files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                          data={"model": PARAKEET_MODEL, "prompt": "Acme"})
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["error"]["param"] == "prompt"
+
+
+def test_qwen_openai_uses_saved_vocabulary_terms(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    monkeypatch.setattr(app_module, "_model_is_cached", lambda repository: True)
+    client, fake = _mlx_client()
+    assert client.put("/api/vocabulary", json={"terms": ["Kubernetes"]}).status_code == 200
+    response = client.post("/v1/audio/transcriptions",
+                           files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                           data={"model": MLX_MODEL, "prompt": "A meeting."})
+    assert response.status_code == 200, response.text
+    assert fake.calls
+    assert all(call.get("system_prompt") == "A meeting., Kubernetes" for call in fake.calls)
+
+
+def test_models_endpoint_says_qwen_accepts_a_vocabulary_hint():
+    client, _ = _mlx_client()
+    models = {row["id"]: row for row in client.get("/api/models").json()["models"]}
+    assert models[MLX_MODEL]["capabilities"]["initialPrompt"] is True
+    assert models[MLX_MODEL]["controls"]["initialPrompt"] is True
+    assert models[PARAKEET_MODEL]["capabilities"]["initialPrompt"] is False
+    assert models[PARAKEET_MODEL]["controls"]["initialPrompt"] is False
+
+
+def test_parakeet_job_with_a_language_hint_does_not_report_it_as_detected(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, fake = _parakeet_client()
+    response = _post_job(client, model=PARAKEET_MODEL, language="fr", vad_filter="false")
+    assert response.status_code == 202
+    body = response.json()
+    assert "language" in body["ignored_controls"]
+    job = _finished(client, body["id"])
+    assert job["status"] == "completed"
+    assert job["language"] is None
+    assert (job.get("info") or {}).get("language") in (None, "")
+    assert all("language" not in call for call in fake.calls)
+
+
+def test_parakeet_job_with_initial_prompt_is_accepted_and_reports_it_as_ignored(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, fake = _parakeet_client()
+    response = _post_job(client, model=PARAKEET_MODEL, initial_prompt="Acme, Dropbox", vad_filter="false")
     assert response.status_code == 202
     body = response.json()
     assert body["status"] == "queued"
@@ -130,17 +284,44 @@ def test_mlx_job_with_initial_prompt_is_accepted_and_reports_it_as_ignored(monke
     assert job["status"] == "completed"
     assert job["ignored_controls"] == ["initial_prompt"]
     assert job["segments"][0]["text"] == "hello from mlx"
-    # The prompt never reaches the runtime.
-    assert fake.calls == [{}]
+    # The prompt never reaches Parakeet.
+    assert all("system_prompt" not in call for call in fake.calls)
     # Ignored controls are stored as NULL on the job row.
     assert _stored_row(data_dir, body["id"]) == (None, None)
+
+
+def test_mlx_job_reports_mark_unsure_as_ignored(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, _ = _mlx_client()
+    body = _post_job(client, mark_unsure="true", vad_filter="false").json()
+    assert "mark_unsure" in body["ignored_controls"]
+    job = _finished(client, body["id"])
+    assert job["status"] == "completed"
+    assert "mark_unsure" in job["ignored_controls"]
+    stored = client.app.state.store.load_job(body["id"])
+    assert stored.mark_unsure is False
+    assert stored.control.mark_unsure is False
+
+
+def test_mlx_batch_reports_mark_unsure_as_ignored(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, _ = _mlx_client()
+    response = client.post("/api/batches", files=[("files", ("clip.wav", io.BytesIO(b"audio"), "audio/wav"))],
+                           data={"model": MLX_MODEL, "mark_unsure": "true", "vad_filter": "false"})
+    assert response.status_code == 202, response.text
+    jobs = response.json().get("jobs") or []
+    assert jobs and "mark_unsure" in (jobs[0].get("ignored_controls") or [])
+    job = _finished(client, jobs[0]["id"])
+    assert "mark_unsure" in job["ignored_controls"]
+    stored = client.app.state.store.load_job(jobs[0]["id"])
+    assert stored.mark_unsure is False
 
 
 def test_mlx_job_lists_each_ignored_whisper_control_by_name(monkeypatch, data_dir):
     _media_tools(monkeypatch)
     client, _ = _mlx_client()
     body = _post_job(client, beam_size="3", vad_filter="true", initial_prompt="names").json()
-    assert body["ignored_controls"] == ["beam_size", "vad_filter", "initial_prompt"]
+    assert body["ignored_controls"] == ["beam_size", "vad_filter"]
 
 
 def test_mlx_default_beam_size_and_empty_prompt_are_not_reported(monkeypatch, data_dir):
@@ -149,6 +330,20 @@ def test_mlx_default_beam_size_and_empty_prompt_are_not_reported(monkeypatch, da
     body = _post_job(client, beam_size="5", vad_filter="false", initial_prompt="").json()
     assert body["ignored_controls"] == []
     assert _finished(client, body["id"])["ignored_controls"] == []
+
+
+def test_faster_whisper_job_keeps_mark_unsure(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client = _whisper_client()
+    response = client.post("/api/jobs", files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                           data={"model": "tiny", "compute_type": "int8", "mark_unsure": "true"})
+    assert response.status_code == 202
+    body = response.json()
+    assert body["ignored_controls"] == []
+    job = _finished(client, body["id"])
+    assert job["ignored_controls"] == []
+    stored = client.app.state.store.load_job(body["id"])
+    assert stored.mark_unsure is True
 
 
 def test_faster_whisper_job_keeps_every_control_and_reports_none(monkeypatch, data_dir):
@@ -166,11 +361,11 @@ def test_faster_whisper_job_keeps_every_control_and_reports_none(monkeypatch, da
 
 def test_batch_members_report_ignored_controls_per_file(monkeypatch, data_dir):
     _media_tools(monkeypatch)
-    client, _ = _mlx_client()
+    client, _ = _parakeet_client()
     response = client.post("/api/batches",
                            files=[("files", ("one.wav", io.BytesIO(b"one"), "audio/wav")),
                                   ("files", ("two.wav", io.BytesIO(b"two"), "audio/wav"))],
-                           data={"model": MLX_MODEL, "vad_filter": "false", "initial_prompt": "names"})
+                           data={"model": PARAKEET_MODEL, "vad_filter": "false", "initial_prompt": "names"})
     assert response.status_code == 202
     jobs = response.json()["jobs"]
     assert [job["ignored_controls"] for job in jobs] == [["initial_prompt"], ["initial_prompt"]]
@@ -178,11 +373,11 @@ def test_batch_members_report_ignored_controls_per_file(monkeypatch, data_dir):
 
 def test_ignored_controls_survive_a_server_restart(monkeypatch, data_dir):
     _media_tools(monkeypatch)
-    client, _ = _mlx_client()
-    job_id = _post_job(client, initial_prompt="names", vad_filter="false").json()["id"]
+    client, _ = _parakeet_client()
+    job_id = _post_job(client, model=PARAKEET_MODEL, initial_prompt="names", vad_filter="false").json()["id"]
     assert _finished(client, job_id)["status"] == "completed"
 
-    restarted, _ = _mlx_client()
+    restarted, _ = _parakeet_client()
     job = restarted.get(f"/api/jobs/{job_id}").json()
     assert job["ignored_controls"] == ["initial_prompt"]
     assert job["beam_size"] is None and job["vad_filter"] is None
@@ -253,9 +448,11 @@ def test_runtime_flags_match_what_each_adapter_applies():
     assert whisper["controls"]["diarization"] and whisper["cancellation"]
     assert whisper["emits"]["detectedLanguage"] and whisper["emits"]["segments"]
     qwen = entries["qwen3-asr-0.6b-mlx-8bit"]
-    assert qwen["controls"]["language"] and not qwen["controls"]["vad"] and not qwen["controls"]["initialPrompt"]
+    assert qwen["controls"]["language"] and not qwen["controls"]["vad"] and qwen["controls"]["initialPrompt"]
     assert qwen["cancellation"]  # between the pieces it is cut into
-    # Nothing in this catalog asks the runtimes for word timestamps or hotwords.
+    parakeet = entries["parakeet-tdt-0.6b-v3-mlx"]
+    assert not parakeet["controls"]["initialPrompt"]
+    # Nothing in this catalog asks the runtimes for word timestamps or a separate hotwords field.
     assert not any(model["controls"]["wordTimestamps"] or model["controls"]["hotwords"]
                    for _family, model in _catalog_entries())
     # Whisper's turbo, distilled and English-only checkpoints were not trained to translate.

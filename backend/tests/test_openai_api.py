@@ -1,5 +1,7 @@
 """The OpenAI-compatible routes under /v1."""
+import io
 import threading
+import wave
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +18,7 @@ class Manager:
     def __init__(self):
         self.calls, self.paths, self.error = [], [], None
         self.started, self.release = threading.Event(), None
+        self.text = "Hello there."
 
     def snapshot(self):
         return []
@@ -29,9 +32,9 @@ class Manager:
             assert self.release.wait(10)
         if self.error:
             raise self.error
-        control = options["control"]
-        row = {"start": 0.0, "end": 1.5, "text": "Hello there.", "avg_logprob": -0.1, "no_speech_prob": 0.01}
-        if control.word_timestamps:
+        control = options.get("control")
+        row = {"start": 0.0, "end": 1.5, "text": self.text, "avg_logprob": -0.1, "no_speech_prob": 0.01}
+        if control is not None and control.word_timestamps:
             row["words"] = [{"word": "Hello", "start": 0.0, "end": 0.5}, {"word": "there.", "start": 0.5, "end": 1.5}]
         return [row], {"language": "en", "duration": 1.5}
 
@@ -55,6 +58,16 @@ def client(tmp_path, monkeypatch, cached):
 def post(client, url=URL, headers=None, **data):
     return client.post(url, files={"file": ("talk.wav", b"sound")}, data={"model": "whisper-1", **data},
                        headers=headers)
+
+
+def test_saved_vocabulary_is_hinted_and_fixed_on_the_openai_route(client):
+    assert client.put("/api/vocabulary", json={"terms": ["Kubernetes"],
+                                               "replacements": [{"from": "cube ernetes", "to": "Kubernetes"}]}).status_code == 200
+    client.app.state.models.text = "We use cube ernetes daily."
+    response = post(client, prompt="A meeting.")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"text": "We use Kubernetes daily."}
+    assert client.app.state.models.calls[-1]["initial_prompt"] == "A meeting., Kubernetes"
 
 
 def test_the_answer_is_returned_and_nothing_is_kept(client):
@@ -151,6 +164,40 @@ def test_it_shares_the_job_limit(client):
     models.release.set()
     thread.join(10)
     assert first[0].status_code == 200
+
+
+def _wav(seconds=2):
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(16000)
+        out.writeframes(b"\x00\x00" * int(16000 * seconds))
+    return buffer.getvalue()
+
+
+def test_it_refuses_a_transcription_while_a_live_caption_is_running(client):
+    models = client.app.state.models
+    models.release = threading.Event()
+    first: dict[str, object] = {}
+
+    def run():
+        first["response"] = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert models.started.wait(5)
+    busy = post(client)
+    assert busy.status_code == 429, busy.text
+    assert busy.json()["error"]["type"] == "rate_limit_error"
+    assert busy.json()["error"]["message"] == (
+        "A live caption is running; wait for it to finish before starting a transcription")
+    models.release.set()
+    worker.join(5)
+    assert first["response"].status_code == 200
+    models.release = None
+    models.started.clear()
+    assert post(client).status_code == 200
 
 
 def test_a_failure_is_reported_and_cleans_up(client):

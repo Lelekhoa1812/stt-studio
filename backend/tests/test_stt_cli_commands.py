@@ -228,6 +228,15 @@ def test_batches_delete_refusal_exits_1_with_the_server_message(monkeypatch, cap
 AI_TEXT = "Overview of the meeting.\n- Ship the release on Friday\n- Review the budget"
 
 
+def test_ai_summary_runs_on_a_cancelled_job_with_kept_text(api, capsys):
+    routes, sent = api
+    routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "cancelled"}
+    routes[("POST", "/api/jobs/job-1/ai")] = {"mode": "summary", "text": AI_TEXT, "model": "m", "created_at": 1.0}
+    assert cli.main(["ai", "summary", "job-1"]) == 0
+    assert sent[-1] == {"method": "POST", "path": "/api/jobs/job-1/ai", "params": None, "json": {"mode": "summary"}}
+    assert capsys.readouterr().out == AI_TEXT + "\n"
+
+
 def test_ai_summary_posts_the_mode_and_prints_the_text(api, capsys):
     routes, sent = api
     routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "completed"}
@@ -235,6 +244,18 @@ def test_ai_summary_posts_the_mode_and_prints_the_text(api, capsys):
     assert cli.main(["ai", "summary", "job-1"]) == 0
     assert sent[-1] == {"method": "POST", "path": "/api/jobs/job-1/ai", "params": None, "json": {"mode": "summary"}}
     assert capsys.readouterr().out == AI_TEXT + "\n"
+
+
+def test_ai_summary_prints_nim_token_counts_on_stderr(api, capsys):
+    routes, _ = api
+    routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "completed"}
+    routes[("POST", "/api/jobs/job-1/ai")] = {
+        "mode": "summary", "text": AI_TEXT, "model": "m", "created_at": 1.0,
+        "usage": {"prompt_tokens": 23, "completion_tokens": 2, "total_tokens": 25}}
+    assert cli.main(["ai", "summary", "job-1"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == AI_TEXT + "\n"
+    assert captured.err == "NVIDIA NIM used 23 prompt tokens and 2 completion tokens (25 total).\n"
 
 
 def test_ai_action_items_maps_the_dash_to_the_server_mode(api, capsys):
@@ -255,12 +276,12 @@ def test_ai_json_prints_the_whole_response(api, capsys):
     assert json.loads(capsys.readouterr().out) == result
 
 
-@pytest.mark.parametrize("status", ["running", "queued", "failed", "cancelled"])
+@pytest.mark.parametrize("status", ["running", "queued", "failed"])
 def test_ai_refuses_a_job_that_is_not_completed_without_posting(api, capsys, status):
     routes, sent = api
     routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": status}
     assert cli.main(["ai", "summary", "job-1"]) == 1
-    assert f"Job job-1 is {status}; AI modes need a completed job." in capsys.readouterr().err
+    assert f"Job job-1 is {status}; AI modes need a completed or cancelled job." in capsys.readouterr().err
     assert all(item["method"] == "GET" for item in sent)  # no transcript text was sent anywhere
 
 

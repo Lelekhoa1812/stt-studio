@@ -18,6 +18,71 @@ def _rows(*spans):
     return [{"start": start, "end": end, "text": text} for start, end, text in spans]
 
 
+def test_warning_vad_matches_whisper_transcription_defaults(monkeypatch):
+    seen = {}
+
+    def fake_timestamps(audio, options):
+        seen["silence"] = options.min_silence_duration_ms
+        seen["pad"] = options.speech_pad_ms
+        return []
+
+    monkeypatch.setattr("faster_whisper.vad.get_speech_timestamps", fake_timestamps)
+    transcript_checks._speech_spans(np.zeros(16000, dtype=np.float32))
+    assert seen == {"silence": 2000, "pad": 400}
+
+
+def test_batched_warning_vad_matches_the_batched_pipeline(monkeypatch):
+    seen = {}
+
+    def fake_timestamps(audio, options):
+        seen["silence"] = options.min_silence_duration_ms
+        seen["max_speech"] = options.max_speech_duration_s
+        return []
+
+    monkeypatch.setattr("faster_whisper.vad.get_speech_timestamps", fake_timestamps)
+    transcript_checks._speech_spans(np.zeros(16000, dtype=np.float32), batched=True)
+    assert seen["silence"] == 160
+    assert seen["max_speech"] == 30
+
+
+def test_whisper_adapter_passes_the_same_vad_the_warnings_use():
+    captured = {}
+
+    class Instance:
+        def transcribe(self, audio, **kwargs):
+            captured.update(kwargs)
+            return iter(()), SimpleNamespace(language="en", language_probability=1.0, duration=1.0)
+
+    FasterWhisperAdapter(lambda *_: Instance()).transcribe(
+        Instance(), np.zeros(16000), language="en", beam_size=1, vad_filter=True, initial_prompt=None)
+    options = captured["vad_parameters"]
+    assert options.min_silence_duration_ms == 2000
+    assert options.speech_pad_ms == 400
+
+
+def test_batched_adapter_passes_the_batched_vad_options(monkeypatch):
+    import faster_whisper
+
+    captured = {}
+
+    class Pipeline:
+        def __init__(self, model):
+            pass
+
+        def transcribe(self, audio, **kwargs):
+            captured.update(kwargs)
+            return iter(()), SimpleNamespace(language="en", language_probability=1.0, duration=1.0)
+
+    monkeypatch.setattr(faster_whisper, "BatchedInferencePipeline", Pipeline)
+    control = JobControl()
+    control.batched = True
+    FasterWhisperAdapter(lambda *_: None).transcribe(
+        None, np.zeros(16000), language="en", beam_size=1, vad_filter=True, initial_prompt=None, control=control)
+    options = captured["vad_parameters"]
+    assert options.min_silence_duration_ms == 160
+    assert options.max_speech_duration_s == 30
+
+
 def test_speech_with_hardly_any_text_is_reported():
     rows = _rows((0.0, 27.0, "for votre aide."))
     assert transcript_checks.sparse_stretches(None, rows, [(0.0, 27.0)]) == [(0.0, 27.0)]
@@ -77,7 +142,7 @@ def _post(client, path="/api/jobs", **data):
 
 def test_warnings_are_stored_with_the_job(monkeypatch, data_dir):
     _media_tools(monkeypatch)
-    monkeypatch.setattr(transcript_checks, "_speech_spans", lambda audio: [(0.0, 30.0)])
+    monkeypatch.setattr(transcript_checks, "_speech_spans", lambda audio, **_kwargs: [(0.0, 30.0)])
     client = _client(Fake())
     job_id = _post(client, model="tiny", keep_audio="true")["id"]
     info = _finished(client, job_id)["info"]
@@ -195,3 +260,89 @@ def test_lines_the_model_doubted_are_reported(text, logprob, silence, doubted):
     found = transcript_checks.warnings_for("en", info, [], heard_speech=False,
                                            rows=_lines(text, avg_logprob=logprob, no_speech_prob=silence))
     assert [w["code"] for w in found] == (["doubtful_text"] if doubted else [])
+
+
+QWEN = "mlx-community/Qwen3-ASR-0.6B-8bit"
+PARAKEET = "mlx-community/parakeet-tdt-0.6b-v3"
+LOOP = "I'm going to go to the next one. " * 6
+
+
+class _MlxResult:
+    def __init__(self, text, sentences=None):
+        self.text = text
+        self.language = ["English"]
+        self.sentences = sentences or []
+
+
+def _mlx_job(monkeypatch, model_id, result, spans, seconds=30.0):
+    from backend.runtimes import MlxAudioAdapter
+
+    _media_tools(monkeypatch, duration=seconds)
+
+    class Fake:
+        def generate(self, audio, **kwargs):
+            return result
+
+    adapter = MlxAudioAdapter(snapshot=lambda repo: repo, loader=lambda path: Fake(),
+                              to_array=lambda audio: audio, speech=lambda audio: list(spans))
+    client = TestClient(create_app(ModelManager(adapters={"mlx-audio": adapter})),
+                        base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
+    job_id = client.post("/api/jobs", files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                         data={"model": model_id}).json()["id"]
+    return _finished(client, job_id)
+
+
+def test_qwen_looping_text_is_warned_with_approximate_times(monkeypatch, data_dir):
+    job = _mlx_job(monkeypatch, QWEN, _MlxResult(LOOP), [(0.0, 4.0)], seconds=4.0)
+    codes = [warning["code"] for warning in job["info"]["warnings"]]
+    assert "repeated_text" in codes
+    assert "approximate_times" in codes
+    assert all("Whisper" not in warning["message"] for warning in job["info"]["warnings"]
+               if warning["code"] == "repeated_text")
+
+
+def test_parakeet_sparse_speech_is_warned(monkeypatch, data_dir):
+    monkeypatch.setattr(transcript_checks, "_speech_spans", lambda audio, **_kwargs: [(0.0, 30.0)])
+    sentence = SimpleNamespace(start=0.0, end=1.0, text=" hi ")
+    job = _mlx_job(monkeypatch, PARAKEET, _MlxResult("hi", [sentence]), [(0.0, 30.0)])
+    assert [warning["code"] for warning in job["info"]["warnings"]] == ["sparse_text"]
+
+
+def test_parakeet_sparse_warnings_use_whisper_speech_defaults(monkeypatch, data_dir):
+    seen = {"mlx": 0}
+
+    def mlx_spans(audio):
+        seen["mlx"] += 1
+        return []
+
+    monkeypatch.setattr(transcript_checks, "_speech_spans", lambda audio, **_kwargs: [(0.0, 30.0)])
+    from backend.runtimes import MlxAudioAdapter
+
+    _media_tools(monkeypatch, duration=30.0)
+
+    class Fake:
+        def generate(self, audio, **kwargs):
+            return _MlxResult("hi", [SimpleNamespace(start=0.0, end=1.0, text=" hi ")])
+
+    adapter = MlxAudioAdapter(snapshot=lambda repo: repo, loader=lambda path: Fake(),
+                              to_array=lambda audio: audio, speech=mlx_spans)
+    client = TestClient(create_app(ModelManager(adapters={"mlx-audio": adapter})),
+                        base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
+    job_id = client.post("/api/jobs", files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                         data={"model": PARAKEET}).json()["id"]
+    job = _finished(client, job_id)
+    assert seen["mlx"] == 0
+    assert [warning["code"] for warning in job["info"]["warnings"]] == ["sparse_text"]
+
+
+def test_qwen_sparse_warnings_use_the_pause_cuts_the_model_heard(monkeypatch, data_dir):
+    seen = {"whisper": 0}
+
+    def whisper_spans(audio, **_kwargs):
+        seen["whisper"] += 1
+        return []
+
+    monkeypatch.setattr(transcript_checks, "_speech_spans", whisper_spans)
+    job = _mlx_job(monkeypatch, QWEN, _MlxResult("hi"), [(0.0, 30.0)])
+    assert seen["whisper"] == 0
+    assert "sparse_text" in [warning["code"] for warning in job["info"]["warnings"]]

@@ -33,6 +33,12 @@ test('shows captions from a WAV of the recording, then stops with it', async ({ 
   expect(bodies.length).toBe(count)
 })
 
+test('says live caption times are approximate when the model gives none', async ({ page }) => {
+  await record(page, route => route.fulfill({ json: { segments: [{ start: 0, end: 2, text: 'hello from the microphone' }], language: 'en', approximate_times: true } }))
+  await expect(page.getByRole('region', { name: 'Live captions' })).toContainText('hello from the microphone', { timeout: 15_000 })
+  await expect(page.getByText('Times are approximate')).toBeVisible()
+})
+
 test('says captions are paused while another transcription runs', async ({ page }) => {
   await record(page, route => route.fulfill({ status: 429, json: { detail: 'busy' } }))
   await expect(page.getByText('Paused while another transcription runs.')).toBeVisible({ timeout: 15_000 })

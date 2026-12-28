@@ -35,6 +35,36 @@ const offered = [
   { id: 'tiny', name: 'Tiny', cached: true },
 ]
 
+test('a Qwen transcript shows that its times are approximate', async ({ page }) => {
+  await mockHealthAndModels(page)
+  await page.route('**/api/models', route => route.fulfill({
+    json: { default_model: 'small', compute_types: ['int8'], loaded_models: [],
+      models: [
+        { id: 'small', name: 'Small', family: 'Whisper', runtime: 'faster-whisper', capabilities: { computeTypes: true, beamSize: true, vad: true, initialPrompt: true, languageHint: 'codes' } },
+        { id: 'mlx-community/Qwen3-ASR-0.6B-8bit', name: 'Qwen3-ASR 0.6B · MLX 8-bit', family: 'Qwen3-ASR (MLX conversion)', runtime: 'mlx-audio',
+          capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: true, languageHint: 'names', approximateTimes: true } },
+      ] },
+  }))
+  await page.route('**/api/jobs', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await route.fulfill({ status: 202, json: { id: 'job-qwen-warn', status: 'queued' } })
+  })
+  await page.route('**/api/jobs/job-qwen-warn', route => route.fulfill({ json: {
+    id: 'job-qwen-warn', status: 'completed',
+    segments: [{ start: 0, end: 4, text: 'Hello from STT Studio.' }],
+    info: { language: 'en', duration: 4, warnings: [{
+      code: 'approximate_times',
+      message: 'Times are approximate: this model gives none, so each line takes the times of the speech between pauses that it was made from. Check them by ear before using them as subtitles.',
+    }] },
+  } }))
+  await page.goto('/')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('mlx-community/Qwen3-ASR-0.6B-8bit')
+  await chooseSyntheticAudio(page)
+  await page.getByRole('button', { name: 'Transcribe audio' }).click()
+  const note = page.getByRole('note').filter({ hasText: 'Check this transcript.' })
+  await expect(note).toContainText('Times are approximate')
+})
+
 test('a first visit starts on a downloaded model when small is not downloaded', async ({ page }) => {
   await mockHealthAndModels(page)
   await page.route('**/api/models', route => route.fulfill({ json: { models: offered, loaded_models: [], compute_types: ['int8'] } }))

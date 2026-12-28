@@ -41,6 +41,13 @@ def model_capabilities(runtime: str, family_overrides: dict[str, Any] | None = N
     capabilities = dict(RUNTIME_CAPABILITIES.get(runtime, RUNTIME_CAPABILITIES["faster-whisper"]))
     capabilities.update(family_overrides or {})
     return capabilities
+
+
+def accepts_prompt(model: str, runtime: str) -> bool:
+    """True when this model applies a vocabulary hint: every faster-whisper model, and Qwen3-ASR."""
+    catalog_model = MODEL_CATALOG_BY_ID.get(MODEL_ALIASES.get(model, model))
+    capabilities = model_capabilities(runtime, catalog_model.get("capabilities") if catalog_model else None)
+    return bool(capabilities.get("initialPrompt")) or runtime == "faster-whisper"
 _MODEL_SIZES = {"tiny": "≈ 75 MB", "base": "≈ 145 MB", "small": "≈ 480 MB", "medium": "≈ 1.5 GB",
                 "large-v1": "≈ 2.9 GB", "large-v2": "≈ 2.9 GB", "large-v3": "≈ 2.9 GB",
                 "large-v3-turbo": "≈ 1.6 GB", "distil-small.en": "≈ 360 MB",

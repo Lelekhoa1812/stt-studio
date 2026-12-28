@@ -82,7 +82,7 @@ export function VocabularyPanel({ online, termsUsed }: { online: boolean; termsU
         : <>
           <section aria-labelledby="terms-heading">
             <h3 id="terms-heading">Terms <span>{words.terms.length} / {MAX_ENTRIES}</span></h3>
-            <p className="field-hint" id="terms-hint">A hint to the model, so it is more likely to spell these right. Only faster-whisper models take it.{termsUsed ? '' : ' The model selected now does not.'}</p>
+            <p className="field-hint" id="terms-hint">A hint to the model, so it is more likely to spell these right. Faster-whisper models and Qwen3-ASR take it.{termsUsed ? '' : ' The model selected now does not.'}</p>
             <form className="vocabulary-form" onSubmit={addTerm}>
               <input ref={termInput} aria-label="New term" aria-describedby="terms-hint" placeholder="A name or technical word" value={term} maxLength={MAX_LENGTH} onChange={e => setTerm(e.target.value)}/>
               <button type="submit" className="button-secondary" aria-disabled={busy || !tidy(term) || words.terms.length >= MAX_ENTRIES} disabled={words.terms.length >= MAX_ENTRIES}>Add term</button>

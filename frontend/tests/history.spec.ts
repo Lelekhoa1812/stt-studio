@@ -261,7 +261,8 @@ test.describe('History (real backend on 127.0.0.1:8765)', () => {
     const probe = await fetch('http://127.0.0.1:8765/api/jobs?limit=1&offset=0').then(response => response.ok ? response.json() as Promise<{ jobs: Job[]; total: number }> : null).catch(() => null)
     test.skip(!probe, 'Skipped: the local backend on 127.0.0.1:8765 is not running.')
     const total = probe!.total
-    await page.goto('/')
+    // The suite's Vite server proxies /api to a closed port, so this check must open the live engine.
+    await page.goto('http://127.0.0.1:8765/')
     await openHistory(page)
     if (total === 0) {
       await expect(page.getByRole('heading', { name: 'No saved transcripts yet.' })).toBeVisible()

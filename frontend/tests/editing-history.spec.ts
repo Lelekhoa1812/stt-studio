@@ -157,6 +157,23 @@ test('searches saved transcripts by content and shows the matching line', async 
   expect(seen.searches.filter(Boolean)).toEqual(['budget', 'zebra'])
 })
 
+test('reopening a transcript reconnects to an AI mode that is still running', async ({ page }) => {
+  const { job } = await mockEngine(page, { ai_running: ['summary'] })
+  await page.route('**/api/capabilities', route => route.fulfill({ json: { ...defaultCapabilities, ai: { available: true, model: 'nvidia/test', modes: ['summary', 'action_items'], reason: null } } }))
+  let polls = 0
+  await page.route(/\/api\/jobs\/job-1$/, route => {
+    polls += 1
+    if (polls > 2) {
+      job.ai_running = []
+      job.ai_results = [{ mode: 'summary', model: 'nvidia/test', text: 'The budget is due on Friday.', created_at: 1_790_000_100 }]
+    }
+    return route.fulfill({ json: job })
+  })
+  await openSaved(page)
+  await expect(page.getByText('Generating summary. This can take a few minutes.')).toBeVisible()
+  await expect(page.getByText('The budget is due on Friday.')).toBeVisible()
+})
+
 test('opens a saved AI result in History without sending the transcript again', async ({ page }) => {
   await mockEngine(page, { ai_results: [{ mode: 'summary', model: 'nvidia/test', text: 'The budget is due on Friday.', created_at: 1_790_000_100 }] })
   await openSaved(page)

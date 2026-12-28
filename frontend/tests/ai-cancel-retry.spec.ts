@@ -39,6 +39,7 @@ test('cancelling a pending summary returns to Off with no result and no error', 
   let requests = 0
   let served = false
   // The route stays pending until the test releases it, so Cancel is clicked while the summary is still running.
+  await page.route('**/api/jobs/*/ai/cancel', route => route.fulfill({ json: { cancelled: true } }))
   await page.route('**/api/jobs/*/ai', async route => {
     requests += 1
     await gate

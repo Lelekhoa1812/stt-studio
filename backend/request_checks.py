@@ -21,6 +21,12 @@ from backend.runtimes import FasterWhisperAdapter
 logger = logging.getLogger("backend.app")
 
 MAX_INITIAL_PROMPT_CHARS = 1000
+LIVE_CAPTION_BUSY = "A live caption is running; wait for it to finish before starting a transcription"
+
+
+def live_caption_running(api) -> bool:
+    lock = getattr(api.state, "captioning", None)
+    return lock is not None and lock.locked()
 
 
 def _download_error(exc: BaseException) -> str | None:
@@ -130,11 +136,12 @@ class AcceptedControls:
     vad_filter: bool | None
     initial_prompt: str | None
     ignored: list[str]
+    language: str | None = None
 
 
 def _accept_controls(model: str, runtime: str, beam_size: int, vad_filter: bool,
-                     initial_prompt: str | None) -> AcceptedControls:
-    """Accept Whisper-only controls the runtime cannot apply. They are stored as NULL and reported by name."""
+                     initial_prompt: str | None, language: str | None = None) -> AcceptedControls:
+    """Accept controls the runtime cannot apply. They are stored as NULL and reported by name."""
     catalog_model = MODEL_CATALOG_BY_ID.get(MODEL_ALIASES.get(model, model))
     capabilities = model_capabilities(runtime, catalog_model.get("capabilities") if catalog_model else None)
     ignored: list[str] = []
@@ -150,7 +157,10 @@ def _accept_controls(model: str, runtime: str, beam_size: int, vad_filter: bool,
         if initial_prompt:
             ignored.append("initial_prompt")
         initial_prompt = None
-    return AcceptedControls(beam_size, vad_filter, initial_prompt, ignored)
+    if capabilities.get("languageHint") == "auto" and language:
+        ignored.append("language")
+        language = None
+    return AcceptedControls(beam_size, vad_filter, initial_prompt, ignored, language)
 
 
 def _use_batched(job: Job, batched: bool) -> None:
@@ -162,6 +172,18 @@ def _use_batched(job: Job, batched: bool) -> None:
         return
     job.control.batched = True
     job.vad_filter = True  # the pipeline cuts the audio at pauses, so voice detection is always on
+
+
+def _use_mark_unsure(job: Job, mark_unsure: bool) -> None:
+    """Ask faster-whisper for doubted words; other runtimes report the request as ignored."""
+    if not mark_unsure:
+        job.mark_unsure = job.control.mark_unsure = False
+        return
+    if job.runtime != FasterWhisperAdapter.runtime_id:
+        job.ignored_controls = [*job.ignored_controls, "mark_unsure"]
+        job.mark_unsure = job.control.mark_unsure = False
+        return
+    job.mark_unsure = job.control.mark_unsure = True
 
 
 def _require_diarization(requested: bool, runtime: str) -> None:

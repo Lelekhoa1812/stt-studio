@@ -41,6 +41,10 @@ class AiRequest(BaseModel):
     segments: list[AiSegment] | None = Field(default=None, max_length=50_000)
 
 
+class AiCancelRequest(BaseModel):
+    mode: Literal["summary", "action_items", "summary_cited", "action_items_cited", "speaker_names"]
+
+
 def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
     """Attach the job-scoped routes to `api`. `find_job` must be called with the jobs lock held."""
 
@@ -123,26 +127,40 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
             if flight in api.state.ai_in_flight:
                 raise HTTPException(409, "This AI mode is already running for this job")
             api.state.ai_in_flight.add(flight)
+            api.state.ai_cancelled.discard(flight)
         try:
+            stopped = lambda: flight in api.state.ai_cancelled
             if grounded:
-                found = nim.generate_grounded(request.mode, rows, keys)
+                found = nim.generate_grounded(request.mode, rows, keys, cancelled=stopped)
                 model = found["model"]
                 text = "\n".join(
                     "- " + (f"{item['label']} is {item['name']}" if request.mode == "speaker_names"
                             else item.get("statement") or item.get("task") or "")
                     for item in found["items"]) or "Nothing could be confirmed from the transcript."
             else:
-                text, model = nim.generate(request.mode, transcript, keys)
+                reply = nim.generate(request.mode, transcript, keys, cancelled=stopped)
+                text, model = reply.text, reply.model
+        except nim.NimCancelled:
+            raise HTTPException(409, "This AI mode was cancelled") from None
         except nim.NimRequestError as exc:
             raise HTTPException(502, str(exc)) from None
         finally:
             with api.state.jobs_lock:
                 api.state.ai_in_flight.discard(flight)
+        with api.state.jobs_lock:
+            cancelled = flight in api.state.ai_cancelled
+            api.state.ai_cancelled.discard(flight)
+        if cancelled:
+            raise HTTPException(409, "This AI mode was cancelled")
         result = {"mode": request.mode, "text": text, "model": model, "created_at": time.time()}
         # Lets History flag this result when the transcript it was written from no longer matches.
         result["source_digest"] = transcript_digest(rows)
         if grounded:
             result.update(items=found["items"], dropped=found["dropped"], windows_failed=found["windows_failed"])
+            if found.get("usage"):
+                result["usage"] = found["usage"]
+        elif reply.usage:
+            result["usage"] = reply.usage
         with api.state.jobs_lock:
             job = find_job(job_id)
             if job is None:
@@ -150,3 +168,18 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
             job.ai_results = [item for item in job.ai_results if item["mode"] != request.mode] + [result]
             api.state.store.save_job(job)
         return result
+
+    @api.post("/api/jobs/{job_id}/ai/cancel", responses={
+        404: {"description": "Job not found"},
+        409: {"description": "This AI mode is not running"}})
+    def cancel_ai_mode(job_id: str, request: AiCancelRequest):
+        """Ask a running AI mode to stop. A result that arrives after cancel is discarded."""
+        flight = (job_id, request.mode)
+        with api.state.jobs_lock:
+            job = find_job(job_id)
+            if job is None:
+                raise HTTPException(404, "Job not found")
+            if flight not in api.state.ai_in_flight:
+                raise HTTPException(409, "This AI mode is not running")
+            api.state.ai_cancelled.add(flight)
+        return {"id": job_id, "mode": request.mode, "cancelled": True}

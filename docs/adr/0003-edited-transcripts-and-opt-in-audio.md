@@ -19,4 +19,4 @@ earlier promise was that audio is never stored.
 ## Consequences
 - Every client sees the same transcript. Browser storage now holds only edits that have not been saved.
 - Kept audio is personal data on disk, unencrypted, readable by the current user only. The interface shows how much there is.
-- Databases move to schema version 5 when first opened, and an older server refuses to open them.
+- Databases move to schema version 8 when first opened, and an older server refuses to open them.

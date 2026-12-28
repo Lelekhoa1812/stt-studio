@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import urllib.error
 from types import SimpleNamespace
 
@@ -404,3 +405,152 @@ def test_a_run_on_the_stored_transcript_records_that_transcripts_digest(monkeypa
     stored = client.get(f"/api/jobs/{job_id}").json()["segments"]
     response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary"})
     assert response.json()["source_digest"] == transcript_digest(stored)
+
+
+def test_a_running_ai_mode_is_listed_on_the_job(monkeypatch, keys):
+    started = threading.Event()
+    release = threading.Event()
+
+    def send(_api_key, _messages, **_options):
+        started.set()
+        assert release.wait(5)
+        return "Overview.\n- The beta ships on Friday."
+
+    monkeypatch.setattr(nim, "send_chat", send)
+    client, job_id = _completed_job(monkeypatch)
+    outcome: dict[str, object] = {}
+
+    def run():
+        outcome["response"] = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert started.wait(5)
+    running = client.get(f"/api/jobs/{job_id}").json()
+    release.set()
+    worker.join(5)
+    assert running.get("ai_running") == ["summary"]
+    finished = client.get(f"/api/jobs/{job_id}").json()
+    assert finished.get("ai_running") == []
+    assert outcome["response"].status_code == 200
+
+
+def test_cancelling_an_ai_mode_stops_the_server_and_does_not_save_the_result(monkeypatch, keys):
+    started = threading.Event()
+    release = threading.Event()
+
+    def send(_api_key, _messages, **_options):
+        started.set()
+        assert release.wait(5)
+        return "Overview.\n- The beta ships on Friday."
+
+    monkeypatch.setattr(nim, "send_chat", send)
+    client, job_id = _completed_job(monkeypatch)
+    outcome: dict[str, object] = {}
+
+    def run():
+        outcome["response"] = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert started.wait(5)
+    cancel = client.post(f"/api/jobs/{job_id}/ai/cancel", json={"mode": "summary"})
+    release.set()
+    worker.join(5)
+    assert cancel.status_code == 200
+    assert outcome["response"].status_code == 409
+    assert client.get(f"/api/jobs/{job_id}").json().get("ai_results") in (None, [])
+
+
+def test_cancelling_an_ai_mode_stops_waiting_for_the_nim_http_call(monkeypatch, keys):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            started.set()
+            release.wait(8)
+            body = b'{"choices":[{"message":{"content":"Overview."}}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(nim, "ENDPOINT", f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+    client, job_id = _completed_job(monkeypatch)
+    outcome: dict[str, object] = {}
+
+    def run():
+        outcome["response"] = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert started.wait(5)
+        cancel = client.post(f"/api/jobs/{job_id}/ai/cancel", json={"mode": "summary"})
+        worker.join(2)
+        assert cancel.status_code == 200
+        assert not worker.is_alive()
+        assert outcome["response"].status_code == 409
+        assert client.get(f"/api/jobs/{job_id}").json().get("ai_results") in (None, [])
+    finally:
+        release.set()
+        worker.join(5)
+        server.shutdown()
+        server.server_close()
+
+
+def test_summary_keeps_the_token_counts_nim_returned(monkeypatch, keys):
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, size=-1):
+            return json.dumps({
+                "choices": [{"message": {"content": "Overview.\n- The beta ships on Friday."}}],
+                "usage": {"prompt_tokens": 23, "completion_tokens": 2, "total_tokens": 25},
+            }).encode()
+
+    monkeypatch.setattr(nim.urllib.request, "urlopen", lambda request, timeout: Reply())
+    client, job_id = _completed_job(monkeypatch)
+    response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary"})
+    assert response.status_code == 200
+    assert response.json()["usage"] == {"prompt_tokens": 23, "completion_tokens": 2, "total_tokens": 25}
+    assert client.get(f"/api/jobs/{job_id}").json()["ai_results"][0]["usage"] == response.json()["usage"]
+
+
+def test_a_cited_summary_keeps_the_token_counts_nim_returned(monkeypatch, keys):
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, size=-1):
+            return json.dumps({
+                "choices": [{"message": {"content": json.dumps({"items": [
+                    {"statement": "Beta ships Friday", "segment_ids": [0], "quote": "ship the beta on Friday"}
+                ]})}}],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 8, "total_tokens": 48},
+            }).encode()
+
+    monkeypatch.setattr(nim.urllib.request, "urlopen", lambda request, timeout: Reply())
+    client, job_id = _completed_job(monkeypatch)
+    response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary_cited"})
+    assert response.status_code == 200
+    assert response.json()["usage"] == {"prompt_tokens": 40, "completion_tokens": 8, "total_tokens": 48}

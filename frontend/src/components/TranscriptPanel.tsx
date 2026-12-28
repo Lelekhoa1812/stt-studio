@@ -14,6 +14,7 @@ import { ignoredControlsMessage } from '@/lib/ignoredControls'
 import { isActive, prettyError } from '@/lib/jobs'
 import { languageName } from '@/lib/languages'
 import { toTxt } from '@/lib/transcriptExport'
+import { useElapsed } from '@/lib/useElapsed'
 import type { Ai } from '@/lib/useAi'
 import type { Documents } from '@/lib/useDocuments'
 import type { History } from '@/lib/useHistory'
@@ -54,6 +55,7 @@ export function TranscriptPanel(props: Props) {
   const fixes = (shownJob?.info as { vocabulary_fixes?: unknown } | null | undefined)?.vocabulary_fixes
   const ignoredNotice = ignoredControlsMessage(shownJob?.ignored_controls)
   const viewedActive = historyOpen && isActive(viewed?.status)
+  const viewedElapsed = useElapsed(Boolean(viewedActive))
   const viewedProgress = typeof viewed?.progress === 'number' ? Math.round(viewed.progress) : null
   const cancelViewed = async () => {
     if (!viewed) return
@@ -76,6 +78,7 @@ export function TranscriptPanel(props: Props) {
       <div className="output-actions">
         <button className="icon-button" disabled={!panelSegments.length} onClick={copy} title="Copy transcript" aria-label="Copy transcript"><Copy size={16}/></button>
         <ExportMenu cancelled={shownJob?.status === 'cancelled'} rows={panelSegments} names={panelNames} filename={panelFilename}
+          approximateTimes={Array.isArray((shownJob?.info as { warnings?: { code?: string }[] } | null | undefined)?.warnings) && ((shownJob?.info as { warnings?: { code?: string }[] }).warnings ?? []).some(item => item?.code === 'approximate_times')}
           onError={e=>setError(prettyError(e))}/>
       </div>
     </div>
@@ -105,11 +108,12 @@ export function TranscriptPanel(props: Props) {
         <div className="progress-status"><LoaderCircle size={15} className="spin"/><span role="status">{viewed.status==='queued'?'Waiting in queue':viewed.cancel_requested?'Cancelling…':'Transcribing audio'}</span></div>
         {viewedProgress!==null&&viewed.status==='running'&&<strong>{viewedProgress}%</strong>}
       </div>
+      <div className="progress-bottom"><span>{viewedElapsed}s elapsed</span></div>
       <div className="progress-actions">
         <button type="button" className="button-secondary" onClick={()=>void cancelViewed()} disabled={Boolean(viewed.cancel_requested)}><X size={13}/> Cancel transcription</button>
       </div>
     </div>}
-    {(!historyOpen||viewed)&&<AiModes support={props.aiSupport} ready={ai.ready} mode={ai.mode} result={ai.result} stale={ai.stale} pending={ai.pending}
+    {(!historyOpen||viewed)&&<AiModes support={props.aiSupport} ready={ai.ready} empty={ai.empty} mode={ai.mode} result={ai.result} stale={ai.stale} pending={ai.pending}
       error={ai.error} saved={shownJob?.ai_results?.filter(item=>item.mode!=='translation').map(item=>item.mode)} onSelect={ai.select} onRun={ai.run} onCancel={ai.cancel} onCopy={ai.copy}
       onSeek={player.src?player.playAt:undefined} onUseName={ai.useSuggestedName} namedLabels={panelNames}/>}
     {ai.ready&&shownJob&&<Translation key={`translation-${shownJob.id}`} job={shownJob} rows={panelSegments} names={panelNames} languages={props.translationLanguages}

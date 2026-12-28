@@ -12,11 +12,14 @@ import logging
 import math
 import os
 import re
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
 from collections import Counter
 from typing import Any, Callable, NamedTuple
+from urllib.parse import urlparse
 
 from backend.diarization import _read_env_file
 
@@ -74,6 +77,10 @@ class NimRequestError(Exception):
         self.model_fault = model_fault  # the model answered badly (empty or unreadable); another model may do better
         self.status = status
         self.retry_after = retry_after
+
+
+class NimCancelled(Exception):
+    """The caller asked to stop this NIM call. The in-flight HTTP request is closed."""
 
 
 # A key that was throttled or refused sits out for a while, so later calls start with a key that can answer instead of
@@ -191,14 +198,21 @@ def _urlopen(request: urllib.request.Request, timeout: float):
     return opener.open(request, timeout=timeout)
 
 
-def _read_reply(response: Any, timeout: float) -> bytes:
+def _read_reply(response: Any, timeout: float, cancelled: Callable[[], bool] | None = None) -> bytes:
     """The reply body, up to one byte past the limit. The socket's timeout restarts with every piece that arrives, so
     a server that sends a little at a time is stopped here instead."""
     read_piece = getattr(response, "read1", None)
     if read_piece is None:
+        if cancelled and cancelled():
+            raise NimCancelled
         return response.read(MAX_RESPONSE_BYTES + 1)
     until, pieces, size = time.monotonic() + timeout, [], 0
-    while size <= MAX_RESPONSE_BYTES and (piece := read_piece(65_536)):
+    while size <= MAX_RESPONSE_BYTES:
+        if cancelled and cancelled():
+            raise NimCancelled
+        piece = read_piece(65_536)
+        if not piece:
+            break
         pieces.append(piece)
         size += len(piece)
         if time.monotonic() > until:
@@ -206,9 +220,77 @@ def _read_reply(response: Any, timeout: float) -> bytes:
     return b"".join(pieces)
 
 
+class _AbortWatch:
+    """Closes the NIM socket when the caller cancels, including while the reply headers have not arrived."""
+
+    def __init__(self, cancelled: Callable[[], bool] | None):
+        self.cancelled = cancelled
+        self.conn: http.client.HTTPConnection | None = None
+        self.response: Any = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        if cancelled is not None:
+            self._thread = threading.Thread(target=self._watch, daemon=True)
+            self._thread.start()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(0.05):
+            if self.cancelled and self.cancelled():
+                self.close_io()
+
+    def close_io(self) -> None:
+        for obj in (self.response, self.conn):
+            if obj is None:
+                continue
+            sock = getattr(obj, "sock", None)
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            try:
+                obj.close()
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def _open_chat(request: urllib.request.Request, timeout: float, cancelled: Callable[[], bool] | None, watch: _AbortWatch):
+    """Open one chat request. A substituted urlopen is left unchanged so existing tests still stub the network."""
+    if urllib.request.urlopen is not _REAL_URLOPEN:
+        return _urlopen(request, timeout)
+    parsed = urlparse(request.full_url)
+    connector = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    conn = connector(parsed.hostname, parsed.port, timeout=timeout)
+    watch.conn = conn
+    if cancelled and cancelled():
+        conn.close()
+        raise NimCancelled
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    conn.request(request.get_method(), path, body=request.data, headers=dict(request.header_items()))
+    response = conn.getresponse()
+    watch.response = response
+    if 300 <= response.status < 400:
+        response.close()
+        conn.close()
+        raise urllib.error.HTTPError(request.full_url, response.status, "Redirect refused", response.headers, None)
+    if response.status >= 400:
+        response.read()
+        response.close()
+        conn.close()
+        raise urllib.error.HTTPError(request.full_url, response.status, response.reason, response.headers, None)
+    return response
+
+
 def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = None, thinking: bool = True,
-              timeout: float = TIMEOUT_SECONDS) -> str:
+              timeout: float = TIMEOUT_SECONDS, cancelled: Callable[[], bool] | None = None) -> str:
     """One chat completion request. The only function that touches the network, so tests replace it."""
+    if cancelled and cancelled():
+        raise NimCancelled
     payload: dict[str, Any] = {"model": model or MODEL_ID, "messages": messages, "temperature": 0.2,
                                "max_tokens": 4096, "stream": False}
     if not thinking:
@@ -216,30 +298,83 @@ def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = 
     body = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(ENDPOINT, data=body, method="POST", headers={
         "Authorization": f"Bearer {api_key}", "Accept": "application/json", "Content-Type": "application/json"})
+    watch = _AbortWatch(cancelled)
     try:
-        with _urlopen(request, timeout) as response:
-            raw = _read_reply(response, timeout)
+        opened = _open_chat(request, timeout, cancelled, watch)
+        enter = getattr(opened, "__enter__", None)
+        response = enter() if callable(enter) else opened
+        try:
+            raw = _read_reply(response, timeout, cancelled)
+        finally:
+            exit_ = getattr(opened, "__exit__", None)
+            if callable(exit_):
+                exit_(None, None, None)
+            else:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+            if watch.conn is not None:
+                watch.conn.close()
+    except NimCancelled:
+        raise
     except urllib.error.HTTPError as exc:
         try:
             raise NimRequestError(exc.code, f"NVIDIA NIM refused the request (HTTP {exc.code})",
                                   retry_after=_retry_after(exc.headers)) from None
         finally:
             exc.close()
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        if cancelled and cancelled():
+            raise NimCancelled from None
+        if isinstance(exc, http.client.HTTPException):
+            raise NimRequestError(None, "The connection to NVIDIA NIM broke off during its answer. Try again.", model_fault=True) from None
         if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
             raise NimRequestError(None, "NVIDIA NIM took too long to answer. Try again later.", model_fault=True) from None
         raise NimRequestError(None, "Could not reach NVIDIA NIM. Check the connection and try again.") from None
-    except http.client.HTTPException:
-        raise NimRequestError(None, "The connection to NVIDIA NIM broke off during its answer. Try again.", model_fault=True) from None
+    finally:
+        watch.stop()
     if len(raw) > MAX_RESPONSE_BYTES:
         raise NimRequestError(None, "NVIDIA NIM returned an unexpectedly large response")
     try:
-        content = json.loads(raw)["choices"][0]["message"]["content"]
+        payload = json.loads(raw)
+        content = payload["choices"][0]["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError):
         raise NimRequestError(None, "NVIDIA NIM returned a response that could not be read", model_fault=True) from None
     if not isinstance(content, str) or not content.strip():
         raise NimRequestError(None, "NVIDIA NIM returned an empty response", model_fault=True)
+    _CHAT_USAGE.counts = _usage_counts(payload.get("usage") if isinstance(payload, dict) else None)
     return content.strip()
+
+
+_REAL_SEND_CHAT = send_chat
+_CHAT_USAGE = threading.local()
+
+
+def _usage_counts(raw: Any) -> dict[str, int] | None:
+    """Keep the token counts NIM reported. A missing or unreadable usage block is omitted, never guessed."""
+    if not isinstance(raw, dict):
+        return None
+    counts: dict[str, int] = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        counts[key] = value
+    return counts
+
+
+def _take_usage() -> dict[str, int] | None:
+    counts = getattr(_CHAT_USAGE, "counts", None)
+    _CHAT_USAGE.counts = None
+    return counts
+
+
+def _add_usage(left: dict[str, int] | None, right: dict[str, int] | None) -> dict[str, int] | None:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    return {key: left[key] + right[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")}
 
 
 def _retry_after(headers: Any) -> float | None:
@@ -275,11 +410,13 @@ _MODEL_STATUSES = frozenset({400, 404, 410, 413, 503})
 class Reply(NamedTuple):
     text: str
     model: str  # the model that answered, which is a fallback when the first choice could not
+    usage: dict[str, int] | None = None
 
 
 def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, str]], *, deadline: float,
               thinking: bool = True, check: Callable[[str], Any] | None = None,
-              sleep: Callable[[float], None] | None = None) -> Reply:
+              sleep: Callable[[float], None] | None = None,
+              cancelled: Callable[[], bool] | None = None) -> Reply:
     """One answer, trying each model in turn and each key within a model.
 
     A bad answer, a slow model or a retired model moves to the next model. Throttling, a refused key and other server
@@ -297,12 +434,19 @@ def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, s
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise NimRequestError(None, TOO_LONG)
+            if cancelled and cancelled():
+                raise NimCancelled
             try:
-                text = send_chat(key, messages, model=model, thinking=thinking, timeout=min(TIMEOUT_SECONDS, remaining))
+                _CHAT_USAGE.counts = None
+                text = send_chat(key, messages, model=model, thinking=thinking, timeout=min(TIMEOUT_SECONDS, remaining),
+                                 cancelled=cancelled)
                 if check is not None:
                     check(text)
                 logger.info("AI mode %s completed with %s using %s", mode, model, name)
-                return Reply(text, model)
+                usage = _take_usage() if send_chat is _REAL_SEND_CHAT else None
+                return Reply(text, model, usage)
+            except NimCancelled:
+                raise
             except NimRequestError as exc:
                 last = exc
                 model_failed = exc.model_fault or exc.status in _MODEL_STATUSES
@@ -324,10 +468,11 @@ def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, s
 
 
 def generate(mode: str, transcript: str, keys: list[tuple[str, str]],
-             sleep: Callable[[float], None] | None = None) -> Reply:
+             sleep: Callable[[float], None] | None = None,
+             cancelled: Callable[[], bool] | None = None) -> Reply:
     """Plain text for a mode, and the model that wrote it. Stops after PLAIN_DEADLINE_SECONDS."""
     return _complete(mode, build_messages(mode, transcript), keys, sleep=sleep,
-                     deadline=time.monotonic() + PLAIN_DEADLINE_SECONDS)
+                     deadline=time.monotonic() + PLAIN_DEADLINE_SECONDS, cancelled=cancelled)
 
 
 # ---- Translation -----------------------------------------------------------------------------------------------
@@ -386,7 +531,8 @@ def _check_translation(sources: list[str], text: str, language: str, same_langua
 
 
 def translate(lines: list[str], language: str, keys: list[tuple[str, str]],
-              sleep: Callable[[float], None] | None = None, source: str | None = None) -> tuple[list[str], str]:
+              sleep: Callable[[float], None] | None = None, source: str | None = None,
+              cancelled: Callable[[], bool] | None = None) -> tuple[list[str], str, dict[str, int] | None]:
     """Each line in `language`, in order, and the model that did it. Fails as a whole rather than leaving gaps.
     `source` is the language the lines are in, when known."""
     batches: list[list[str]] = [[]]
@@ -400,14 +546,19 @@ def translate(lines: list[str], language: str, keys: list[tuple[str, str]],
     deadline = time.monotonic() + TRANSLATION_DEADLINE_SECONDS
     result: list[str] = []
     model = MODEL_ID
+    usage: dict[str, int] | None = None
     for batch in batches:
         messages = [{"role": "system", "content": TRANSLATION_PROMPT.format(language=language)},
                     {"role": "user", "content": "\n".join(f"<<{n}>> {line}" for n, line in enumerate(batch, 1))}]
+        if cancelled and cancelled():
+            raise NimCancelled
         reply = _complete("translation", messages, keys, deadline=deadline, thinking=False, sleep=sleep,
-                          check=lambda text, batch=batch: _check_translation(batch, text, language, source == language))
+                          check=lambda text, batch=batch: _check_translation(batch, text, language, source == language),
+                          cancelled=cancelled)
         result += _numbered_reply(reply.text, len(batch))
         model = reply.model
-    return result, model
+        usage = _add_usage(usage, reply.usage)
+    return result, model, usage
 
 
 # ---- Grounded modes -------------------------------------------------------------------------------------------
@@ -614,12 +765,12 @@ def _windows(lines: list[str]) -> list[str]:
 
 
 def _ask(mode: str, window: str, keys: list[tuple[str, str]], sleep: Callable[[float], None] | None,
-         deadline: float) -> Reply:
+         deadline: float, cancelled: Callable[[], bool] | None = None) -> Reply:
     """One window of a grounded mode. A reply that is not structured counts as the model's fault."""
     messages = [{"role": "system", "content": GROUNDED_PROMPTS[mode]},
                 {"role": "user", "content": f"Transcript:\n\"\"\"\n{_fence_safe(window)}\n\"\"\""}]
     return _complete(mode, messages, keys, deadline=deadline, thinking=mode in THINKING_MODES, check=parse_items,
-                     sleep=sleep)
+                     sleep=sleep, cancelled=cancelled)
 
 
 def _numbered_lines(rows: list[tuple[int, dict[str, Any]]]) -> list[str]:
@@ -633,7 +784,8 @@ def window_count(segments: list[dict[str, Any]]) -> int:
 
 
 def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tuple[str, str]],
-                      sleep: Callable[[float], None] | None = None) -> dict[str, Any]:
+                      sleep: Callable[[float], None] | None = None,
+                      cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Structured items with verified citations. Long transcripts are split into windows of about 24k characters.
 
     Returns {"items", "dropped" (unverifiable items), "windows", "windows_failed", "model" (every model that answered)}. A window that fails after another
@@ -651,9 +803,12 @@ def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tupl
     deadline = time.monotonic() + GROUNDED_DEADLINE_SECONDS
     kept, seen, dropped, failed, last_error = [], set(), 0, 0, None
     models: list[str] = []
+    usage: dict[str, int] | None = None
     for window in windows:
+        if cancelled and cancelled():
+            raise NimCancelled
         try:
-            reply = _ask(mode, window, keys, sleep, deadline)
+            reply = _ask(mode, window, keys, sleep, deadline, cancelled)
             items = parse_items(reply.text)
         except NimRequestError as exc:
             failed += 1
@@ -661,6 +816,7 @@ def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tupl
             continue
         if reply.model not in models:
             models.append(reply.model)
+        usage = _add_usage(usage, reply.usage)
         for item in items:
             verified = verify_item(item, rows, mode)
             if verified is not None and mode == "speaker_names" and verified["label"] not in labels:
@@ -676,5 +832,8 @@ def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tupl
     if failed and failed == len(windows) and last_error is not None:
         raise last_error
     kept.sort(key=lambda item: (float(item["start"]) if isinstance(item.get("start"), (int, float)) else 0.0, item["segment_id"]))
-    return {"items": kept[:MAX_GROUNDED_ITEMS], "dropped": dropped, "windows": len(windows), "windows_failed": failed,
-            "model": ", ".join(models) or MODEL_ID}
+    found = {"items": kept[:MAX_GROUNDED_ITEMS], "dropped": dropped, "windows": len(windows), "windows_failed": failed,
+             "model": ", ".join(models) or MODEL_ID}
+    if usage:
+        found["usage"] = usage
+    return found

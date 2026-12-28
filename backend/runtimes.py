@@ -17,8 +17,8 @@ from backend import mlx_chunks, transcript_checks
 from backend.job_store import JobControl
 from backend.live_config import live
 from backend.media import (DecodeFailed, NoSamples, _PCM_RATE, _bounded_decode_command, _decode, _find_cut_points,
-                           _map_pcm, _part_decode_command, _part_spans, _pcm_directory, _probe_audio_duration,
-                           _require_decode_space)
+                           _map_pcm, _part_decode_command, _part_overlap, _part_spans, _pcm_directory,
+                           _probe_audio_duration, _require_decode_space)
 from backend.model_catalog import (MLX_LANGUAGE_CODES, MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID,
                                    _model_is_cached, model_capabilities)
 
@@ -153,13 +153,16 @@ class FasterWhisperAdapter:
         if control is not None and control.temperature:
             options["temperature"] = control.temperature
         transcriber = instance
-        if control is not None and control.batched:
+        batched = control is not None and control.batched
+        if batched:
             from faster_whisper import BatchedInferencePipeline
 
             transcriber = BatchedInferencePipeline(instance)
             # Batched decoding cuts the audio at pauses, so voice detection is always on. Without timestamps it
             # would return one line for each 30 seconds.
             options.update(vad_filter=True, without_timestamps=False, batch_size=BATCH_SIZE)
+        if options.get("vad_filter"):
+            options["vad_parameters"] = transcript_checks.whisper_vad_options(batched=batched)
         segments, info = transcriber.transcribe(audio, **options)
         duration = float(getattr(info, "duration", 0) or 0)
         rows: list[dict[str, Any]] = []
@@ -259,13 +262,14 @@ class _MlxInstance:
     language_hint: str
     approximate_times: bool = False  # the model gives no times, so it is fed one stretch of speech at a time
     long_audio_windows: bool = False  # the model can transcribe a long recording in overlapping windows
+    uses_prompt: bool = False  # Qwen3-ASR accepts a vocabulary hint as its system prompt
 
 
 class MlxAudioAdapter:
     """Optional Apple Silicon runtime for MLX-Audio speech models (Parakeet, Qwen3-ASR).
 
-    Whisper-only controls (compute type, beam size, VAD, vocabulary prompt) do not apply here
-    and are ignored; the API reports them as unsupported through the runtime capabilities.
+    Whisper-only controls (compute type, beam size, VAD) do not apply here and are ignored.
+    Qwen3-ASR applies a vocabulary hint as its system prompt; Parakeet does not.
     """
 
     runtime_id = "mlx-audio"
@@ -297,7 +301,8 @@ class MlxAudioAdapter:
         capabilities = model_capabilities(self.runtime_id, (MODEL_CATALOG_BY_ID.get(model) or {}).get("capabilities"))
         return _MlxInstance(repository=model, model=loaded, language_hint=capabilities["languageHint"],
                             approximate_times=bool(capabilities.get("approximateTimes")),
-                            long_audio_windows=bool(capabilities.get("longAudioWindows")))
+                            long_audio_windows=bool(capabilities.get("longAudioWindows")),
+                            uses_prompt=bool(capabilities.get("initialPrompt")))
 
     def warmup(self, instance: Any) -> None:
         import numpy as np
@@ -319,26 +324,27 @@ class MlxAudioAdapter:
     def transcribe(self, instance: Any, audio: Any, *, language: str | None, beam_size: int,
                    vad_filter: bool, initial_prompt: str | None, task: str = "transcribe",
                    control: JobControl | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        del beam_size, vad_filter, initial_prompt, task  # Whisper-only controls do not apply to MLX models.
+        del beam_size, vad_filter, task  # Whisper-only controls do not apply to MLX models.
         kwargs = {}
         language_name = self._language_argument(instance, language)
         if language_name:
             kwargs["language"] = language_name
+        if instance.uses_prompt and initial_prompt:
+            kwargs["system_prompt"] = initial_prompt
         duration = len(audio) / self.SAMPLE_RATE
         if instance.approximate_times:
             rows, detected = self._transcribe_at_pauses(instance, audio, kwargs, duration, control)
+        elif instance.long_audio_windows and duration > self.WINDOW_SECONDS:
+            rows, detected = self._transcribe_in_windows(instance, audio, kwargs, duration, control)
         else:
             if control is not None:
                 control.check()
-            if instance.long_audio_windows:
-                kwargs.update(chunk_duration=self.WINDOW_SECONDS, overlap_duration=self.OVERLAP_SECONDS)
-                if control is not None:
-                    kwargs["chunk_callback"] = lambda *_: control.check()  # cancels between windows
             result = instance.model.generate(self.to_array(audio), **kwargs)
             rows, detected = _mlx_rows(result, duration), _mlx_language(result)
         if control is not None:
             control.check()
-        metadata = {"language": detected or language, "language_probability": None, "duration": duration}
+        reported = detected if instance.language_hint == "auto" else (detected or language)
+        metadata = {"language": reported, "language_probability": None, "duration": duration}
         return rows, metadata
 
     def _transcribe_at_pauses(self, instance: _MlxInstance, audio: Any, kwargs: dict[str, Any], duration: float,
@@ -347,6 +353,7 @@ class MlxAudioAdapter:
         chunks = mlx_chunks.plan_chunks(self.speech(audio))
         rows: list[dict[str, Any]] = []
         heard: dict[str, float] = {}
+        previous_text = ""
         for index, (start, end) in enumerate(chunks):
             if control is not None:
                 control.check()
@@ -355,6 +362,12 @@ class MlxAudioAdapter:
             if language := _mlx_language(result):
                 heard[language] = heard.get(language, 0.0) + end - start
             text = str(getattr(result, "text", "") or "").strip()
+            if previous_text and index and start - chunks[index - 1][1] < mlx_chunks.MIN_SILENCE_SECONDS:
+                text = mlx_chunks.drop_overlap_prefix(previous_text, text)
+                joined = mlx_chunks.drop_hard_cut_period(previous_text, text)
+                if joined != previous_text and rows:
+                    rows[-1]["text"] = joined
+            previous_text = text
             if not text:
                 continue
             row = {"start": start, "end": min(end, duration), "text": text,
@@ -363,6 +376,50 @@ class MlxAudioAdapter:
             if control is not None:
                 control.report(row, duration)
         return rows, max(heard, key=heard.__getitem__) if heard else None
+
+    def _transcribe_in_windows(self, instance: _MlxInstance, audio: Any, kwargs: dict[str, Any], duration: float,
+                               control: JobControl | None) -> tuple[list[dict[str, Any]], str | None]:
+        """Read long Parakeet audio in overlapping windows and keep each sentence from one window.
+
+        mlx-audio's own window merge can drop a sentence that sits on the cut. Each window is
+        decoded on its own. A later window keeps a sentence that starts at or after the overlap
+        midpoint; the earlier window keeps the sentences before that.
+        """
+        window = self.WINDOW_SECONDS
+        overlap = self.OVERLAP_SECONDS
+        step = window - overlap
+        rows: list[dict[str, Any]] = []
+        detected = None
+        start = 0.0
+        while start < duration:
+            if control is not None:
+                control.check()
+            end = min(start + window, duration)
+            piece = audio[int(start * self.SAMPLE_RATE):min(len(audio), int(end * self.SAMPLE_RATE))]
+            result = instance.model.generate(self.to_array(piece), **kwargs)
+            if detected is None:
+                detected = _mlx_language(result)
+            window_rows = _with_offset(_mlx_rows(result, end - start), start)
+            if end < duration:
+                window_rows = [row for row in window_rows if row["end"] < end - 0.05]
+            if rows:
+                midpoint = start + overlap / 2
+                rows = [row for row in rows if row["start"] < midpoint]
+                last_kept = rows[-1]["end"] if rows else start
+                window_rows = [row for row in window_rows
+                               if row["start"] >= midpoint or row["start"] >= last_kept - 0.05]
+            rows.extend(window_rows)
+            if control is not None:
+                reported = window_rows
+                if end < duration:
+                    next_midpoint = start + step + overlap / 2
+                    reported = [row for row in window_rows if row["start"] < next_midpoint]
+                for row in reported:
+                    control.report(row, duration)
+            if end >= duration:
+                break
+            start += step
+        return rows, detected
 
 
 def _default_adapters(factory: Callable[[str, str], Any]) -> dict[str, InferenceAdapter]:
@@ -374,6 +431,22 @@ def _default_adapters(factory: Callable[[str, str], Any]) -> dict[str, Inference
 
 class ModelBusy(Exception):
     """Another model load or inference holds the model manager."""
+
+
+def _new_part_rows(collected: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop a later part's copy of a line the previous part already kept in the overlap."""
+    kept = []
+    for row in rows:
+        duplicate = False
+        for previous in collected:
+            overlap = min(previous["end"], row["end"]) - max(previous["start"], row["start"])
+            shorter = min(previous["end"] - previous["start"], row["end"] - row["start"])
+            if shorter > 0 and overlap > 0.5 * shorter and previous["text"] == row["text"]:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(row)
+    return kept
 
 
 def _with_offset(rows: list[dict[str, Any]], offset: float) -> list[dict[str, Any]]:
@@ -397,18 +470,31 @@ def _take_language(chosen: tuple[Any, Any], meta: dict[str, Any]) -> tuple[Any, 
     return chosen
 
 
+def _pin_language(options: dict[str, Any], language_state: tuple[Any, Any]) -> dict[str, Any]:
+    """Keep later parts on the language the first successful detection named."""
+    language, _probability = language_state
+    if options.get("language") is None and language:
+        return {**options, "language": language}
+    return options
+
+
 def _chunk_meta(language_state: tuple[Any, Any], duration: float, chunk_count: int) -> dict[str, Any]:
     language, probability = language_state
     return {"language": language, "language_probability": probability,
             "duration": duration, "chunk_count": chunk_count}
 
 
-def _check_part(audio: Any, rows: list[dict[str, Any]], control: Any) -> None:
+def _check_part(audio: Any, rows: list[dict[str, Any]], control: Any, adapter: Any = None,
+                instance: Any = None) -> None:
     """Record stretches of one part where speech gave hardly any text. A failed check never fails the job."""
     job_control = getattr(control, "_control", control)
     offset = getattr(control, "_offset", 0.0)
     try:
-        spans = transcript_checks._speech_spans(audio)
+        if (adapter is not None and getattr(adapter, "runtime_id", None) == "mlx-audio"
+                and getattr(instance, "approximate_times", False)):
+            spans = adapter.speech(audio)
+        else:
+            spans = transcript_checks._speech_spans(audio, batched=bool(getattr(job_control, "batched", False)))
         job_control.heard_speech = job_control.heard_speech or bool(spans)
         for start, end in transcript_checks.sparse_stretches(audio, rows, spans):
             job_control.sparse.append((round(start + offset, 1), round(end + offset, 1)))
@@ -564,8 +650,8 @@ class ModelManager:
             control.check()
         rows, meta = adapter.transcribe(instance, audio, **options,
                                         **({"control": control} if control is not None else {}))
-        if control is not None and adapter.runtime_id == FasterWhisperAdapter.runtime_id:
-            _check_part(audio, rows, control)
+        if control is not None:
+            _check_part(audio, rows, control, adapter, instance)
         return rows, meta
 
     def _transcribe_within_limit(self, path: Path, *, duration: float, model: str, compute_type: str,
@@ -604,6 +690,7 @@ class ModelManager:
     def _transcribe_slices(self, audio, *, total_duration: float, model: str, compute_type: str,
                                  options: dict[str, Any], runtime: str, control: JobControl | None):
         max_samples = max(1, int(live().MAX_AUDIO_SECONDS * _PCM_RATE))
+        overlap_samples = max(0, int(_part_overlap(live().MAX_AUDIO_SECONDS) * _PCM_RATE))
         collected: list[dict[str, Any]] = []
         language_state: tuple[Any, Any] = (None, None)
         parts = 0
@@ -614,12 +701,14 @@ class ModelManager:
             while offset_samples < total_samples:
                 if control is not None:
                     control.check()
-                offset = offset_samples / _PCM_RATE
+                start_samples = 0 if offset_samples == 0 else max(0, offset_samples - overlap_samples)
+                end_samples = min(total_samples, offset_samples + max_samples)
+                offset = start_samples / _PCM_RATE
                 timeline = _TimelineControl(control, offset, total_duration)
                 rows, meta = self._infer(
-                    adapter, instance, audio[offset_samples:offset_samples + max_samples],
-                    options=options, control=timeline)
-                collected.extend(_with_offset(rows, offset))
+                    adapter, instance, audio[start_samples:end_samples],
+                    options=_pin_language(options, language_state), control=timeline)
+                collected.extend(_new_part_rows(collected, _with_offset(rows, offset)))
                 language_state = _take_language(language_state, meta)
                 parts += 1
                 _note_transcribed_part(control)
@@ -659,11 +748,12 @@ class ModelManager:
                     try:
                         timeline = _TimelineControl(control, start, duration)
                         rows, meta = self._infer(
-                            adapter, instance, audio, options=options, control=timeline)
+                            adapter, instance, audio, options=_pin_language(options, language_state),
+                            control=timeline)
                     finally:
                         audio._mmap.close()
                         pcm_path.unlink(missing_ok=True)
-                    collected.extend(_with_offset(rows, start))
+                    collected.extend(_new_part_rows(collected, _with_offset(rows, start)))
                     language_state = _take_language(language_state, meta)
                     _note_transcribed_part(control)
         if not decoded_parts and unreadable is not None:
@@ -678,15 +768,18 @@ class ModelManager:
         parts = 0
         cursor = start
         length = live().MAX_AUDIO_SECONDS
+        overlap = _part_overlap(length)
         with self._operation_lock:
             adapter, instance = self._open_runtime(runtime, model, compute_type)
             while True:
                 if control is not None:
                     control.check()
-                _require_decode_space(length)
+                decode_start = max(0.0, cursor - overlap) if cursor > 0 else 0.0
+                decode_length = length + (cursor - decode_start)
+                _require_decode_space(decode_length)
                 try:
-                    _decode(_part_decode_command(path, pcm_path, cursor, length), path, pcm_path,
-                            max(120, length * 3), control)
+                    _decode(_part_decode_command(path, pcm_path, decode_start, decode_length), path, pcm_path,
+                            max(120, decode_length * 3), control, start=decode_start, limit=decode_length)
                 except RuntimeError as exc:
                     # Seeking past the end can fail under -xerror. Keep the audio already transcribed.
                     message = str(exc).lower()
@@ -702,20 +795,22 @@ class ModelManager:
                 try:
                     if decoded <= 0.01:
                         break
-                    timeline = _TimelineControl(control, cursor, max(start, cursor + decoded))
+                    timeline = _TimelineControl(control, decode_start, max(start, decode_start + decoded))
                     rows, meta = self._infer(
-                        adapter, instance, audio, options=options, control=timeline)
+                        adapter, instance, audio, options=_pin_language(options, language_state),
+                        control=timeline)
                 finally:
                     audio._mmap.close()
                     pcm_path.unlink(missing_ok=True)
-                collected.extend(_with_offset(rows, cursor))
+                collected.extend(_new_part_rows(collected, _with_offset(rows, decode_start)))
                 language_state = _take_language(language_state, meta)
                 parts += 1
                 _note_transcribed_part(control)
-                if decoded < 0.01:
+                covered = decode_start + decoded
+                if covered <= cursor + 0.01:
                     break
-                cursor += decoded
-                if decoded + 0.05 < length:
+                cursor = covered
+                if decoded + 0.05 < decode_length:
                     break
         return collected, language_state, parts, cursor
 

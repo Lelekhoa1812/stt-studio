@@ -4,6 +4,7 @@ import { LanguageOptions, ModelOptions } from '@/components/ConfigPanel'
 import { Modal } from '@/components/Modal'
 import { api } from '@/lib/api'
 import { readableError } from '@/lib/errors'
+import { languageName, PARAKEET_EUROPEAN } from '@/lib/languages'
 import { modelChoice } from '@/lib/modelChoice'
 import type { Job } from '@/lib/jobs'
 import type { Engine } from '@/lib/useEngine'
@@ -29,6 +30,7 @@ export function RerunDialog({ open, job, options, engine, onClose, onStarted }: 
   const autoOnly = choice.caps.languageHint === 'auto'
   const picked = engine.models.find(item => item.id === settings.model)
   const needsDownload = Boolean(picked && !picked.cached && !choice.modelIsLoaded)
+  const parakeetMiss = picked?.languages === '25 European languages' && options.defaultLanguage !== 'auto' && !PARAKEET_EUROPEAN.has(options.defaultLanguage)
   const start = async () => {
     setSending(true); setError('')
     // Only what this dialog shows is sent; the engine takes every other setting from the first transcription.
@@ -48,6 +50,7 @@ export function RerunDialog({ open, job, options, engine, onClose, onStarted }: 
     <div className="rerun-fields">
       <label className="field"><span className="field-label">Model</span><span className="select-wrap"><select data-autofocus value={settings.model} disabled={sending} onChange={e => setModel(e.target.value)}><ModelOptions models={models}/></select><ChevronDown size={15}/></span></label>
       <label className="field"><span className="field-label">Language</span><span className="select-wrap"><select value={autoOnly ? 'auto' : language} disabled={sending || autoOnly} onChange={e => setLanguage(e.target.value)}><LanguageOptions languages={engine.languages}/></select><ChevronDown size={15}/></span></label>
+      {parakeetMiss && <p className="field-hint" role="status">{`Parakeet covers 25 European languages. Your default is ${languageName(options.defaultLanguage)}, which this model does not list.`}</p>}
       {choice.caps.translation && <label className="check-label"><input type="checkbox" checked={translate} disabled={sending} onChange={e => setTranslate(e.target.checked)}/><span>Translate to English</span></label>}
     </div>
     {needsDownload && <p className="field-hint first-download-note">First use downloads this model ({picked!.size ?? 'size unknown'}) from Hugging Face.</p>}

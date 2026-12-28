@@ -3,6 +3,18 @@ import { mockHealthAndModels, syntheticWav } from './helpers'
 
 const row = (id: string, extra: Record<string, unknown> = {}) => ({ id, filename: `${id}.wav`, status: 'completed', created_at: 1_795_000_000, model: 'small', language: null, batch_id: null, info: {}, tags: [], ...extra })
 
+test('a running batch shows how long it has been waiting', async ({ page }) => {
+  await mockHealthAndModels(page)
+  const batch = { id: 'b1', total: 2, done: false, counts: { running: 1, queued: 1 }, jobs: [{ id: 'one', filename: 'one.wav', status: 'running', progress: 20, segments: [] }, { id: 'two', filename: 'two.wav', status: 'queued', segments: [] }] }
+  await page.route('**/api/batches', route => route.fulfill({ status: 202, json: batch }))
+  await page.route(/\/api\/batches\/b1/, route => route.fulfill({ json: batch }))
+  await page.goto('/')
+  await page.locator('input[type="file"][multiple]').setInputFiles(['one.wav', 'two.wav'].map(name => ({ name, mimeType: 'audio/wav', buffer: syntheticWav() })))
+  await page.getByRole('button', { name: 'Start batch (2)' }).click()
+  await expect(page.getByText('1 running')).toBeVisible()
+  await expect(page.getByText(/\d+s elapsed/)).toBeVisible()
+})
+
 test('shows the text so far of the running batch file, reading only that file', async ({ page }) => {
   await mockHealthAndModels(page)
   const read: string[] = []

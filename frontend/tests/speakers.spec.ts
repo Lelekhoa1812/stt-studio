@@ -244,7 +244,7 @@ test('disables speaker labels for an untimed MLX model, whose single segment can
         capabilities: { computeTypes: true, beamSize: true, vad: true, initialPrompt: true, languageHint: 'codes', timedSegments: true } },
       { id: 'mlx-community/Qwen3-ASR-0.6B-8bit', name: 'Qwen3-ASR (MLX conversion)', family: 'Qwen3-ASR (MLX conversion)', runtime: 'mlx-audio',
         publisher: 'mlx-community', publisher_url: 'https://huggingface.co/mlx-community', license: 'Apache-2.0',
-        capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: false, languageHint: 'names', timedSegments: false } },
+        capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: true, languageHint: 'names', timedSegments: false } },
     ] },
   }))
   await page.goto('/')

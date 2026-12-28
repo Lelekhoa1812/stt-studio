@@ -43,6 +43,7 @@ async function holdAiRequest(page: Page, response: { status?: number; json: unkn
   page.on('requestfailed', request => {
     if (/\/api\/jobs\/[^/]+\/ai$/.test(new URL(request.url()).pathname)) requestErrors.push(request.failure()?.errorText ?? 'unknown')
   })
+  await page.route('**/api/jobs/*/ai/cancel', route => route.fulfill({ json: { cancelled: true } }))
   await page.route('**/api/jobs/*/ai', async route => {
     requestCount += 1
     await gate
@@ -56,6 +57,18 @@ async function holdAiRequest(page: Page, response: { status?: number; json: unkn
     routeSettled: () => routeSettled,
   }
 }
+
+test('a pending summary shows how long it has been waiting', async ({ page }) => {
+  await mockCapabilities(page)
+  await mockJob(page)
+  const held = await holdAiRequest(page, { json: summary })
+  await transcribe(page)
+  await page.getByRole('radio', { name: 'Summary' }).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Generating summary' })).toBeVisible()
+  await expect(page.getByText(/\d+s elapsed/)).toBeVisible()
+  held.release()
+  await expect(page.getByText(summaryText)).toBeVisible()
+})
 
 test('cancelling a pending summary aborts the request and a late result is never shown or saved', async ({ page }) => {
   await mockCapabilities(page)

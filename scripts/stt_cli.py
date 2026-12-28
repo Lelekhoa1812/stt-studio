@@ -50,6 +50,11 @@ from backend import audio_timeline, exporters, folders, media_scan  # noqa: E402
 
 DEFAULT_URL = "http://127.0.0.1:8765"
 DEFAULT_CHUNK_SECONDS = 1200     # 20 minutes: bounded memory per job and cheap retries
+
+
+def _part_overlap(chunk_seconds: float) -> float:
+    """Seconds of shared audio at each cut. Same rule as backend.media, kept here so the CLI stays stdlib-only."""
+    return min(2.0, max(0.0, chunk_seconds / 2))
 BATCH_GROUP_SIZE = 10            # files per batch request; keeps each upload modest
 DEFAULT_TIMEOUT = 3600           # whole-command budget in seconds for transcribe and batch waits
 POLL_SECONDS = 1.0
@@ -517,6 +522,16 @@ class WorkItem:
     damaged: bool = False  # found while extracting it; the server only sees the repaired copy
 
 
+def _repeats_kept_line(kept: list[dict], row: dict) -> bool:
+    """Drop a later chunk's copy of a line the previous chunk already kept in the overlap."""
+    for previous in kept:
+        overlap = min(previous["end"], row["end"]) - max(previous["start"], row["start"])
+        shorter = min(previous["end"] - previous["start"], row["end"] - row["start"])
+        if shorter > 0 and overlap > 0.5 * shorter and previous["text"] == row["text"]:
+            return True
+    return False
+
+
 def whole_file_item(source: Path, info: dict, index: int, work_dir: str) -> WorkItem:
     """Plan the upload for a file that is not split. Videos and very large non-WAV files go up as WAV audio."""
     length = info["duration"] or None
@@ -693,13 +708,16 @@ def cmd_transcribe(args) -> int:
                     if not args.json and len(bounds) > 2:
                         print(f"[stt] {source.name}: {duration / 60:.1f} min, splitting into {len(bounds) - 1} chunks",
                               file=sys.stderr)
+                    overlap = _part_overlap(args.chunk_seconds)
                     for chunk_index in range(len(bounds) - 1):
                         chunk_path = Path(work_dir) / f"{index:03d}-{chunk_index:03d}.wav"
-                        chunk_length = bounds[chunk_index + 1] - bounds[chunk_index]
-                        damaged = extract_chunk(source, bounds[chunk_index], chunk_length, chunk_path)
+                        unique_start = bounds[chunk_index]
+                        start = unique_start if chunk_index == 0 else max(0.0, unique_start - overlap)
+                        chunk_length = bounds[chunk_index + 1] - start
+                        damaged = extract_chunk(source, start, chunk_length, chunk_path)
                         items.append(WorkItem(index, chunk_index, chunk_path,
                                               f"{source.stem}-part{chunk_index + 1:02d}.wav",
-                                              bounds[chunk_index], chunk_length, bool(damaged)))
+                                              start, chunk_length, bool(damaged)))
                 else:
                     items.append(whole_file_item(source, info, index, work_dir))
             except CliError as exc:
@@ -736,6 +754,8 @@ def cmd_transcribe(args) -> int:
                     # A part's times count from its own start, so say where that is.
                     place = f" (times count from {_elapsed(item.offset)})" if item.offset and "start" in doubt else ""
                     record.setdefault("warnings", []).append(f"{doubt['message']}{place}")
+                    if doubt.get("code") == "approximate_times":
+                        record["approximate_times"] = True
                 if job_info.get("diarization") is not None:
                     record["diarization"] = job_info["diarization"]
                 recognised = (job_info.get("diarization") or {}).get("recognised") or {}
@@ -753,7 +773,8 @@ def cmd_transcribe(args) -> int:
                         segment["speaker"] = recognised.get(row["speaker"], row["speaker"])
                     if row.get("unsure"):
                         segment["unsure"] = row["unsure"]
-                    segments.append(segment)
+                    if not _repeats_kept_line(segments, segment):
+                        segments.append(segment)
             record["segments"] = segments
             record["status"] = "completed" if not problems else "incomplete"
             record["error"] = "; ".join(problems) or None
@@ -784,7 +805,8 @@ def cmd_transcribe(args) -> int:
             exit_code = 1
             continue
         source_stem = Path(record["source"]).stem
-        body = exporters.render_bytes(record["segments"], args.format, title=source_stem)
+        body = exporters.render_bytes(record["segments"], args.format, title=source_stem,
+                                      approximate_times=bool(record.get("approximate_times")))
         if args.output:
             target = _save_result(Path(args.output), body, args.force, taken_names)
             record["output"] = str(target.resolve())
@@ -1115,13 +1137,28 @@ def _format_ai_item(item: dict) -> str:
     return line + (f'\n    "{quote}"' if quote else "")
 
 
+def _print_usage(result: dict) -> None:
+    """Token counts go to stderr so stdout stays the summary or translation text."""
+    usage = result.get("usage")
+    if not isinstance(usage, dict):
+        return
+    counts = []
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = usage.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return
+        counts.append(value)
+    print(f"NVIDIA NIM used {counts[0]} prompt tokens and {counts[1]} completion tokens ({counts[2]} total).",
+          file=sys.stderr)
+
+
 def cmd_ai(args) -> int:
     # Only transcript text is sent to the AI provider, never audio. The server answers 503 with the reason if no key is set.
-    # The API also accepts a cancelled job. The CLI does not: a partial transcript is not summarised.
+    # A cancelled job keeps its partial transcript, and the API accepts AI on that text.
     job_path = f"/api/jobs/{_path_id(args.job_id)}"
     status = get_json(job_path).get("status")
-    if status != "completed":
-        raise CliError(f"Job {args.job_id} is {status or 'unknown'}; AI modes need a completed job.")
+    if status not in ("completed", "cancelled"):
+        raise CliError(f"Job {args.job_id} is {status or 'unknown'}; AI modes need a completed or cancelled job.")
     result = post_json(f"{job_path}/ai", {"mode": args.mode}, timeout=900)
     if args.json:
         emit(result)
@@ -1138,6 +1175,7 @@ def cmd_ai(args) -> int:
                 print("Nothing could be confirmed from the transcript.")
             if result.get("dropped"):
                 print(f"({result['dropped']} item(s) left out: quote not found in the transcript)", file=sys.stderr)
+        _print_usage(result)
     return 0
 
 
@@ -1470,6 +1508,7 @@ def cmd_translate(args) -> int:
         emit(result)
     else:
         print((result.get("text") or "").rstrip())
+        _print_usage(result)
     if result.get("warning"):
         print(f"Warning: {result['warning']}", file=sys.stderr)
     return 0
@@ -1739,14 +1778,14 @@ def build_parser() -> argparse.ArgumentParser:
     batches_delete.set_defaults(func=cmd_batches_delete)
 
     ai = sub.add_parser("ai", help="Summary or action items for a finished job (sends transcript text to NVIDIA NIM)",
-                        description="Summary or action items for a completed job, via NVIDIA NIM. Only the "
+                        description="Summary or action items for a completed or cancelled job, via NVIDIA NIM. Only the "
                                     "transcript text is sent, never the audio. Needs NVIDIA_NIM_API_KEY_1 on the server.")
     ai_sub = ai.add_subparsers(dest="ai_command", required=True, metavar="MODE")
-    ai_summary = ai_sub.add_parser("summary", help="Summarise a completed job")
+    ai_summary = ai_sub.add_parser("summary", help="Summarise a completed or cancelled job")
     ai_summary.add_argument("job_id")
     ai_summary.add_argument("--json", action="store_true", help="Print the JSON response instead of the text")
     ai_summary.set_defaults(func=cmd_ai, mode="summary")
-    ai_items = ai_sub.add_parser("action-items", help="List the action items in a completed job")
+    ai_items = ai_sub.add_parser("action-items", help="List the action items in a completed or cancelled job")
     ai_items.add_argument("job_id")
     ai_items.add_argument("--json", action="store_true", help="Print the JSON response instead of the text")
     ai_items.set_defaults(func=cmd_ai, mode="action_items")

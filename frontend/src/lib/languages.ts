@@ -7,6 +7,8 @@ let display: Intl.DisplayNames | null = null
 try { display = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' }) } catch { /* very old browser: codes are shown */ }
 
 export const AUTO: [string, string] = ['auto', 'Auto detect']
+// NVIDIA Parakeet TDT 0.6B v3: Bulgarian through Ukrainian, as listed on the model card.
+export const PARAKEET_EUROPEAN = new Set(['bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de', 'el', 'hu', 'it', 'lv', 'lt', 'mt', 'pl', 'pt', 'ro', 'sk', 'sl', 'es', 'sv', 'ru', 'uk'])
 
 export function languageName(code: string): string {
   if (code === AUTO[0]) return AUTO[1]

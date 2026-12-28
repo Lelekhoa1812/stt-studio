@@ -14,6 +14,13 @@ const backendTxt = "Speaker 1: hello world\nSpeaker 2: Second, \"quoted\" line\t
 const backendSrt = "1\n00:00:00,250 --> 00:00:01,500\nSpeaker 1: hello world\n\n2\n00:00:00,062 --> 00:00:02,000\nSpeaker 2: Second, \"quoted\" line\tTab\n\n3\n00:00:04,000 --> 00:00:05,000\nPlain caf\u00e9 \u65e5\u672c\n\n4\n00:00:00,000 --> 00:00:00,000\ntiny\n"
 const backendJson = "[\n  {\n    \"start\": 0.25,\n    \"end\": 1.5,\n    \"text\": \"hello world\",\n    \"speaker\": \"Speaker 1\"\n  },\n  {\n    \"start\": 0.0625,\n    \"end\": 2.0,\n    \"text\": \"Second, \\\"quoted\\\" line\\tTab\",\n    \"speaker\": \"Speaker 2\"\n  },\n  {\n    \"start\": 4.0,\n    \"end\": 5.0,\n    \"text\": \"Plain caf\u00e9 \u65e5\u672c\"\n  },\n  {\n    \"start\": 1e-05,\n    \"end\": 0.0001,\n    \"text\": \"tiny\"\n  }\n]\n"
 
+test('approximate times keep one cue for a long Qwen piece', () => {
+  const long = 'We agreed to move the release to Thursday because the testers need two more days to check the export formats on a phone and on the oldest laptop we support.'
+  const srt = toSrt([{ start: 0.096, end: 8, text: long }], {}, true)
+  expect(srt.trim().split('\n\n')).toHaveLength(1)
+  expect(srt).toContain('00:00:00,096 --> 00:00:08,000')
+})
+
 test('unrenamed TXT, SRT and JSON match the backend exporters exactly', () => {
   expect(toTxt(segments)).toBe(backendTxt)
   expect(toSrt(segments)).toBe(backendSrt)

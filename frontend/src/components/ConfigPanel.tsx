@@ -3,7 +3,7 @@ import * as Switch from '@radix-ui/react-switch'
 import { ChevronDown, Download, LoaderCircle, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { SpeakerLabelOption, type SpeakerSupport } from '@/components/SpeakerLabelOption'
-import { AUTO, languageGroups } from '@/lib/languages'
+import { AUTO, languageGroups, languageName, PARAKEET_EUROPEAN } from '@/lib/languages'
 import { capabilitiesOf, type Model } from '@/lib/models'
 import { publisherDisplayName } from '@/lib/publishers'
 
@@ -13,7 +13,7 @@ export type RunSettings = { model: string; compute: string; language: string; be
 type Props = {
   settings: RunSettings; onChange: (change: Partial<RunSettings>) => void
   models: Model[]; computeTypes: string[]; languages?: string[]; beamMax: number
-  languageHint: string; onLanguage: (code: string) => void
+  languageHint: string; onLanguage: (code: string) => void; defaultLanguage: string
   translate: boolean; onTranslate: (value: boolean) => void
   keepAudio: boolean; onKeepAudio: (value: boolean) => void
   markUnsure: boolean; canMarkUnsure: boolean; onMarkUnsure: (value: boolean) => void
@@ -45,12 +45,13 @@ function PublisherMark({ model }: { model?: Model }) {
 
 const computeLabel = (type: string) => type === 'int8' ? 'Int8 · less memory' : type === 'float16' ? 'Float16 · faster on NVIDIA GPUs' : type
 
-export function ConfigPanel({ settings, onChange, models, computeTypes, languages, beamMax, languageHint, onLanguage, translate, onTranslate, keepAudio, onKeepAudio, markUnsure, canMarkUnsure, onMarkUnsure, batched, canBatch, onBatched, labelSpeakers, speakerSupport, onLabelSpeakers, onAddModel, disabled, offline, loaded, loading, onLoad }: Props) {
+export function ConfigPanel({ settings, onChange, models, computeTypes, languages, beamMax, languageHint, onLanguage, defaultLanguage, translate, onTranslate, keepAudio, onKeepAudio, markUnsure, canMarkUnsure, onMarkUnsure, batched, canBatch, onBatched, labelSpeakers, speakerSupport, onLabelSpeakers, onAddModel, disabled, offline, loaded, loading, onLoad }: Props) {
   const { model, compute, language, beam, vad, prompt } = settings
   const [filter, setFilter] = useState(''), [customId, setCustomId] = useState('')
   const selected = models.find(item => item.id === model)
   const caps = capabilitiesOf(selected)
   const autoOnly = caps.languageHint === 'auto'
+  const parakeetMiss = selected?.languages === '25 European languages' && defaultLanguage !== 'auto' && !PARAKEET_EUROPEAN.has(defaultLanguage)
   const batching = batched && canBatch
   const shown = useMemo(() => { const term = filter.trim().toLowerCase(); if (!term) return models; return models.filter(item => item.id === model || [item.name, item.family, item.publisher, item.runtime, item.id].some(value => String(value ?? '').toLowerCase().includes(term))) }, [models, filter, model])
   const addCustom = () => { if (onAddModel(customId.trim())) setCustomId('') }
@@ -63,6 +64,7 @@ export function ConfigPanel({ settings, onChange, models, computeTypes, language
         <LanguageOptions languages={languages}/>
       </select><ChevronDown size={15}/></span><span className="field-hint">{autoOnly ? 'This model detects the language on its own.' : languageHint}</span></label>
     </div>
+    {parakeetMiss && <p className="field-hint" role="status">{`Parakeet covers 25 European languages. Your default is ${languageName(defaultLanguage)}, which this model does not list.`}</p>}
     <div className="run-options">
       <div className="speaker-option"><label className="speaker-option-label"><input type="checkbox" checked={translate && caps.translation} disabled={disabled || !caps.translation} onChange={e => onTranslate(e.target.checked)} aria-describedby="translate-hint"/><strong>Translate to English</strong></label><small id="translate-hint">{caps.translation ? 'Writes English text from speech in another language. Runs on this Mac.' : 'This model cannot translate. Choose Small, Medium or Large v3.'}</small></div>
       <SpeakerLabelOption checked={labelSpeakers} support={speakerSupport} disabled={disabled} onChange={onLabelSpeakers}/>

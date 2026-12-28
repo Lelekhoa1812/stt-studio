@@ -187,7 +187,7 @@ SPOKEN = ["we will meet again tomorrow morning", "OK", "42", "Priya Sharma", "th
 def test_a_reply_left_in_the_source_language_moves_to_the_next_model(monkeypatch, language):
     good = "明日また会います" if language == "Japanese" else "on se revoit demain"
     used = translator(monkeypatch, lambda model, text: text if model == nim.MODEL_ID or " " not in text else good)
-    texts, model = nim.translate(SPOKEN, language, [("K", "x")])
+    texts, model, _usage = nim.translate(SPOKEN, language, [("K", "x")])
     assert model == nim.FALLBACK_MODEL_IDS[0] and used == [nim.MODEL_ID, model] and texts[0] == good
 
 

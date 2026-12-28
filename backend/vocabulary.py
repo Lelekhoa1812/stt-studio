@@ -9,7 +9,18 @@ from pydantic import BaseModel, Field, field_validator
 SETTING = "vocabulary"
 MAX_ENTRIES, MAX_ENTRY_LENGTH = 200, 80
 # Scripts written without spaces between words, where a "whole word" cannot be found by its edges.
-_UNSPACED = re.compile(r"[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+# Hangul is spaced, so Korean fixes use word edges like Latin text.
+_UNSPACED = re.compile(r"[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]")
+_HANGUL = re.compile(r"[\uac00-\ud7af]")
+# Longest first, so 에서 is tried before 에. A remainder that is only these particles still counts as the same word.
+_KOREAN_PARTICLES = (
+    "에서부터", "에서까지", "으로서", "으로써", "이라고", "이라도", "이든지",
+    "에서", "에게", "한테", "부터", "까지", "처럼", "보다", "으로", "로서", "로써",
+    "이나", "라도", "든지", "께서", "하고", "이랑", "만큼", "밖에", "조차", "마저",
+    "이야", "이여", "은", "는", "이", "가", "을", "를", "의", "에", "께", "로",
+    "와", "과", "랑", "도", "만", "뿐", "나", "요", "야", "여",
+)
+_KOREAN_PARTICLE_TAIL = "(?:" + "|".join(map(re.escape, _KOREAN_PARTICLES)) + ")"
 
 
 def _tidy(value: str) -> str:
@@ -75,7 +86,11 @@ def _pattern(source: str) -> str:
     if _UNSPACED.search(source):
         return escaped
     start = r"(?<!\w)" if source[0].isalnum() else ""
-    end = r"(?!\w)" if source[-1].isalnum() else ""
+    if source[-1].isalnum() and _HANGUL.search(source):
+        # Keep 서울시 unchanged, but still rewrite 서울 when a particle is attached: 서울에서 → 부산에서.
+        end = rf"(?=(?:{_KOREAN_PARTICLE_TAIL})*(?!\w))"
+    else:
+        end = r"(?!\w)" if source[-1].isalnum() else ""
     return f"{start}{escaped}{end}"
 
 

@@ -593,6 +593,7 @@ html { scroll-padding-bottom: 96px; }
 .translation-bar { display: flex; flex-wrap: wrap; gap: 8px; }
 .translation-bar .select-wrap { flex: 1 1 180px; max-width: 280px; height: 36px; }
 .translation-status:empty { display: none; }
+.translation-body > .button-secondary { align-self: flex-start; }
 .translation-lines { list-style: none; margin: 0; padding: 9px 12px; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); font-size: 14px; line-height: 1.5; }
 .translation-lines li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; overflow-wrap: anywhere; }
 .translation-time { font: 12px/1.75 var(--mono); color: var(--muted); }

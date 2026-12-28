@@ -459,6 +459,36 @@ test('hides Whisper-only controls for an MLX runtime model and loads it with the
   expect(loadBody.runtime).toBe('mlx-audio')
 })
 
+test('Qwen shows the vocabulary hint and sends it with the job', async ({ page }) => {
+  await mockHealthAndModels(page)
+  await page.route('**/api/models', route => route.fulfill({
+    json: { default_model: 'small', compute_types: ['int8'], loaded_models: [],
+      models: [
+        { id: 'small', name: 'Small', family: 'Whisper', runtime: 'faster-whisper', capabilities: { computeTypes: true, beamSize: true, vad: true, initialPrompt: true, languageHint: 'codes' } },
+        { id: 'mlx-community/Qwen3-ASR-0.6B-8bit', name: 'Qwen3-ASR 0.6B · MLX 8-bit', family: 'Qwen3-ASR (MLX conversion)', runtime: 'mlx-audio',
+          capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: true, languageHint: 'names' } },
+      ] },
+  }))
+  const jobBodies: string[] = []
+  await page.route('**/api/jobs', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    jobBodies.push(route.request().postData() || '')
+    await route.fulfill({ status: 202, json: { id: 'job-qwen-1', status: 'completed', segments: transcript, info: { language: 'en' } } })
+  })
+  await page.goto('/')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('mlx-community/Qwen3-ASR-0.6B-8bit')
+  await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
+  await expect(page.getByText('Vocabulary hint')).toBeVisible()
+  await page.getByLabel(/Vocabulary hint/).fill('Kubernetes')
+  await chooseSyntheticAudio(page)
+  await page.getByRole('button', { name: 'Transcribe audio' }).click()
+  await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
+  expect(jobBodies).toHaveLength(1)
+  expect(jobBodies[0]).toContain('name="initial_prompt"')
+  expect(jobBodies[0]).toContain('Kubernetes')
+  expect(jobBodies[0]).not.toContain('name="beam_size"')
+})
+
 test('keeps single-file Transcribe disabled with a reason while a batch runs', async ({ page }) => {
   let finished = false
   const batchState = () => finished

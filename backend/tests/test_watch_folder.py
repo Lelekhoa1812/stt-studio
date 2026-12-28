@@ -165,6 +165,23 @@ def test_a_file_is_transcribed_only_after_two_scans_agree_on_its_size(serve, tmp
     assert _batch_count(live) == 1
 
 
+def test_watch_folder_applies_saved_vocabulary_fixes(serve, tmp_path):
+    import urllib.request
+
+    live = serve()
+    body = json.dumps({"replacements": [{"from": "hello", "to": "HELLO"}]}).encode()
+    request = urllib.request.Request(live.url + "/api/vocabulary", data=body, method="PUT",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request) as reply:
+        assert reply.status == 200
+    watch_dir, out_dir = _folders(tmp_path)
+    shutil.copy(_make_media(tmp_path / "source.mp4", seconds=1), watch_dir / "talk.mp4")
+    watcher = _watcher(watch_dir, out_dir)
+    watcher.cycle()
+    watcher.cycle()
+    assert (out_dir / "talk.txt").read_text(encoding="utf-8").strip() == "HELLO"
+
+
 def test_completed_sources_are_not_reprocessed_and_state_is_written_atomically(serve, tmp_path, monkeypatch):
     live = serve()
     watch_dir, out_dir = _folders(tmp_path)

@@ -19,7 +19,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 
 from backend import exporters
 from backend.downloads import download_response
-from backend.request_checks import _use_batched
+from backend.request_checks import LIVE_CAPTION_BUSY, _use_batched, _use_mark_unsure, live_caption_running
 
 MAX_OFFSET = 2**53  # larger values do not fit a database integer
 
@@ -75,18 +75,20 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         task = deps.normalize_task(task, model, runtime)
         deps.check_initial_prompt(initial_prompt)
         deps.require_diarization(diarize, runtime)
-        accepted = deps.accept_controls(model, runtime, beam_size, vad_filter, initial_prompt)
-        return dict(model=model, runtime=runtime, compute_type=compute_type, language=language,
+        accepted = deps.accept_controls(model, runtime, beam_size, vad_filter, initial_prompt, language)
+        return dict(model=model, runtime=runtime, compute_type=compute_type, language=accepted.language,
                     beam_size=accepted.beam_size, vad_filter=accepted.vad_filter, initial_prompt=accepted.initial_prompt,
                     ignored_controls=accepted.ignored, diarize=diarize, task=task)
 
     async def enqueue(options, path: Path, *, filename: str | None, keep_audio: bool, mark_unsure: bool,
                       batched: bool = False, tags: list[str] | None = None, folder: str | None = None):
         job = deps.job_type(id=str(uuid.uuid4()), **options, filename=filename, keep_audio=keep_audio, tags=tags or [], folder=folder)
-        job.mark_unsure = job.control.mark_unsure = mark_unsure
+        _use_mark_unsure(job, mark_unsure)
         _use_batched(job, batched)
         try:
             with api.state.jobs_lock:
+                if live_caption_running(api):
+                    raise HTTPException(429, LIVE_CAPTION_BUSY)
                 active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
                 if active >= deps.max_active_jobs:
                     raise HTTPException(429, f"At most {deps.max_active_jobs} transcription job(s) may be active")
@@ -199,6 +201,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                 if job is None:
                     raise HTTPException(404, "Job not found")
                 snapshot = job.as_dict()
+                snapshot["ai_running"] = sorted(mode for flight_id, mode in api.state.ai_in_flight if flight_id == job_id)
             remaining = deadline - time.monotonic()
             if snapshot["status"] in deps.terminal_statuses or remaining <= 0:
                 return snapshot
@@ -230,6 +233,8 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                 raise HTTPException(404, "Job not found")
             status, segments, filename = job.status, list(job.segments or []), job.filename
             names = dict(job.speaker_names) if speaker_names else {}
+            approximate = any(item.get("code") == "approximate_times"
+                              for item in ((job.info or {}).get("warnings") or []) if isinstance(item, dict))
         if status == "failed":
             raise HTTPException(409, "The job failed, so there is no transcript to export")
         if status not in ("completed", "cancelled"):
@@ -237,7 +242,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         stem = Path(filename or "transcript").stem
         try:
             body = exporters.render(exporters.with_speaker_names(segments, names), fmt, title=stem,
-                                    cancelled=status == "cancelled")
+                                    cancelled=status == "cancelled", approximate_times=approximate)
         except ValueError as exc:  # subtitles of a transcript without times
             raise HTTPException(422, str(exc)) from None
         return download_response(body, exporters.MEDIA_TYPES[fmt], stem, fmt)

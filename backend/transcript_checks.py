@@ -36,10 +36,22 @@ def _characters(text: str) -> int:
     return sum(3 if "\u0e00" <= c <= "\u0e7f" or "\u3040" <= c <= "\u9fff" else 1 for c in text if c.isalnum())
 
 
-def _speech_spans(audio: Any) -> list[tuple[float, float]]:
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
+WHISPER_CHUNK_SECONDS = 30.0  # faster-whisper's default window; batched VAD uses it as max speech
 
-    options = VadOptions(min_silence_duration_ms=500, speech_pad_ms=0)
+
+def whisper_vad_options(*, batched: bool = False):
+    """The same Silero settings faster-whisper uses for this job, so warnings count the speech the model heard."""
+    from faster_whisper.vad import VadOptions
+
+    if batched:
+        return VadOptions(max_speech_duration_s=WHISPER_CHUNK_SECONDS, min_silence_duration_ms=160)
+    return VadOptions()
+
+
+def _speech_spans(audio: Any, *, batched: bool = False) -> list[tuple[float, float]]:
+    from faster_whisper.vad import get_speech_timestamps
+
+    options = whisper_vad_options(batched=batched)
     return [(s["start"] / _SAMPLE_RATE, s["end"] / _SAMPLE_RATE) for s in get_speech_timestamps(audio, options)]
 
 
@@ -138,7 +150,7 @@ def invented_text(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for first, last in groups[:MAX_STRETCHES]:
             start, end = float(rows[first]["start"]), float(rows[last]["end"])
             warnings.append({"code": code, "start": start, "end": end,
-                             "message": f"{what} between {_clock(start)} and {_clock(end)}. Whisper can make up or "
+                             "message": f"{what} between {_clock(start)} and {_clock(end)}. The model can make up or "
                                         "loop text; this is only a hint, so listen to that part to check."})
     return warnings
 

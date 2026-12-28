@@ -86,16 +86,19 @@ def _even(text: str, lines: list[str]) -> list[str]:
     return lines
 
 
-def _cues(text: str, start: float, end: float, prefix: str = "") -> list[tuple[float, float, list[str]]]:
+def _cues(text: str, start: float, end: float, prefix: str = "", share_time: bool = True) -> list[tuple[float, float, list[str]]]:
     """(start, end, lines) for one segment. A segment too long for one cue becomes several, and its time is shared out
     by the length of each part. No cue is shorter than MIN_CUE_SECONDS (a short segment gets fuller cues instead), and
-    a speaker `prefix` is never a cue on its own. `text` is what follows the prefix."""
+    a speaker `prefix` is never a cue on its own. `text` is what follows the prefix.
+    When `share_time` is false, the piece keeps one cue and its own start and end."""
     whole = f"{prefix} {text}" if prefix else text
     lines = _wrap(whole)
     if prefix and len("".join("".join(lines[:CUE_LINES]).split())) <= len("".join(prefix.split())):
         lines = [prefix, *_wrap(text)]  # a long name stays on one line, with the first words under it
     else:
         lines = _even(whole, lines)
+    if not share_time:
+        return [(start, end, lines)]
     groups = [lines[i:i + CUE_LINES] for i in range(0, len(lines), CUE_LINES)]
     if len(groups) < 2 or end <= start:  # no time to share: every part keeps the segment's own times
         return [(start, end, group) for group in groups]
@@ -163,21 +166,21 @@ def to_txt(segments: Iterable[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n" if lines else ""
 
 
-def to_srt(segments: Iterable[dict[str, Any]]) -> str:
+def to_srt(segments: Iterable[dict[str, Any]], approximate_times: bool = False) -> str:
     blocks = []
     for row in _clean_rows(segments):
         prefix = _cue_text(f"{row['speaker']}:") if "speaker" in row else ""
-        for start, end, lines in _cues(_cue_text(row["text"]), row["start"], row["end"], prefix):
+        for start, end, lines in _cues(_cue_text(row["text"]), row["start"], row["end"], prefix, not approximate_times):
             body = "\n".join(lines)
             blocks.append(f"{len(blocks) + 1}\n{_clock(start, ',')} --> {_clock(end, ',')}\n{body}\n")
     return "\n".join(blocks)
 
 
-def to_vtt(segments: Iterable[dict[str, Any]]) -> str:
+def to_vtt(segments: Iterable[dict[str, Any]], approximate_times: bool = False) -> str:
     blocks = ["WEBVTT\n"]
     for row in _clean_rows(segments):
         voice = f"<v {_vtt_escape(_cue_text(row['speaker']))}>" if "speaker" in row else ""
-        for start, end, lines in _cues(_cue_text(row["text"]), row["start"], row["end"]):
+        for start, end, lines in _cues(_cue_text(row["text"]), row["start"], row["end"], share_time=not approximate_times):
             body = "\n".join(_vtt_escape(line) for line in lines)
             if voice:
                 body = f"{voice}{body}</v>"
@@ -285,7 +288,8 @@ _RENDERERS = {"txt": to_txt, "srt": to_srt, "vtt": to_vtt, "json": to_json}
 CANCELLED_NOTE = "The transcription was cancelled, so this transcript may be incomplete."
 
 
-def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript", cancelled: bool = False) -> str | bytes:
+def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript", cancelled: bool = False,
+           approximate_times: bool = False) -> str | bytes:
     """Render one transcript: text, or bytes for docx. md and docx carry the title, and say when the job was cancelled.
     Raises ValueError for an unknown format."""
     if fmt in _DOCUMENTS:
@@ -295,6 +299,8 @@ def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transc
     rows = list(segments)
     if fmt in ("srt", "vtt") and untimed(rows):
         raise ValueError("This transcript has no timestamps, so it cannot be saved as subtitles. Use txt, md, docx or json.")
+    if fmt in ("srt", "vtt"):
+        return _RENDERERS[fmt](rows, approximate_times)
     return _RENDERERS[fmt](rows)
 
 
@@ -304,9 +310,10 @@ def untimed(segments: Iterable[dict[str, Any]]) -> bool:
     return bool(rows) and not any(row["end"] for row in rows)
 
 
-def render_bytes(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript") -> bytes:
+def render_bytes(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript",
+                 approximate_times: bool = False) -> bytes:
     """render(), as the bytes of the file to write."""
-    body = render(segments, fmt, title=title)
+    body = render(segments, fmt, title=title, approximate_times=approximate_times)
     return body if isinstance(body, bytes) else body.encode("utf-8")
 
 

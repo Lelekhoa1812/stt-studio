@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 
 from backend import exporters
 from backend.downloads import download_response
-from backend.request_checks import _use_batched
+from backend.request_checks import LIVE_CAPTION_BUSY, _use_batched, _use_mark_unsure, live_caption_running
 
 MAX_OFFSET = 2**53  # larger values do not fit a database integer
 
@@ -92,12 +92,14 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         deps.check_initial_prompt(initial_prompt)
         deps.require_diarization(diarize, runtime)
 
-        def another_job_active() -> bool:
-            return any(j.status in ("queued", "running") for j in api.state.jobs.values())
+        def refuse_if_busy() -> None:
+            if live_caption_running(api):
+                raise HTTPException(429, LIVE_CAPTION_BUSY)
+            if any(j.status in ("queued", "running") for j in api.state.jobs.values()):
+                raise HTTPException(429, "Another transcription is active; wait for it to finish or cancel it before starting a batch")
 
         with api.state.jobs_lock:
-            if another_job_active():
-                raise HTTPException(429, "Another transcription is active; wait for it to finish or cancel it before starting a batch")
+            refuse_if_busy()
         stored: list[tuple[str, Path]] = []
         try:
             for upload in files:
@@ -109,18 +111,17 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         await asyncio.to_thread(deps.require_audio, [stored_path for _, stored_path in stored],
                                 [name for name, _ in stored] if len(stored) > 1 else None)
         batch_id = str(uuid.uuid4())
-        accepted = deps.accept_controls(model, runtime, beam_size, vad_filter, initial_prompt)
+        accepted = deps.accept_controls(model, runtime, beam_size, vad_filter, initial_prompt, language)
         jobs = [deps.job_type(id=str(uuid.uuid4()), model=model, runtime=runtime, compute_type=compute_type,
-                              language=language, beam_size=accepted.beam_size, vad_filter=accepted.vad_filter,
+                              language=accepted.language, beam_size=accepted.beam_size, vad_filter=accepted.vad_filter,
                               initial_prompt=accepted.initial_prompt, ignored_controls=accepted.ignored,
                               filename=name, batch_id=batch_id, diarize=diarize, task=task, keep_audio=keep_audio) for name, _ in stored]
         for job in jobs:
-            job.mark_unsure = job.control.mark_unsure = mark_unsure
+            _use_mark_unsure(job, mark_unsure)
             _use_batched(job, batched)
         try:
             with api.state.jobs_lock:
-                if another_job_active():
-                    raise HTTPException(429, "Another transcription is active; wait for it to finish or cancel it before starting a batch")
+                refuse_if_busy()
                 api.state.store.create_batch(batch_id, time.time(), jobs)
                 for job in jobs:
                     api.state.jobs[job.id] = job

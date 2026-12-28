@@ -32,8 +32,9 @@ def wire(monkeypatch):
 
 def _zip() -> bytes:
     buffer = io.BytesIO()
+    info = zipfile.ZipInfo("history.json", date_time=(2026, 1, 1, 0, 0, 0))
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("history.json", "{}")
+        archive.writestr(info, "{}")
     return buffer.getvalue()
 
 
@@ -122,6 +123,13 @@ def test_translate_posts_the_language_and_reports_a_missing_key(api, capsys):  #
     routes[("POST", "/api/jobs/j1/translation")] = {"text": "bonjour", "language": "fr"}
     assert cli.main(["translate", "j1", "fr"]) == 0
     assert sent[-1]["json"] == {"language": "fr"} and capsys.readouterr().out == "bonjour\n"
+    routes[("POST", "/api/jobs/j1/translation")] = {
+        "text": "bonjour", "language": "fr",
+        "usage": {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15}}
+    assert cli.main(["translate", "j1", "fr"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "bonjour\n"
+    assert captured.err == "NVIDIA NIM used 11 prompt tokens and 4 completion tokens (15 total).\n"
     routes[("POST", "/api/jobs/j1/translation")] = cli.CliError("no key", status=503)
     assert cli.main(["translate", "j1", "fr", "--json"]) == 1
     assert json.loads(capsys.readouterr().out) == {"error": "no key", "status": 503}

@@ -50,7 +50,7 @@ def env_worker(monkeypatch, tmp_path):
     script = tmp_path / "env_worker.py"
     script.write_text(WORKER_ENV_DUMP.format(dump=str(dump)), encoding="utf-8")
     monkeypatch.setattr(diarization, "CLI_PATH", script)
-    monkeypatch.setattr(diarization, "_to_wav", lambda source, target, should_stop=None: target.write_bytes(b"wav"))
+    monkeypatch.setattr(diarization, "_to_wav", lambda source, target, should_stop=None, **_kwargs: target.write_bytes(b"wav"))
     yield dump
     diarization.stop_diarizer()
 
@@ -83,7 +83,7 @@ def test_worker_environment_is_an_allowlist_and_drops_provider_keys(monkeypatch)
 
 def test_worker_process_does_not_inherit_nim_keys(monkeypatch, env_worker, sample_audio):
     monkeypatch.setenv("NVIDIA_NIM_API_KEY_1", "nvapi-secret")
-    monkeypatch.setattr(diarization, "_to_wav", lambda source, target, should_stop=None: target.write_bytes(b"wav"))
+    monkeypatch.setattr(diarization, "_to_wav", lambda source, target, should_stop=None, **_kwargs: target.write_bytes(b"wav"))
     assert diarization.diarize_file(sample_audio, seconds=1.0) == [(0.0, 1.0, "spk_0")]
     seen = json.loads(env_worker.read_text(encoding="utf-8"))
     assert "NVIDIA_NIM_API_KEY_1" not in seen
@@ -103,7 +103,7 @@ def _worker_refusing_at_startup(tmp_path, monkeypatch, error):
     monkeypatch.setattr(diarization, "hf_token", lambda: "hf_test_token")
     monkeypatch.setattr(diarization, "diarizer_python", lambda: Path(sys.executable))
     monkeypatch.setattr(diarization, "CLI_PATH", script)
-    monkeypatch.setattr(diarization, "_to_wav", lambda source, target, should_stop=None: target.write_bytes(b"wav"))
+    monkeypatch.setattr(diarization, "_to_wav", lambda source, target, should_stop=None, **_kwargs: target.write_bytes(b"wav"))
 
 
 @pytest.mark.parametrize("error", [
@@ -137,7 +137,7 @@ def test_gated_model_failure_during_a_request_gets_the_same_message(tmp_path, mo
     monkeypatch.setattr(diarization, "hf_token", lambda: "hf_test_token")
     monkeypatch.setattr(diarization, "diarizer_python", lambda: Path(sys.executable))
     monkeypatch.setattr(diarization, "CLI_PATH", script)
-    monkeypatch.setattr(diarization, "_to_wav", lambda source, target, should_stop=None: target.write_bytes(b"wav"))
+    monkeypatch.setattr(diarization, "_to_wav", lambda source, target, should_stop=None, **_kwargs: target.write_bytes(b"wav"))
     try:
         with pytest.raises(diarization.DiarizationError) as caught:
             diarization.diarize_file(tmp_path / "x.wav", seconds=1.0)
@@ -211,6 +211,28 @@ def test_to_wav_limits_ffmpeg_protocols_and_duration(monkeypatch, tmp_path):
     assert seen["kwargs"]["timeout"] >= MAX_AUDIO_SECONDS + 5
     assert command[command.index("-i") + 1] == str(source)
     assert command[-1] == str(target)
+
+
+def test_diarizer_wav_decode_covers_a_recording_longer_than_the_part_size(monkeypatch, tmp_path):
+    from backend import app as app_module
+    from backend import diarization
+
+    monkeypatch.setattr(app_module, "MAX_AUDIO_SECONDS", 10)
+    seen = {}
+
+    def run(command, **kwargs):
+        seen["command"] = command
+        Path(command[-1]).write_bytes(b"RIFF")
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(diarization.subprocess, "run", run)
+    source = tmp_path / "clip.bin"
+    target = tmp_path / "clip.wav"
+    source.write_bytes(b"not-audio")
+    diarization._to_wav(source, target, seconds=20)
+
+    command = seen["command"]
+    assert float(command[command.index("-t") + 1]) >= 20
 
 
 class _HangingWavPopen:

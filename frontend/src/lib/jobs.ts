@@ -7,7 +7,7 @@ export type Job = {
 }
 export type EngineLimits = { beam_size?: [number, number]; max_batch_files?: number; max_active_jobs?: number }
 
-export const isDone = (status?: string) => /completed|complete|done|succeeded|success/i.test(status ?? '')
+export const isDone = (status?: string) => /completed|complete|done|succeeded|success|cancelled/i.test(status ?? '')
 export const isActive = (status?: string) => /^(queued|running)$/.test(status ?? '')
 export const jobRows = (job: Job) => normalizeSegments(job.segments ?? (job.result as any)?.segments ?? (job.transcription as any)?.segments)
 export const audioPath = (id: string) => `/api/jobs/${encodeURIComponent(id)}/audio`

@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import urllib.request
 
 import pytest
 
@@ -105,6 +106,23 @@ def test_transcribe_search_read_and_export(server, client, tmp_path):  # noqa: F
     assert "-->" in srt["text"]
     assert client.tool("get_transcript", job_id=job_id, offset=10)[1]["text"] == "hello"
     assert client.tool("get_job_status", job_id="missing") == (True, "Job not found")
+
+
+def test_mcp_transcribe_applies_saved_vocabulary_fixes(server, client, tmp_path):  # noqa: F811
+    client.send("initialize", {"protocolVersion": "2025-11-25"})
+    body = json.dumps({"replacements": [{"from": "hello", "to": "HELLO"}]}).encode()
+    request = urllib.request.Request(f"{server}/api/vocabulary", data=body, method="PUT",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request) as reply:
+        assert reply.status == 200
+    video = _make_media(tmp_path / "talk.mp4", seconds=1)
+    failed, queued = client.tool("transcribe_file", path=str(video))
+    assert not failed, queued
+    job_id = queued["id"]
+    status = client.tool("get_job_status", job_id=job_id, wait_seconds=30)[1]
+    assert status["status"] == "completed"
+    read = client.tool("get_transcript", job_id=job_id)[1]
+    assert read["text"] == "[0:00:00] HELLO"
 
 
 @pytest.mark.parametrize("name,arguments", [

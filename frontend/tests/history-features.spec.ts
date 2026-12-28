@@ -176,6 +176,14 @@ test('explains a refused restore', async ({ page }) => {
   await expect(page.locator('.history-tools').getByRole('alert')).toContainText('not an STT Studio backup')
 })
 
+test('a running History transcription shows how long it has been waiting', async ({ page }) => {
+  await mockApi(page, [job('d', 'delta.wav', { status: 'running', progress: 40 })])
+  await openHistory(page)
+  await openItem(page, 'delta.wav')
+  await expect(page.getByRole('button', { name: 'Cancel transcription' })).toBeVisible()
+  await expect(page.getByText(/\d+s elapsed/)).toBeVisible()
+})
+
 test('transcribes a kept recording again, lists the new job and follows it to the end', async ({ page }) => {
   const state = await mockApi(page)
   await page.route('**/api/jobs/a/rerun', route => {

@@ -23,7 +23,10 @@ from starlette.datastructures import UploadFile
 
 from backend import exporters, vocabulary
 from backend.job_store import JobCancelled, StorageError
-from backend.model_catalog import MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID
+from backend.model_catalog import MODEL_ALIASES, MODEL_CATALOG_BY_ID
+from backend.transcript_checks import APPROXIMATE_TIMES_WARNING
+from backend.model_catalog import MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID, accepts_prompt
+from backend.request_checks import LIVE_CAPTION_BUSY, live_caption_running
 
 logger = logging.getLogger("backend.app")
 
@@ -194,13 +197,16 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
                                                                  available_runtimes=runtimes())
             deps.require_model_language(model, runtime, language)
             deps.normalize_task(task, model, runtime)
+            if prompt and not accepts_prompt(model, runtime):
+                raise ApiError(400, f"The model '{model}' does not support prompt", "prompt",
+                               "unsupported_parameter")
             if runtime != "faster-whisper":
-                for name, asked in (("prompt", prompt), ("temperature", temperature),
+                for name, asked in (("temperature", temperature),
                                     ("timestamp_granularities", "word" in granularities)):
                     if asked:
                         raise ApiError(400, f"The model '{model}' does not support {name}", name,
                                        "unsupported_parameter")
-            accepted = deps.accept_controls(model, runtime, BEAM_SIZE, True, prompt)
+            accepted = deps.accept_controls(model, runtime, BEAM_SIZE, True, prompt, language)
 
             deps.ensure_job_slot()  # refuse before the upload is written to disk
             path = await deps.store_upload(file)
@@ -211,13 +217,13 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
             raise
 
         job = deps.job_type(id=str(uuid.uuid4()), ephemeral=True, model=model, runtime=runtime,
-                            compute_type=compute_type, language=language, beam_size=accepted.beam_size,
+                            compute_type=compute_type, language=accepted.language, beam_size=accepted.beam_size,
                             vad_filter=accepted.vad_filter, initial_prompt=accepted.initial_prompt, task=task)
         job.control.temperature = temperature
         job.control.word_timestamps = "word" in granularities
         job.control.segment_detail = fmt == "verbose_json"
         rows, info = await run(request, job, path)
-        return respond(rows, info, task, fmt, language, granularities or ["segment"])
+        return respond(rows, info, task, fmt, accepted.language, granularities or ["segment"])
 
     async def run(request: Request, job: Any, path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Queue the work on the shared worker and wait for it. A client that goes away cancels it."""
@@ -240,14 +246,18 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
                     job.status = "running"
                 saved = vocabulary.load(api.state.store)
                 prompt = job.initial_prompt
-                if job.runtime == "faster-whisper":
+                if accepts_prompt(job.model, job.runtime):
                     prompt = vocabulary.hint(saved, prompt, deps.max_prompt_chars)
                 rows, info = api.state.models.transcribe(
                     path, model=job.model, compute_type=job.compute_type,
                     language=deps.spoken_language(job.model, job.language), beam_size=job.beam_size,
                     vad_filter=job.vad_filter, initial_prompt=prompt, task=job.task, runtime=job.runtime,
                     control=job.control)
-                outcome["result"] = vocabulary.apply(saved, rows)[0], info
+                rows = vocabulary.apply(saved, rows)[0]
+                catalog_model = MODEL_CATALOG_BY_ID.get(MODEL_ALIASES.get(job.model, job.model))
+                if rows and (catalog_model or {}).get("capabilities", {}).get("approximateTimes"):
+                    info = {**info, "warnings": [APPROXIMATE_TIMES_WARNING]}
+                outcome["result"] = rows, info
             except BaseException as exc:
                 outcome["error"] = exc
             finally:
@@ -255,6 +265,9 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
                 done.set()
 
         with api.state.jobs_lock:
+            if live_caption_running(api):
+                path.unlink(missing_ok=True)
+                raise ApiError(429, LIVE_CAPTION_BUSY, code="rate_limit_exceeded")
             active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
             if active >= deps.max_active_jobs:
                 path.unlink(missing_ok=True)
@@ -289,11 +302,14 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
         if fmt == "text":
             return Response(text + "\n", media_type=exporters.MEDIA_TYPES["txt"])
         if fmt in ("srt", "vtt"):
-            return Response(exporters.render(rows, fmt), media_type=exporters.MEDIA_TYPES[fmt])
+            approximate = any(item.get("code") == "approximate_times" for item in (info.get("warnings") or []))
+            return Response(exporters.render(rows, fmt, approximate_times=approximate), media_type=exporters.MEDIA_TYPES[fmt])
         code = "en" if task == "translate" else info.get("language") or language
         names = {key: name.lower() for key, name in MLX_LANGUAGE_NAMES.items()}
         body: dict[str, Any] = {"task": task, "language": names.get(code, code or ""),
                                 "duration": float(info.get("duration") or 0), "text": text}
+        if info.get("warnings"):
+            body["warnings"] = info["warnings"]
         if "segment" in granularities:
             body["segments"] = [
                 {"id": index, "seek": row.get("seek", 0), "start": row["start"], "end": row["end"],

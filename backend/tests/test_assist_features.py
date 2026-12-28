@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import threading
 import wave
 
 import pytest
@@ -17,12 +18,16 @@ class Manager:
 
     def __init__(self):
         self.calls, self.text = [], "We use cube ernetes and Cube Ernetes daily"
+        self.started, self.release = threading.Event(), None
 
     def snapshot(self):
         return []
 
     def transcribe(self, path, **options):
         self.calls.append(options)
+        self.started.set()
+        if self.release:
+            assert self.release.wait(10)
         return [{"start": 0.0, "end": 1.0, "text": self.text}], {"language": "en", "duration": 1.0}
 
 
@@ -74,6 +79,36 @@ def test_fixes_match_whole_words_do_not_chain_and_work_without_spaces():
     assert vocabulary.apply(vocabulary.Vocabulary(), rows) == (rows, 0)
 
 
+def test_korean_fixes_match_whole_words():
+    words = vocabulary.Vocabulary(replacements=[{"from": "서울", "to": "부산"}])
+    rows, count = vocabulary.apply(words, [{"text": "서울시 회의에서 서울 이야기를 했다"}])
+    assert rows[0]["text"] == "서울시 회의에서 부산 이야기를 했다" and count == 1
+
+
+def test_korean_fixes_keep_attached_particles():
+    words = vocabulary.Vocabulary(replacements=[{"from": "서울", "to": "부산"}])
+    rows, count = vocabulary.apply(words, [{"text": "서울에서 회의를 했다. 서울은 크다. 서울시도 서울이야기도 서울역"}])
+    assert rows[0]["text"] == "부산에서 회의를 했다. 부산은 크다. 서울시도 서울이야기도 서울역" and count == 2
+    stacked, stacked_count = vocabulary.apply(words, [{"text": "서울에서도 만났다"}])
+    assert stacked[0]["text"] == "부산에서도 만났다" and stacked_count == 1
+
+
+def test_a_korean_job_fix_does_not_rewrite_a_longer_word(client):
+    client.app.state.models.text = "서울시 회의에서 서울 이야기를 했다"
+    assert client.put("/api/vocabulary", json={"replacements": [{"from": "서울", "to": "부산"}]}).status_code == 200
+    job = submit(client)
+    assert job["segments"][0]["text"] == "서울시 회의에서 부산 이야기를 했다"
+    assert job["info"]["vocabulary_fixes"] == 1
+
+
+def test_a_korean_job_fix_rewrites_a_word_with_a_particle(client):
+    client.app.state.models.text = "서울에서 서울시 회의를 했다"
+    assert client.put("/api/vocabulary", json={"replacements": [{"from": "서울", "to": "부산"}]}).status_code == 200
+    job = submit(client)
+    assert job["segments"][0]["text"] == "부산에서 서울시 회의를 했다"
+    assert job["info"]["vocabulary_fixes"] == 1
+
+
 def test_bad_vocabulary_is_refused_and_a_backup_carries_it(client, tmp_path, monkeypatch):
     assert client.put("/api/vocabulary", json={"terms": ["x" * 81]}).status_code == 422
     assert client.put("/api/vocabulary", json={"replacements": [{"from": "", "to": "a"}]}).status_code == 422
@@ -123,9 +158,132 @@ def test_a_live_caption_returns_words_and_saves_nothing(client):
     assert response.status_code == 200, response.text
     assert response.json()["segments"][0]["text"] == "We use Kubernetes and Kubernetes daily"
     assert client.get("/api/jobs").json()["total"] == 0
+
+
+def test_a_live_caption_hints_saved_vocabulary_terms(client):
+    assert client.put("/api/vocabulary", json={"terms": ["Kubernetes"]}).status_code == 200
+    response = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+    assert response.status_code == 200, response.text
+    assert client.app.state.models.calls[-1]["initial_prompt"] == "Kubernetes"
+
+
+def test_a_live_caption_refuses_a_long_clip_unknown_model_and_oversize_upload(client):
     assert client.post("/api/live", files={"file": ("live.wav", _wav(61))}).status_code == 422
     assert client.post("/api/live", files={"file": ("live.wav", _wav(1))}, data={"model": "nope"}).status_code == 422
     assert client.post("/api/live", files={"file": ("live.wav", b"x" * (5 * 1024 * 1024))}).status_code == 413
+
+
+def test_a_live_caption_is_refused_while_a_job_is_running(client):
+    models = client.app.state.models
+    models.release = threading.Event()
+    job_id = client.post("/api/jobs", files={"file": ("talk.wav", b"sound")}).json()["id"]
+    assert models.started.wait(5)
+    busy = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+    assert busy.status_code == 429, busy.text
+    assert busy.json()["detail"] == "Live captions pause while something else is being transcribed"
+    models.release.set()
+    assert client.get(f"/api/jobs/{job_id}", params={"wait": 10}).json()["status"] == "completed"
+    models.release = None
+    models.started.clear()
+    done = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+    assert done.status_code == 200, done.text
+
+
+def test_a_live_caption_is_refused_while_another_caption_is_running(client):
+    models = client.app.state.models
+    models.release = threading.Event()
+    first: dict[str, object] = {}
+
+    def run():
+        first["response"] = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert models.started.wait(5)
+    busy = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+    assert busy.status_code == 429, busy.text
+    assert busy.json()["detail"] == "Live captions pause while something else is being transcribed"
+    models.release.set()
+    worker.join(5)
+    assert first["response"].status_code == 200
+    models.release = None
+    models.started.clear()
+    done = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+    assert done.status_code == 200, done.text
+
+
+def test_a_job_is_refused_while_a_live_caption_is_running(client):
+    models = client.app.state.models
+    models.release = threading.Event()
+    first: dict[str, object] = {}
+
+    def run():
+        first["response"] = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert models.started.wait(5)
+    busy = client.post("/api/jobs", files={"file": ("talk.wav", b"sound")})
+    assert busy.status_code == 429, busy.text
+    assert busy.json()["detail"] == "A live caption is running; wait for it to finish before starting a transcription"
+    models.release.set()
+    worker.join(5)
+    assert first["response"].status_code == 200
+    models.release = None
+    models.started.clear()
+    job = client.post("/api/jobs", files={"file": ("talk.wav", b"sound")})
+    assert job.status_code == 202, job.text
+    assert client.get(f"/api/jobs/{job.json()['id']}", params={"wait": 10}).json()["status"] == "completed"
+
+
+def test_a_batch_is_refused_while_a_live_caption_is_running(client):
+    models = client.app.state.models
+    models.release = threading.Event()
+    first: dict[str, object] = {}
+
+    def run():
+        first["response"] = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert models.started.wait(5)
+    busy = client.post("/api/batches", files=[("files", ("talk.wav", b"sound"))])
+    assert busy.status_code == 429, busy.text
+    assert busy.json()["detail"] == "A live caption is running; wait for it to finish before starting a transcription"
+    models.release.set()
+    worker.join(5)
+    assert first["response"].status_code == 200
+    models.release = None
+    models.started.clear()
+    batch = client.post("/api/batches", files=[("files", ("talk.wav", b"sound"))])
+    assert batch.status_code == 202, batch.text
+    job_id = batch.json()["jobs"][0]["id"]
+    assert client.get(f"/api/jobs/{job_id}", params={"wait": 10}).json()["status"] == "completed"
+
+
+def test_a_rerun_is_refused_while_a_live_caption_is_running(client):
+    kept = submit(client, keep_audio="true")
+    models = client.app.state.models
+    models.release = threading.Event()
+    first: dict[str, object] = {}
+
+    def run():
+        first["response"] = client.post("/api/live", files={"file": ("live.wav", _wav(2))}, data={"model": "tiny"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert models.started.wait(5)
+    busy = client.post(f"/api/jobs/{kept['id']}/rerun")
+    assert busy.status_code == 429, busy.text
+    assert busy.json()["detail"] == "A live caption is running; wait for it to finish before starting a transcription"
+    models.release.set()
+    worker.join(5)
+    assert first["response"].status_code == 200
+    models.release = None
+    models.started.clear()
+    rerun = client.post(f"/api/jobs/{kept['id']}/rerun")
+    assert rerun.status_code == 202, rerun.text
+    assert client.get(f"/api/jobs/{rerun.json()['id']}", params={"wait": 10}).json()["status"] == "completed"
 
 
 def test_a_transcript_is_translated_line_by_line_and_saved_per_language(client, monkeypatch):
@@ -161,6 +319,85 @@ def test_a_translation_with_missing_lines_fails_and_nothing_is_saved(client, mon
     assert client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"}).status_code == 503
 
 
+def test_cancelling_a_translation_stops_the_server_and_does_not_save_the_result(client, monkeypatch):
+    job = submit(client)
+    started = threading.Event()
+    release = threading.Event()
+
+    def send(_api_key, messages, **_options):
+        started.set()
+        assert release.wait(5)
+        numbers = re.findall(r"^<<(\d+)>>", messages[1]["content"], re.MULTILINE)
+        return "\n".join(f"<<{n}>> bonjour" for n in numbers)
+
+    monkeypatch.setattr(nim, "send_chat", send)
+    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    outcome: dict[str, object] = {}
+
+    def run():
+        outcome["response"] = client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert started.wait(5)
+    cancel = client.post(f"/api/jobs/{job['id']}/translation/cancel", json={"language": "fr"})
+    release.set()
+    worker.join(5)
+    assert cancel.status_code == 200
+    assert outcome["response"].status_code == 409
+    assert client.get(f"/api/jobs/{job['id']}").json()["ai_results"] == []
+
+
+def test_cancelling_a_translation_stops_waiting_for_the_nim_http_call(client, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    job = submit(client)
+    started = threading.Event()
+    release = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            started.set()
+            release.wait(8)
+            body = b'{"choices":[{"message":{"content":"<<1>> bonjour"}}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(nim, "ENDPOINT", f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
+    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    outcome: dict[str, object] = {}
+
+    def run():
+        outcome["response"] = client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert started.wait(5)
+        cancel = client.post(f"/api/jobs/{job['id']}/translation/cancel", json={"language": "fr"})
+        worker.join(2)
+        assert cancel.status_code == 200
+        assert not worker.is_alive()
+        assert outcome["response"].status_code == 409
+        assert client.get(f"/api/jobs/{job['id']}").json()["ai_results"] == []
+    finally:
+        release.set()
+        worker.join(5)
+        server.shutdown()
+        server.server_close()
+
+
 def test_a_translation_that_cannot_be_saved_is_still_returned(client, monkeypatch):
     job = submit(client)
     monkeypatch.setattr(nim, "send_chat", lambda *a, **k: "<<1>> bonjour")
@@ -179,6 +416,29 @@ def test_a_translation_that_cannot_be_saved_is_still_returned(client, monkeypatc
     assert client.get(f"/api/jobs/{job['id']}").json()["ai_results"] == [kept]
 
 
+def test_a_translation_keeps_the_token_counts_nim_returned(client, monkeypatch):
+    client.app.state.models.text = "hello there"
+
+    class Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, size=-1):
+            return json.dumps({
+                "choices": [{"message": {"content": "<<1>> bonjour"}}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15},
+            }).encode()
+
+    monkeypatch.setattr(nim.urllib.request, "urlopen", lambda request, timeout: Reply())
+    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    job = submit(client)
+    result = client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"}).json()
+    assert result["usage"] == {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15}
+
+
 def test_long_transcripts_are_translated_in_batches(monkeypatch):
     calls = []
 
@@ -188,7 +448,7 @@ def test_long_transcripts_are_translated_in_batches(monkeypatch):
         return "\n".join(f"<<{n}>> ok{n}" for n in numbers)
 
     monkeypatch.setattr(nim, "send_chat", fake)
-    texts, _ = nim.translate(["word " * 200] * 12, "French", [("K", "test-key")])
+    texts, _, _usage = nim.translate(["word " * 200] * 12, "French", [("K", "test-key")])
     assert len(texts) == 12 and len(calls) > 1 and sum(calls) == 12
 
 

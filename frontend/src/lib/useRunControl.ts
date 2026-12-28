@@ -61,7 +61,14 @@ export function useRunControl({ docs, messages: { setError, setNotice, flash }, 
       if (jobRef.current || inputRef.current?.closest('.has-file')) return  // the person has already started something else
       setRunLanguage(remembered.language); workspaceNames.load(found.speaker_names)
       if (isActive(found.status)) { setBusy(true); setNotice('Reconnected to the transcription that was running.'); window.setTimeout(() => setNotice(''), 6000) }
-      else { writeRunningJob(null); if (isDone(found.status)) flash('This transcription finished while the page was closed.', 6000) }
+      else {
+        writeRunningJob(null)
+        if (found.status === 'cancelled') {
+          const kept = jobRows(found)
+          flash(kept.length ? `Transcription cancelled. Kept ${kept.length} segment${kept.length === 1 ? '' : 's'} transcribed so far.`
+            : 'Transcription cancelled before any speech was transcribed.', 6000)
+        } else if (isDone(found.status)) flash('This transcription finished while the page was closed.', 6000)
+      }
       if (isActive(found.status) || isDone(found.status)) setJob(found)
     }).catch(e => { if ((e as { status?: number }).status === 404) writeRunningJob(null) })
   }, [health])

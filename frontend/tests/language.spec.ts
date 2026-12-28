@@ -128,6 +128,24 @@ test('shows the detected language after an auto-detect run that matches the defa
   await expect(page.getByText('Auto-detect chose')).toHaveCount(0)
 })
 
+test('warns when Parakeet is selected and the default language is outside its 25 European languages', async ({ page }) => {
+  await page.route('**/api/models', route => route.fulfill({
+    json: { default_model: 'small', compute_types: ['int8'], loaded_models: [], models: [
+      { id: 'small', name: 'Small', family: 'Whisper', runtime: 'faster-whisper', languages: 'multilingual',
+        capabilities: { computeTypes: true, beamSize: true, vad: true, initialPrompt: true, languageHint: 'codes' } },
+      { id: 'mlx-community/parakeet-tdt-0.6b-v3', name: 'Parakeet v3 (MLX)', family: 'Parakeet (MLX conversion)', runtime: 'mlx-audio',
+        languages: '25 European languages',
+        capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: false, languageHint: 'auto' } },
+    ] },
+  }))
+  await setSavedDefault(page, 'vi')
+  await expect(page.getByText('Parakeet covers 25 European languages. Your default is Vietnamese, which this model does not list.')).toHaveCount(0)
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('mlx-community/parakeet-tdt-0.6b-v3')
+  await expect(page.getByText('Parakeet covers 25 European languages. Your default is Vietnamese, which this model does not list.')).toBeVisible()
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('small')
+  await expect(page.getByText('Parakeet covers 25 European languages. Your default is Vietnamese, which this model does not list.')).toHaveCount(0)
+})
+
 test('shows no warning when the default is auto detect', async ({ page }) => {
   await page.goto('/')
   await mockJobs(page, ['vi'])

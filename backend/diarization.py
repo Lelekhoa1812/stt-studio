@@ -312,10 +312,13 @@ def _request(worker: _Worker, audio: Path, out: Path, log: Path, deadline: float
         raise DiarizationError("Speaker labelling failed" + (f": {detail}" if detail else ""))
 
 
-def _wav_duration_cap() -> float:
-    """Seconds of audio ffmpeg may write. Same ceiling as transcription, plus its five-second margin."""
+def _wav_duration_cap(seconds: float | None = None) -> float:
+    """Seconds of audio ffmpeg may write. Covers the recording, and never less than the transcription part size."""
     from backend.app import MAX_AUDIO_SECONDS
-    return MAX_AUDIO_SECONDS + 5
+    limit = MAX_AUDIO_SECONDS
+    if seconds is not None and seconds > 0:
+        limit = max(limit, seconds)
+    return limit + 5
 
 
 def _terminate_ffmpeg_group(process: subprocess.Popen) -> None:
@@ -336,14 +339,16 @@ def _terminate_ffmpeg_group(process: subprocess.Popen) -> None:
             pass
 
 
-def _to_wav(source: Path, target: Path, should_stop: Callable[[], bool] | None = None) -> None:
+def _to_wav(source: Path, target: Path, should_stop: Callable[[], bool] | None = None, *,
+            seconds: float | None = None) -> None:
     # The same timeline as the transcript, or labels after a gap would go to the wrong speaker.
     # file,crypto only: the data protocol can smuggle another input. -t stops a huge decode.
+    cap = _wav_duration_cap(seconds)
     command = ["ffmpeg", "-nostdin", "-v", "error", *audio_timeline.INPUT_ARGS, *audio_timeline.probe_args(source),
                "-protocol_whitelist", "file,crypto",
                "-i", str(source), *audio_timeline.video_clock_args(source), "-vn", *audio_timeline.FILTER_ARGS, "-ac", "1", "-ar", str(SAMPLE_RATE),
-               "-c:a", "pcm_s16le", "-t", str(_wav_duration_cap()), "-y", str(target)]
-    timeout = max(600, int(_wav_duration_cap() * 3))
+               "-c:a", "pcm_s16le", "-t", str(cap), "-y", str(target)]
+    timeout = max(600, int(cap * 3))
     if should_stop is None:
         try:
             # The process budget must cover the duration cap. A fixed 600 s kills a long, allowed file.
@@ -392,7 +397,7 @@ def diarize_file(source: Path, *, seconds: float | None = None,
         wav_path = Path(directory) / "audio.wav"
         out_path = Path(directory) / "turns.json"
         log_path = Path(directory) / "diarizer.log"
-        _to_wav(source, wav_path, should_stop)
+        _to_wav(source, wav_path, should_stop, seconds=seconds)
         deadline = time.monotonic() + limit
         with _lock:
             _cancel_idle_timer()  # a request is in progress; the idle clock restarts when it finishes

@@ -3,6 +3,8 @@ const CONTROL_LABELS: Record<string, string> = {
   vad_filter: 'voice activity detection',
   initial_prompt: 'vocabulary hint',
   batched: 'batched mode',
+  language: 'language',
+  mark_unsure: 'mark words to check',
 }
 
 function label(control: string) {

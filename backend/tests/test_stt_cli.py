@@ -79,6 +79,37 @@ def test_cli_reports_unreachable_server_without_traceback(monkeypatch, capsys):
     assert "Cannot reach STT Studio" in capsys.readouterr().err
 
 
+def test_cli_chunk_overlap_matches_the_server_rule():
+    from backend.media import _part_overlap as server_overlap
+
+    for seconds in (1.0, 3.0, 20.0, 1200.0):
+        assert cli._part_overlap(seconds) == server_overlap(seconds)
+
+
+def test_a_repeated_boundary_line_from_two_cli_chunks_is_kept_once():
+    kept = [{"start": 9.2, "end": 9.8, "text": "boundary"}]
+    later = {"start": 9.3, "end": 9.9, "text": "boundary"}
+    other = {"start": 10.1, "end": 10.6, "text": "next"}
+    assert cli._repeats_kept_line(kept, later) is True
+    assert cli._repeats_kept_line(kept, other) is False
+
+
+def test_later_cli_chunks_include_audio_from_before_the_cut(server, tmp_path, monkeypatch):
+    video = _make_media(tmp_path / "talk.mp4", seconds=3)
+    starts: list[float] = []
+    real = cli.extract_chunk
+
+    def wrapped(source, start, length, target):
+        starts.append(start)
+        return real(source, start, length, target)
+
+    monkeypatch.setattr(cli, "extract_chunk", wrapped)
+    assert cli.main(["transcribe", str(video), "--chunk-seconds", "1", "--json"]) == 0
+    assert starts[0] == pytest.approx(0.0)
+    assert len(starts) >= 2
+    assert starts[1] < 1.0
+
+
 def test_video_is_split_into_chunks_and_offsets_are_restored(server, tmp_path, capsys):
     video = _make_media(tmp_path / "talk.mp4", seconds=3)
     code = cli.main(["transcribe", str(video), "--chunk-seconds", "1", "--json"])
@@ -88,7 +119,8 @@ def test_video_is_split_into_chunks_and_offsets_are_restored(server, tmp_path, c
     assert record["status"] == "completed" and record["error"] is None
     assert 2.5 <= record["duration_seconds"] <= 3.5
     # FakeModel returns one segment per chunk at 0.25 s into that chunk.
-    assert [round(row["start"], 2) for row in record["segments"]] == [0.25, 1.25, 2.25]
+    # Later chunks start 0.5 s before the cut, so their times shift back by that overlap.
+    assert [round(row["start"], 2) for row in record["segments"]] == [0.25, 0.75, 1.75]
     assert record["text"] == "hello\nhello\nhello"
 
 
@@ -98,9 +130,9 @@ def test_output_dir_writes_srt_per_input_with_stitched_timestamps(server, tmp_pa
     out = tmp_path / "out"
     assert cli.main(["transcribe", str(first), str(second), "--format", "srt", "--output-dir", str(out),
                      "--chunk-seconds", "1"]) == 0
-    # FakeModel reports 0.25 -> 1.5 in every chunk; ends are clamped to the chunk, so captions cannot overlap.
+    # FakeModel reports 0.25 -> 1.5 in every chunk. The later chunk starts 0.5 s early, so its line starts at 0.75.
     text = (out / "one.srt").read_text(encoding="utf-8")
-    assert text.startswith("1\n00:00:00,250 --> 00:00:01,000\nhello\n\n2\n00:00:01,250 --> 00:00:02,000\nhello")
+    assert text.startswith("1\n00:00:00,250 --> 00:00:01,000\nhello\n\n2\n00:00:00,750 --> 00:00:02,000\nhello")
     assert (out / "two.srt").read_text(encoding="utf-8").startswith("1\n00:00:00,250 --> 00:00:01,000\nhello")
 
 
@@ -382,6 +414,15 @@ def test_json_runs_still_announce_the_batch_id_on_stderr(server, tmp_path, capsy
     captured = capsys.readouterr()
     assert json.loads(captured.out)["files"][0]["status"] == "completed"
     assert "[stt] batch " in captured.err
+
+
+def test_cli_transcribe_applies_saved_vocabulary_fixes(server, tmp_path, capsys):
+    assert cli.main(["vocabulary", "add-fix", "hello", "HELLO"]) == 0
+    capsys.readouterr()
+    clip = _make_media(tmp_path / "clip.mp4", seconds=1)
+    assert cli.main(["transcribe", str(clip), "--json"]) == 0
+    record = json.loads(capsys.readouterr().out)["files"][0]
+    assert record["text"] == "HELLO"
 
 
 def test_two_destinations_are_a_usage_error_not_a_silent_choice(tmp_path, capsys):

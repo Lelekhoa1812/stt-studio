@@ -17,13 +17,50 @@ export function useAi(docs: Documents, { setError, flash }: ReturnType<typeof us
   const aiControllers = useRef(new Map<string, AbortController>())
   // The transcript each AI result was written from, this session only. A result loaded from History has no entry; its saved digest is used.
   const aiSourceRef = useRef(new Map<string, string>())
+  const reconnectStop = useRef(false)
   useEffect(() => { setAiMode('off'); setAiError(null) }, [shownJob?.id])
+  const aiRunningKey = JSON.stringify(Array.isArray(shownJob?.ai_running) ? shownJob.ai_running : [])
+  useEffect(() => {
+    const jobId = shownJob?.id
+    const running = (Array.isArray(shownJob?.ai_running) ? shownJob.ai_running : []) as string[]
+    const mode = running.find((item): item is Exclude<AiMode, 'off'> =>
+      item === 'summary' || item === 'action_items' || item === 'summary_cited' || item === 'action_items_cited' || item === 'speaker_names')
+    if (!jobId || !mode || shownJob?.ai_results?.some(item => item.mode === mode)) return
+    const key = `${jobId}:${mode}`
+    if (aiControllers.current.has(key)) return
+    reconnectStop.current = false
+    setAiMode(mode)
+    setAiBusy(list => list.includes(key) ? list : [...list, key])
+    let stopped = false
+    const poll = async () => {
+      while (!stopped && !reconnectStop.current) {
+        await new Promise(resolve => window.setTimeout(resolve, 800))
+        if (stopped || reconnectStop.current) return
+        try {
+          const next = await api<typeof shownJob & { ai_running?: string[] }>(`/api/jobs/${encodeURIComponent(jobId)}`)
+          if (stopped || reconnectStop.current || !next) return
+          updateJob(jobId, prev => ({ ...prev, ...next }))
+          const saved = next.ai_results?.some(item => item.mode === mode)
+          const still = (next.ai_running ?? []).includes(mode)
+          if (saved || !still) {
+            setAiBusy(list => list.filter(item => item !== key))
+            if (!saved) setAiError({ key, message: 'This AI mode stopped before a result was saved.' })
+            return
+          }
+        } catch { /* keep polling; a later read can still find the saved result */ }
+      }
+    }
+    void poll()
+    return () => { stopped = true }
+  }, [shownJob?.id, aiRunningKey])
 
   const renameSpeaker = (label: string, name: string) => { naming.rename(label, name); if (!historyOpen) setProjectDirty(true) }
   const useSuggestedName = (label: string, name: string) => {
     if (panelSegments.some(s => s.speaker === label) && !(panelNames[label] ?? '').trim()) renameSpeaker(label, name.slice(0, MAX_SPEAKER_NAME))
   }
-  const aiReady = Boolean(shownJob?.id) && isDone(shownJob?.status) && panelSegments.length > 0
+  const transcriptDone = Boolean(shownJob?.id) && isDone(shownJob?.status)
+  const aiReady = transcriptDone && panelSegments.length > 0
+  const aiEmpty = transcriptDone && panelSegments.length === 0
   const aiKey = (jobId: string, mode: AiMode) => `${jobId}:${mode}`
   const aiResultFor = (mode: AiMode) => shownJob?.ai_results?.find(item => item.mode === mode)
   const aiCurrentKey = shownJob?.id && aiMode !== 'off' ? aiKey(shownJob.id, aiMode) : ''
@@ -71,10 +108,15 @@ export function useAi(docs: Documents, { setError, flash }: ReturnType<typeof us
     if (mode === 'off' || !jobId) return
     const key = aiKey(jobId, mode)
     const controller = aiControllers.current.get(key)
-    if (!controller) return
-    aiControllers.current.delete(key)
-    controller.abort()
+    if (!controller && !aiBusy.includes(key)) return
+    reconnectStop.current = true
+    void api(`/api/jobs/${encodeURIComponent(jobId)}/ai/cancel`, sendJson('POST', { mode })).catch(() => undefined)
+    if (controller) {
+      aiControllers.current.delete(key)
+      controller.abort()
+    }
     setAiBusy(list => list.filter(item => item !== key))
+    setAiMode('off')
   }
   const selectAiMode = (next: AiMode) => {
     // Choosing Off drops a pending request for the mode being left, exactly like Cancel does.
@@ -88,7 +130,7 @@ export function useAi(docs: Documents, { setError, flash }: ReturnType<typeof us
   }
 
   return {
-    mode: aiMode, ready: aiReady, result: aiMode === 'off' ? undefined : aiResultFor(aiMode), stale: aiStale(aiMode),
+    mode: aiMode, ready: aiReady, empty: aiEmpty, result: aiMode === 'off' ? undefined : aiResultFor(aiMode), stale: aiStale(aiMode),
     pending: Boolean(aiCurrentKey) && aiBusy.includes(aiCurrentKey), error: aiCurrentKey && aiError?.key === aiCurrentKey ? aiError.message : '',
     select: selectAiMode, run: () => { if (aiMode !== 'off') void runAi(aiMode) }, cancel: () => cancelAi(aiMode), copy: (text: string) => void copyAi(text),
     renameSpeaker, useSuggestedName,

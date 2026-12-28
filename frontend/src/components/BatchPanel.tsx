@@ -7,6 +7,7 @@ import { readableError } from '@/lib/errors'
 import { fileAcceptAttribute, isAcceptedMediaFile, type MediaCaps } from '@/lib/mediaAccept'
 import { api as batchRequest } from '@/lib/api'
 import { timecode } from '@/lib/transcript'
+import { useElapsed } from '@/lib/useElapsed'
 
 // Whisper-only fields are optional: they are sent only when the selected runtime supports them.
 export type BatchSettings = { model: string; runtime: string; compute: string; language: string; translate?: boolean; keepAudio?: boolean; markUnsure?: boolean; batched?: boolean; beam?: number; vad?: boolean; prompt?: string }
@@ -67,6 +68,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
   const [deleteError, setDeleteError] = useState('')
 
   const running = Boolean(batch && !batch.done)
+  const elapsed = useElapsed(running)
   const failedIndexes = batch?.done ? batch.jobs.flatMap((job, index) => job.status === 'failed' ? [index] : []) : []
   const heldFile = (index: number) => {
     const file = batchFiles[index]
@@ -306,7 +308,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
         <div className="batch-status">
           <div className="batch-summary" role="status">
             <strong>{completed} of {batch.total} complete</strong>
-            <span>{batch.counts.running ? `${batch.counts.running} running · ` : ''}{batch.counts.queued ? `${batch.counts.queued} waiting` : batch.done ? stopped.join(' · ') || 'finished' : ''}</span>
+            <span>{batch.counts.running ? `${batch.counts.running} running · ` : ''}{batch.counts.queued ? `${batch.counts.queued} waiting` : batch.done ? stopped.join(' · ') || 'finished' : ''}{running ? ` · ${elapsed}s elapsed` : ''}</span>
           </div>
           <ol className="batch-list">
             {batch.jobs.map(job => {

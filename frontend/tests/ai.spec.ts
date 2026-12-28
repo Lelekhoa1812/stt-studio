@@ -64,12 +64,60 @@ test('keeps the AI switcher disabled until a transcript is complete', async ({ p
   await expect(page.getByText('AI modes are available once the transcript is complete.')).toBeVisible()
 })
 
+test('a grounded result says when some transcript windows could not be checked', async ({ page }) => {
+  await mockCapabilities(page, available)
+  await mockJob(page)
+  await mockAi(page, [{ json: { mode: 'summary_cited', text: 'Overview.', model, items: [{ statement: 'Beta ships Friday', quote: 'ship the beta on Friday', start: 0.25 }], dropped: 0, windows_failed: 2 } }])
+  await transcribe(page)
+  await page.getByRole('radio', { name: 'Recap + quotes' }).click()
+  await expect(page.getByRole('region', { name: 'Recap with quotes result' })).toBeVisible()
+  await expect(page.getByText('2 transcript windows could not be checked.')).toBeVisible()
+})
+
+test('a cancelled transcript with kept text can use AI modes', async ({ page }) => {
+  await mockCapabilities(page, available)
+  await page.route('**/api/jobs', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await route.fulfill({ status: 202, json: { id: 'job-ai-cancelled', status: 'cancelled', segments: transcript, info: { language: 'en', duration: 3 } } })
+  })
+  await page.goto('/')
+  await chooseSyntheticAudio(page)
+  await page.getByRole('button', { name: 'Transcribe audio' }).click()
+  await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('We agreed to ship the beta on Friday.')
+  await expect(page.getByRole('radio', { name: 'Summary' })).toBeEnabled()
+  await expect(page.getByText('AI modes are available once the transcript is complete.')).toHaveCount(0)
+})
+
+test('a completed transcript with no speech says AI modes need text', async ({ page }) => {
+  await mockCapabilities(page, available)
+  await page.route('**/api/jobs', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    await route.fulfill({ status: 202, json: { id: 'job-ai-empty', status: 'completed', segments: [], info: { language: 'en' } } })
+  })
+  await page.goto('/')
+  await chooseSyntheticAudio(page)
+  await page.getByRole('button', { name: 'Transcribe audio' }).click()
+  await expect(page.getByText('No speech segments found')).toBeVisible()
+  await expect(page.getByText('AI modes need transcript text.')).toBeVisible()
+  await expect(page.getByText('AI modes are available once the transcript is complete.')).toHaveCount(0)
+  await expect(page.getByRole('radio', { name: 'Summary' })).toBeDisabled()
+})
+
 test('shows the transcript notice next to the switcher', async ({ page }) => {
   await mockCapabilities(page, available)
   await mockJob(page)
   await transcribe(page)
   await expect(page.getByText(notice)).toBeVisible()
   await expect(page.getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true')
+})
+
+test('a summary shows the token counts NVIDIA NIM returned', async ({ page }) => {
+  await mockCapabilities(page, available)
+  await mockJob(page)
+  await mockAi(page, [{ json: { ...summary, usage: { prompt_tokens: 23, completion_tokens: 2, total_tokens: 25 } } }])
+  await transcribe(page)
+  await page.getByRole('radio', { name: 'Summary' }).click()
+  await expect(page.getByText('NVIDIA NIM used 23 prompt tokens and 2 completion tokens (25 total).')).toBeVisible()
 })
 
 test('selecting a mode sends exactly one request with the mode and the transcript as shown', async ({ page }) => {

@@ -568,7 +568,7 @@
       "runtimeStatus": "supported",
       "runtimeId": "mlx-audio",
       "runtime": "MLX-Audio",
-      "runtimeNote": "Apple Silicon conversion published by mlx-community; runs through the optional MLX-Audio runtime (mlx-audio). Detects the language itself and times each sentence. Long recordings are read in two-minute windows. No speaker labels, translation or vocabulary hint.",
+      "runtimeNote": "Apple Silicon conversion published by mlx-community; runs through the optional MLX-Audio runtime (mlx-audio). Detects the language itself and times each sentence. Long recordings are read in two-minute windows with overlap, and a sentence on the cut is kept from the later window. No speaker labels, translation or vocabulary hint.",
       "models": [
         {
           "id": "parakeet-tdt-0.6b-v3-mlx",
@@ -788,7 +788,7 @@
       "runtimeStatus": "supported",
       "runtimeId": "mlx-audio",
       "runtime": "MLX-Audio",
-      "runtimeNote": "Apple Silicon 8-bit conversion published by mlx-community; runs through the optional MLX-Audio runtime (Apple Silicon only, requires mlx-audio). The model gives no timestamps, so the recording is cut at pauses and each line's times are approximate. No speaker labels, translation or vocabulary hint.",
+      "runtimeNote": "Apple Silicon 8-bit conversion published by mlx-community; runs through the optional MLX-Audio runtime (Apple Silicon only, requires mlx-audio). The model gives no timestamps, so the recording is cut at pauses and each line's times are approximate. A vocabulary hint is passed as the model's system prompt. No speaker labels or translation.",
       "models": [
         {
           "id": "qwen3-asr-0.6b-mlx-8bit",
@@ -805,7 +805,7 @@
             "language": true,
             "vad": false,
             "beamSize": false,
-            "initialPrompt": false,
+            "initialPrompt": true,
             "wordTimestamps": false,
             "diarization": false,
             "hotwords": false,
@@ -821,7 +821,8 @@
       ],
       "capabilities": {
         "languageHint": "names",
-        "approximateTimes": true
+        "approximateTimes": true,
+        "initialPrompt": true
       }
     },
     {

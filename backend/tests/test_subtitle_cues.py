@@ -15,6 +15,13 @@ def test_a_short_segment_is_left_exactly_as_it_was():
         "1\n00:00:00,000 --> 00:00:02,000\ntwo  spaces stay\n")
 
 
+def test_approximate_times_keep_one_cue_for_the_whole_piece():
+    cues = _cues(exporters.to_srt([{"start": 0.096, "end": 8.0, "text": LONG}], approximate_times=True))
+    assert len(cues) == 1
+    assert cues[0][1] == "00:00:00,096 --> 00:00:08,000"
+    assert " ".join(cues[0][2:]) == LONG
+
+
 def test_a_long_segment_becomes_numbered_cues_of_two_short_lines_that_share_its_time():
     cues = _cues(exporters.to_srt([{"start": 10, "end": 20, "text": LONG}, {"start": 21, "end": 22, "text": "Done."}]))
     assert [cue[0] for cue in cues] == [str(n + 1) for n in range(len(cues))]

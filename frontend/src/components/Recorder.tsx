@@ -83,6 +83,7 @@ export function Recorder({ disabled, captions, onRecorded, onError, onActiveChan
       {recording && showCaptions && <>
         {preview.error && <div className="dialog-error" role="alert">{preview.error}</div>}
         <p className="field-hint" role="status">{preview.status}</p>
+        {preview.approximateTimes && <p className="field-hint">Times are approximate: this model gives none, so each caption takes the times of the speech it was made from.</p>}
         {(preview.lines.length > 0 || preview.latest) && <div className="caption-box" ref={box} role="region" aria-label="Live captions" tabIndex={0} dir="auto">
           {preview.lines.map((line, index) => <span key={index}>{line} </span>)}<span className="caption-latest">{preview.latest}</span>
         </div>}

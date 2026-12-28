@@ -38,3 +38,9 @@ test('odd start and missing fields render sensibly', async ({ page }) => {
   await expect(panel.locator('blockquote')).toHaveCount(3)
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined()
 })
+
+test('a grounded reply with unreadable items still says when windows could not be checked', async ({ page }) => {
+  await openWithReply(page, { items: 'abc', windows_failed: 1 }, 'summary_cited')
+  await expect(page.getByRole('region', { name: 'Recap with quotes result' })).toBeVisible()
+  await expect(page.getByText('1 transcript window could not be checked.')).toBeVisible()
+})

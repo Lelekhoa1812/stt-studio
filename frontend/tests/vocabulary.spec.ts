@@ -58,6 +58,26 @@ test('says how many fixes were applied beside restoring the original', async ({ 
   await expect(page.getByText('2 fixes from your vocabulary applied when transcribed')).toBeVisible()
 })
 
+test('says Qwen3-ASR takes saved terms and Parakeet does not', async ({ page }) => {
+  await mockWords(page)
+  await page.route('**/api/models', route => route.fulfill({
+    json: { default_model: 'small', compute_types: ['int8'], loaded_models: [], models: [
+      { id: 'small', name: 'Small', family: 'Whisper', runtime: 'faster-whisper', capabilities: { computeTypes: true, beamSize: true, vad: true, initialPrompt: true, languageHint: 'codes' } },
+      { id: 'mlx-community/Qwen3-ASR-0.6B-8bit', name: 'Qwen3-ASR 0.6B · MLX 8-bit', family: 'Qwen3-ASR (MLX conversion)', runtime: 'mlx-audio',
+        capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: true, languageHint: 'names' } },
+      { id: 'mlx-community/parakeet-tdt-0.6b-v3', name: 'Parakeet v3 (MLX)', family: 'Parakeet (MLX conversion)', runtime: 'mlx-audio',
+        capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: false, languageHint: 'auto' } },
+    ] },
+  }))
+  await page.goto('/')
+  await openPanel(page)
+  await expect(page.getByText('Only faster-whisper models take it.')).toHaveCount(0)
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('mlx-community/Qwen3-ASR-0.6B-8bit')
+  await expect(page.getByText('The model selected now does not.')).toHaveCount(0)
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('mlx-community/parakeet-tdt-0.6b-v3')
+  await expect(page.getByText('The model selected now does not.')).toBeVisible()
+})
+
 test('does not save the same term twice in another case', async ({ page }) => {
   const state = await mockWords(page)
   await page.goto('/')

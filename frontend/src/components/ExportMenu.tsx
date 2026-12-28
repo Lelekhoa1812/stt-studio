@@ -13,7 +13,7 @@ const FORMATS = [
   { type: 'json', label: 'Segment data (.json)', icon: <FileJson2 size={15}/>, mime: 'application/json', render: toJson },
 ]
 
-export function ExportMenu({ rows, names, filename, cancelled, onError }: { rows: Segment[]; names: SpeakerNames; filename?: string; cancelled: boolean; onError: (error: unknown) => void }) {
+export function ExportMenu({ rows, names, filename, cancelled, approximateTimes, onError }: { rows: Segment[]; names: SpeakerNames; filename?: string; cancelled: boolean; approximateTimes?: boolean; onError: (error: unknown) => void }) {
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null)
   const items = () => Array.from(wrap.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
@@ -37,7 +37,7 @@ export function ExportMenu({ rows, names, filename, cancelled, onError }: { rows
     close()
     const title = filename?.replace(/\.[^.]+$/, '') || 'transcript'
     try {
-      if (render) return saveBlob(new Blob([render(rows, names)], { type: mime }), `${title}.${type}`)
+      if (render) return saveBlob(new Blob([render(rows, names, approximateTimes)], { type: mime }), `${title}.${type}`)
       // Word and Markdown are laid out by the local engine, so the web app, the API and the command line give the same file.
       const segments = toStored(rows).map(row => row.speaker ? { ...row, speaker: speakerDisplayName(row.speaker, names) } : row)
       const response = await fetch('/api/render', sendJson('POST', { format: type, title: title.slice(0, 255), segments, cancelled }))

@@ -275,6 +275,25 @@ def test_probe_reason_for_long_media_says_the_server_processes_it_in_parts(monke
     assert "split" not in body["reason"].lower()
 
 
+def test_api_reference_documents_every_capabilities_endpoint():
+    from pathlib import Path
+    from backend.app import API_ENDPOINTS
+
+    text = Path("skills/stt-studio/API_REFERENCE.md").read_text()
+    missing = []
+    for item in API_ENDPOINTS:
+        path = item["path"]
+        variants = {
+            path,
+            path.replace("{model_id:path}", "{model_id}"),
+            path.replace("{job_id}", "{id}"),
+            path.replace("{batch_id}", "{id}"),
+        }
+        if not any(variant in text for variant in variants):
+            missing.append(f"{item['method']} {path}")
+    assert missing == []
+
+
 def test_job_segments_are_always_a_list_even_before_any_output():
     from backend import app as app_module
 

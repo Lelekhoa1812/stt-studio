@@ -19,6 +19,29 @@ async function open(page: Page, extra: Record<string, unknown> = {}, ai = true, 
   await page.locator('.translation summary').click()
 }
 
+test('reopening a transcript reconnects to a translation that is still running', async ({ page }) => {
+  const job: Record<string, unknown> = { id: 'a', filename: 'alpha.wav', status: 'completed', created_at: 1_795_000_000, model: 'small', language: null, info: {}, tags: [], segments, ai_results: [], ai_running: ['translation:fr'] }
+  await mockHealthAndModels(page)
+  await page.route('**/api/capabilities', route => route.fulfill({ json: { ...defaultCapabilities, translation_languages: { fr: 'French', de: 'German' }, ai: { ...defaultCapabilities.ai, available: true, reason: null } } }))
+  await page.route('**/api/storage', route => route.fulfill({ json: { jobs: 1, batches: 0, bytes: 10 } }))
+  await page.route(/\/api\/jobs\?/, route => route.fulfill({ json: { jobs: [job], total: 1 } }))
+  let finish = false
+  await page.route('**/api/jobs/a', route => {
+    if (finish) {
+      job.ai_running = []
+      job.ai_results = [french]
+    }
+    return route.fulfill({ json: job })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'History', exact: true }).click()
+  await page.locator('.history-open').click()
+  await expect(page.getByText('Translating into French. This can take a few minutes.')).toBeVisible()
+  await expect(page.getByText(/\d+s elapsed/)).toBeVisible()
+  finish = true
+  await expect(page.getByRole('list', { name: 'Translated lines' })).toContainText('bonjour')
+})
+
 test('translates when asked, then copies and downloads the lines', async ({ page }) => {
   const asked: unknown[] = []
   let rendered: any
@@ -51,6 +74,11 @@ test('keeps a translation the engine could not save on screen and says so', asyn
   await expect(page.locator('.translation summary')).not.toContainText('saved')
 })
 
+test('a translation shows the token counts NVIDIA NIM returned', async ({ page }) => {
+  await open(page, { ai_results: [{ ...french, source_digest: undefined, usage: { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 } }] })
+  await expect(page.getByText('NVIDIA NIM used 11 prompt tokens and 4 completion tokens (15 total).')).toBeVisible()
+})
+
 test('shows a saved translation without asking again and flags it when out of date', async ({ page }) => {
   await open(page, { ai_results: [french] })
   await expect(page.getByRole('list', { name: 'Translated lines' })).toContainText('bonjour')
@@ -67,9 +95,54 @@ for (const [status, detail] of [[409, 'This translation is already running'], [5
   })
 }
 
+test('a failed translation can be retried', async ({ page }) => {
+  let calls = 0
+  await open(page, {}, true, route => {
+    calls += 1
+    if (calls === 1) return route.fulfill({ status: 502, json: { detail: 'NVIDIA NIM timed out' } })
+    return route.fulfill({ json: { ...french, source_digest: undefined } })
+  })
+  await page.getByRole('combobox', { name: 'Translation language' }).selectOption('fr')
+  await page.getByRole('button', { name: 'Translate', exact: true }).click()
+  await expect(page.locator('.translation').getByRole('alert')).toHaveText('NVIDIA NIM timed out')
+  await page.getByRole('button', { name: 'Retry translation' }).click()
+  await expect(page.getByRole('list', { name: 'Translated lines' })).toContainText('bonjour')
+  expect(calls).toBe(2)
+})
+
 test('is disabled with the reason when AI is unavailable', async ({ page }) => {
   await open(page, {}, false)
   await page.getByRole('combobox', { name: 'Translation language' }).selectOption('fr')
   await expect(page.getByRole('button', { name: 'Translate', exact: true })).toBeDisabled()
   await expect(page.locator('.translation').getByText('No NVIDIA key is configured.')).toBeVisible()
+})
+
+test('cancelling a pending translation aborts the request and a late result is never shown', async ({ page }) => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const requestErrors: string[] = []
+  let cancelled = 0
+  page.on('requestfailed', request => {
+    if (/\/api\/jobs\/[^/]+\/translation$/.test(new URL(request.url()).pathname)) {
+      requestErrors.push(request.failure()?.errorText ?? 'unknown')
+    }
+  })
+  await open(page, {}, true, async route => {
+    await gate
+    try { await route.fulfill({ json: french }) } catch { /* the page already aborted this request */ }
+  })
+  await page.route('**/api/jobs/*/translation/cancel', route => {
+    cancelled += 1
+    return route.fulfill({ json: { cancelled: true } })
+  })
+  await page.getByRole('combobox', { name: 'Translation language' }).selectOption('fr')
+  await page.getByRole('button', { name: 'Translate', exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: 'Translating into French' })).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel translation' }).click()
+  await expect.poll(() => requestErrors).toEqual(['net::ERR_ABORTED'])
+  expect(cancelled).toBe(1)
+  release()
+  await expect(page.getByRole('list', { name: 'Translated lines' })).toHaveCount(0)
+  await expect(page.locator('.translation').getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Translate', exact: true })).toBeEnabled()
 })

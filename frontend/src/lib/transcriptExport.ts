@@ -85,11 +85,12 @@ function even(text: string, lines: string[]): string[] {
 const MIN_CUE_SECONDS = 0.3
 
 // No cue is shorter than MIN_CUE_SECONDS, and a speaker prefix is never a cue on its own. `text` follows the prefix.
-function cues(text: string, start: number, end: number, prefix = ''): { start: number; end: number; lines: string[] }[] {
+function cues(text: string, start: number, end: number, prefix = '', shareTime = true): { start: number; end: number; lines: string[] }[] {
   const dense = (value: string) => chars(value.split(PY_SPLIT).join(''))
   const whole = prefix ? `${prefix} ${text}` : text
   let lines = wrap(whole)
   lines = prefix && dense(lines.slice(0, CUE_LINES).join('')) <= dense(prefix) ? [prefix, ...wrap(text)] : even(whole, lines)
+  if (!shareTime) return [{ start, end, lines }]
   let groups = Array.from({ length: Math.ceil(lines.length / CUE_LINES) }, (_, i) => lines.slice(i * CUE_LINES, (i + 1) * CUE_LINES))
   if (groups.length < 2 || end <= start) return groups.map(group => ({ start, end, lines: group }))
   const count = Math.max(1, Math.floor((end - start) / MIN_CUE_SECONDS + 1e-9))
@@ -150,17 +151,17 @@ export function toTxt(segments: TranscriptRow[], names: SpeakerNames = {}): stri
   return rows.map(row => (row.speaker ? `${row.speaker}: ${row.text}` : row.text)).join('\n') + '\n'
 }
 
-export function toSrt(segments: TranscriptRow[], names: SpeakerNames = {}): string {
+export function toSrt(segments: TranscriptRow[], names: SpeakerNames = {}, approximateTimes = false): string {
   return cleanRows(segments, names)
-    .flatMap(row => cues(cueText(row.text), row.start, row.end, row.speaker ? cueText(`${row.speaker}:`) : ''))
+    .flatMap(row => cues(cueText(row.text), row.start, row.end, row.speaker ? cueText(`${row.speaker}:`) : '', !approximateTimes))
     .map((cue, index) => `${index + 1}\n${clock(cue.start, ',')} --> ${clock(cue.end, ',')}\n${cue.lines.join('\n')}\n`)
     .join('\n')
 }
 
-export function toVtt(segments: TranscriptRow[], names: SpeakerNames = {}): string {
+export function toVtt(segments: TranscriptRow[], names: SpeakerNames = {}, approximateTimes = false): string {
   const blocks = cleanRows(segments, names).flatMap(row => {
     const voice = row.speaker ? `<v ${vttEscape(cueText(row.speaker))}>` : ''
-    return cues(cueText(row.text), row.start, row.end).map(cue => {
+    return cues(cueText(row.text), row.start, row.end, '', !approximateTimes).map(cue => {
       const body = cue.lines.map(vttEscape).join('\n')
       return `${clock(cue.start, '.')} --> ${clock(cue.end, '.')}\n${voice ? `${voice}${body}</v>` : body}\n`
     })

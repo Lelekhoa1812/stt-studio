@@ -13,16 +13,16 @@ In History and the run settings you can also:
 - **Limit kept recordings:** under Recordings and backup, delete kept audio after 7, 30, 90 or 365 days (never by default). It says how many recordings will go before you confirm; transcripts stay.
 - **Back up and restore:** download History as a .zip (the browser writes it straight to disk), with or without the kept recordings, and restore it. Restoring only adds what is missing.
 - **Transcribe again:** on a transcript with kept audio, pick a model and language, starting from the ones used the first time. The result is a new entry and the original stays.
-- **Check this transcript:** a faster-whisper run warns when automatic language detection was unsure, or when a long stretch of speech gave hardly any text. The warnings are kept in History and printed by the command line. No warning does not mean the text is right.
+- **Check this transcript:** a finished run warns when automatic language detection was unsure, when a long stretch of speech gave hardly any text, or when the same words loop. faster-whisper jobs also warn when the model itself doubted a line. Qwen3-ASR jobs still say that times are approximate. The warnings are kept in History and printed by the command line. No warning does not mean the text is right.
 - **Batched mode:** off by default (faster-whisper only; `--batched`). It decodes several pieces of a long recording at once, which can be faster but less accurate. It always skips silence, and text and Cancel update less often.
 - **Mark words to check:** off by default and a little slower (faster-whisper models only). Words the model was unsure of are listed under each line; choosing one selects it.
 - **Select every match:** select all the transcripts matching the search and tag, not only those on screen. Queued and running ones in the list update by themselves.
-- **Vocabulary and fixes:** save names and terms as a hint to faster-whisper models, and replacements that rewrite finished text. The unfixed text can be restored.
-- **Live captions:** tick "Show captions while recording" for a rough preview made on this Mac. The transcript is still made from the whole recording.
+- **Vocabulary and fixes:** save names and terms as a hint to faster-whisper models and Qwen3-ASR, and replacements that rewrite finished text. Korean and other spaced scripts match whole words, and a Korean particle after the word is kept. The unfixed text can be restored.
+- **Live captions:** tick "Show captions while recording" for a rough preview made on this Mac. The transcript is still made from the whole recording. Qwen3-ASR captions say that their times are approximate.
 - **Text so far in batches:** open the running file to read what has been transcribed.
-- **Translate a transcript:** choose a language on a finished transcript, then copy the result or download it as SRT, VTT or TXT. The transcript text goes to NVIDIA NIM when you ask.
+- **Translate a transcript:** choose a language on a finished transcript, then copy the result or download it as SRT, VTT or TXT. The transcript text goes to NVIDIA NIM when you ask. A failed translation offers Retry translation.
 
-The runnable catalog includes Whisper size/language variants, compatible Distil-Whisper conversions, and, on Apple Silicon when `mlx-audio` is installed, Parakeet TDT 0.6B v3 (timed sentences, 25 European languages) and Qwen3-ASR 0.6B 8-bit (approximate times); custom CTranslate2 Whisper repositories are supported too. Other ASR families are documented as adapter candidates and are not presented as runnable yet. You can explicitly save and reopen projects in the browser, including their audio, edited transcript, and settings, or export a portable `.sttproj` file. With faster-whisper and Qwen3-ASR, segments and measured progress appear while a job runs.
+The runnable catalog includes Whisper size/language variants, compatible Distil-Whisper conversions, and, on Apple Silicon when `mlx-audio` is installed, Parakeet TDT 0.6B v3 (timed sentences, 25 European languages; the workspace warns when the saved default is outside that set) and Qwen3-ASR 0.6B 8-bit (approximate times); custom CTranslate2 Whisper repositories are supported too. Other ASR families are documented as adapter candidates and are not presented as runnable yet. You can explicitly save and reopen projects in the browser, including their audio, edited transcript, and settings, or export a portable `.sttproj` file. With faster-whisper and Qwen3-ASR, segments and measured progress appear while a job runs.
 
 ## Run locally
 
@@ -76,7 +76,7 @@ It serves transcriptions, translations into English and the model list. It uses 
 
 | Command | Purpose |
 | --- | --- |
-| `transcribe FILE... [--format txt\|srt\|vtt\|json\|md\|docx] [-o PATH \| --output-dir DIR] [--json] [--chunk-seconds 1200] [--timeout 3600] [--diarize]` | Transcribe audio or video. Inputs longer than the chunk size are split automatically |
+| `transcribe FILE... [--format txt\|srt\|vtt\|json\|md\|docx] [-o PATH \| --output-dir DIR] [--json] [--chunk-seconds 1200] [--timeout 3600] [--diarize]` | Transcribe audio or video. Inputs longer than the chunk size are split automatically, and later chunks overlap the previous cut |
 | `batch submit FILE... [--diarize]` | Queue files and print the batch id without waiting |
 | `batch status BATCH_ID [--wait SECONDS]`, `batch cancel BATCH_ID` | Show a batch, wait until it finishes, or cancel its remaining files |
 | `batch export BATCH_ID [--format txt\|json\|md\|docx] [-o PATH]` | Download a finished batch |
@@ -158,7 +158,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-An offline word error rate evaluator and calibration guidance are available in [evaluation/README.md](evaluation/README.md).
+An offline word error rate evaluator and calibration guidance are available in [evaluation/README.md](evaluation/README.md). A local opt-in check, `STT_STUDIO_REAL_WHISPER=1 python -m pytest backend/tests/test_real_wer.py`, transcribes synthesized speech with the cached small model and, when present, the cached Parakeet and Qwen models, and asserts WER at or under 10 percent. The same check also asserts that a vocabulary hint keeps the long clip at or under 3 percent for small and Qwen, and that saved fixes bring the Parakeet long clip to WER 0. CI stays offline and skips that check.
 
 CI (`.github/workflows/ci.yml`) runs these same checks on pushes and pull requests.
 

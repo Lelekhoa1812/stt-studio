@@ -310,8 +310,10 @@ def test_job_transcribes_upload_and_returns_segment_metadata(monkeypatch):
     audio, options = made[("tiny", "int8")].calls[0]
     assert len(audio) == 2
     assert type(audio).__name__ == "memmap"
+    vad = options.pop("vad_parameters")
     assert options == {"language": "vi", "beam_size": 3, "vad_filter": True, "initial_prompt": "names",
                        "task": "transcribe"}
+    assert vad.min_silence_duration_ms == 2000 and vad.speech_pad_ms == 400
 
 
 def test_invalid_settings_empty_upload_unknown_job_and_remote_origin():
@@ -467,7 +469,7 @@ def test_long_audio_is_transcribed_in_parts(monkeypatch):
     def fake_diarize(source, *, seconds=None, should_stop=None, cache_dir=None):
         seen["seconds"] = seconds
         seen["source_exists"] = Path(source).is_file()
-        return [(10.0, 11.0, "spk_late")]
+        return [(8.0, 9.0, "spk_late")]
 
     monkeypatch.setattr(diarization, "diarize_file", fake_diarize)
     model = PartedModel()
@@ -493,14 +495,14 @@ def test_long_audio_is_transcribed_in_parts(monkeypatch):
     assert result["info"]["language"] == "fr"
     assert result["info"]["language_probability"] == 0.4
     assert [(row["start"], row["end"], row["text"]) for row in result["segments"]] == [
-        (0.0, 1.0, "hello"), (10.0, 11.0, "hello")]
+        (0.0, 1.0, "hello"), (8.0, 9.0, "hello")]
     assert "speaker" not in result["segments"][0]
     assert result["segments"][1]["speaker"] == "Speaker 1"
     assert seen == {"seconds": 11, "source_exists": True}
     assert model.calls == 2
     decodes = _pcm_decodes(calls)
     assert len(decodes) == 2
-    assert [float(command[command.index("-t") + 1]) for command in decodes] == [10.0, 1.0]
+    assert [float(command[command.index("-t") + 1]) for command in decodes] == [10.0, 3.0]
     assert len({command[-1] for command in decodes}) == 1
     assert not Path(decodes[0][-1]).exists()
     assert all(command[command.index("-protocol_whitelist") + 1] == "file,crypto"
@@ -580,9 +582,11 @@ def test_underreported_duration_is_transcribed_in_parts(monkeypatch):
         time.sleep(0.01)
     assert result["status"] == "completed", result.get("error")
     assert result["info"]["chunk_count"] == 2
+    # FakeModel repeats the same relative line. The later slice overlaps the cut, so that copy is kept once.
     assert [(row["start"], row["end"], row["text"]) for row in result["segments"]] == [
-        (0.25, 1.5, "hello"), (1.25, 2.5, "hello")]
+        (0.25, 1.5, "hello")]
     assert len(model.calls) == 2
+    assert len(model.calls[1][0]) > 3200
     decode = _decode_command(calls)
     # The first decode is still capped, so a short probe cannot write an unbounded PCM file.
     assert decode[decode.index("-t") + 1] == "6"
@@ -650,7 +654,10 @@ def test_a_filled_decode_cap_continues_with_later_parts(monkeypatch):
         time.sleep(0.01)
     assert result["status"] == "completed", result.get("error")
     assert result["info"]["chunk_count"] == 7
-    assert result["segments"][-1]["start"] >= 6
+    starts = [float(command[command.index("-ss") + 1]) for command in _pcm_decodes(calls) if "-ss" in command]
+    assert starts and starts[0] < 6.0
+    # FakeModel's first line starts 0.25 s into the overlapped tail, so it can land just before 6.
+    assert result["segments"][-1]["start"] >= starts[0]
     assert len(model.calls) == 7
     assert any("-ss" in command for command in _pcm_decodes(calls))
 
@@ -670,8 +677,156 @@ def test_cut_points_prefer_a_pause_and_stay_within_the_part_limit(monkeypatch, t
     assert all(cut <= 10 or cut <= (cuts[index - 1] + 10 if index else 10) for index, cut in enumerate(cuts))
     spans = app_module._part_spans(cuts, 25, 10)
     assert spans[0] == pytest.approx((0.0, 9.6))
-    assert all(length <= 10 + 1e-6 for _start, length in spans)
+    # Later parts may run up to two seconds past the unique cut so the boundary is heard twice.
+    assert all(length <= 12 + 1e-6 for _start, length in spans)
     assert spans[-1][0] + spans[-1][1] == pytest.approx(25)
+
+
+def test_the_same_boundary_line_from_two_parts_is_kept_once(monkeypatch):
+    from backend import app as app_module
+
+    mock_audio_tools(monkeypatch, duration=11)
+    monkeypatch.setattr(app_module, "MAX_AUDIO_SECONDS", 10)
+
+    class BoundaryModel:
+        def __init__(self):
+            self.calls = 0
+
+        def transcribe(self, source, **kwargs):
+            self.calls += 1
+            call = self.calls
+
+            def segments():
+                if call == 1:
+                    yield SimpleNamespace(start=9.2, end=9.8, text=" boundary ", avg_logprob=-0.1, no_speech_prob=0.0)
+                else:
+                    # Part two starts two seconds early, so the same line is at 1.2–1.8 of this part.
+                    yield SimpleNamespace(start=1.2, end=1.8, text=" boundary ", avg_logprob=-0.2, no_speech_prob=0.0)
+
+            return segments(), SimpleNamespace(language="en", language_probability=1.0,
+                                               duration=len(source) / 16000)
+
+    model = BoundaryModel()
+    client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
+                        client=("127.0.0.1", 12345))
+    job_id = client.post("/api/jobs", files={"file": ("long.wav", b"audio", "audio/wav")},
+                         data={"model": "tiny", "compute_type": "int8"}).json()["id"]
+    for _ in range(100):
+        result = client.get(f"/api/jobs/{job_id}").json()
+        if result["status"] in {"failed", "completed", "cancelled"}:
+            break
+        time.sleep(0.01)
+    assert result["status"] == "completed", result.get("error")
+    assert [(row["start"], row["end"], row["text"]) for row in result["segments"]] == [(9.2, 9.8, "boundary")]
+
+
+def test_later_parts_start_before_the_previous_cut_so_boundary_words_are_kept():
+    from backend.media import _part_spans
+
+    spans = _part_spans([10.0, 20.0], duration=25, chunk_seconds=10)
+    assert spans[0][0] == pytest.approx(0.0)
+    assert spans[1][0] < 10.0
+    assert spans[2][0] < 20.0
+    # The overlap must still cover the file, and no decoded part may run past the end.
+    assert spans[-1][0] + spans[-1][1] == pytest.approx(25)
+    assert all(start + length <= 25 + 1e-6 for start, length in spans)
+
+
+def test_later_slices_include_audio_from_before_the_cut(monkeypatch):
+    from backend import app as app_module
+
+    mock_audio_tools(monkeypatch, duration=0.5, decoded_duration=1.2)
+    monkeypatch.setattr(app_module, "MAX_AUDIO_SECONDS", 1)
+
+    class LengthModel:
+        def __init__(self):
+            self.lengths = []
+
+        def transcribe(self, source, **kwargs):
+            self.lengths.append(len(source))
+
+            def segments():
+                yield SimpleNamespace(start=0.0, end=0.2, text=" hello ", avg_logprob=-0.2, no_speech_prob=0.01)
+
+            return segments(), SimpleNamespace(language="en", language_probability=1.0,
+                                               duration=len(source) / 16000)
+
+    model = LengthModel()
+    client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
+                        client=("127.0.0.1", 12345))
+    job_id = client.post("/api/jobs", files={"file": ("long.wav", b"audio", "audio/wav")},
+                         data={"model": "tiny", "compute_type": "int8"}).json()["id"]
+    for _ in range(100):
+        result = client.get(f"/api/jobs/{job_id}").json()
+        if result["status"] in {"failed", "completed", "cancelled"}:
+            break
+        time.sleep(0.01)
+    assert result["status"] == "completed", result.get("error")
+    assert model.lengths[0] == 16000
+    # Unique remainder is 0.2 s. Overlap must pull extra samples from before the 1.0 s cut.
+    assert model.lengths[1] > 3200
+
+
+def test_later_tail_parts_start_before_the_previous_cut(monkeypatch):
+    from backend import app as app_module
+
+    monkeypatch.setattr(app_module, "MAX_AUDIO_SECONDS", 1)
+    calls = []
+    probe_stdout = json.dumps(
+        {"format": {"duration": "0.5"}, "streams": [{"codec_type": "audio", "duration": "0.5"}]}).encode()
+
+    class _Probe:
+        def __init__(self, command, **kwargs):
+            calls.append(command)
+            self.returncode = 0
+            self.pid = 4242
+            self.stdout = io.BytesIO(probe_stdout if command and command[0] == "ffprobe" else b"")
+            self.stderr = _readable_pipe(kwargs.get("stderr"))
+            if command and command[0] == "ffmpeg":
+                if "-ss" in command:
+                    start = float(command[command.index("-ss") + 1])
+                    seconds = 0.4 if start < 7 else 0
+                else:
+                    seconds = 6
+                Path(command[-1]).write_bytes(b"\0" * (int(seconds * 16000) * 4))
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "ffprobe":
+            return SimpleNamespace(stdout=probe_stdout, stderr=b"", returncode=0)
+        if "-ss" in command:
+            start = float(command[command.index("-ss") + 1])
+            seconds = 0.4 if start < 7 else 0
+        else:
+            seconds = 6
+        Path(command[-1]).write_bytes(b"\0" * (int(seconds * 16000) * 4))
+        return SimpleNamespace(stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(app_module.subprocess, "run", run)
+    monkeypatch.setattr(app_module.subprocess, "Popen", _Probe)
+    model = FakeModel()
+    client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
+                        client=("127.0.0.1", 12345))
+    job_id = client.post("/api/jobs", files={"file": ("long.wav", b"audio", "audio/wav")},
+                         data={"model": "tiny", "compute_type": "int8"}).json()["id"]
+    for _ in range(100):
+        result = client.get(f"/api/jobs/{job_id}").json()
+        if result["status"] in {"failed", "completed"}:
+            break
+        time.sleep(0.01)
+    assert result["status"] == "completed", result.get("error")
+    starts = [float(command[command.index("-ss") + 1]) for command in _pcm_decodes(calls) if "-ss" in command]
+    assert starts, "tail parts must seek into the file"
+    assert starts[0] < 6.0
 
 
 def test_status_routes_stay_responsive_during_inference_and_host_is_validated(monkeypatch):
@@ -770,9 +925,9 @@ def test_mlx_adapter_normalizes_sentences_and_ignores_whisper_only_options():
     rows, meta = adapter.transcribe(instance, np.zeros(32000, dtype=np.float32), language="fr",
                                     beam_size=5, vad_filter=True, initial_prompt="names")
     assert rows == [{"start": 0.0, "end": 1.0, "text": "hello", "avg_logprob": None, "no_speech_prob": None}]
-    assert meta["duration"] == 2.0 and meta["language"] == "fr"
-    # Parakeet is auto-detect only: no language or Whisper options reach generate(), only the long-audio windows.
-    assert set(model.calls[-1][1]) == {"chunk_duration", "overlap_duration"}
+    assert meta["duration"] == 2.0 and meta["language"] is None
+    # Parakeet is auto-detect only: no language or Whisper options reach generate().
+    assert model.calls[-1][1] == {}
     assert model.calls[0][1] == {}  # warmup
 
 
@@ -1183,3 +1338,40 @@ def test_ai_segment_text_longer_than_the_transcript_limit_is_refused(monkeypatch
                            json={"mode": "summary", "segments": [{"text": "x" * (nim.MAX_TRANSCRIPT_CHARS + 1)}]})
     assert response.status_code == 422
     assert f"{nim.MAX_TRANSCRIPT_CHARS:,}" in response.json()["detail"]
+
+
+def test_later_parts_reuse_the_language_detected_on_the_first_part(monkeypatch):
+    from backend import app as app_module
+
+    mock_audio_tools(monkeypatch, duration=11)
+    monkeypatch.setattr(app_module, "MAX_AUDIO_SECONDS", 10)
+
+    class LanguageFlipModel:
+        def __init__(self):
+            self.languages = []
+
+        def transcribe(self, source, **kwargs):
+            self.languages.append(kwargs.get("language"))
+            call = len(self.languages)
+            detected = "en" if call == 1 else "fr"
+
+            def segments():
+                yield SimpleNamespace(start=0.0, end=1.0, text=" hello ", avg_logprob=-0.2, no_speech_prob=0.01)
+
+            return segments(), SimpleNamespace(language=detected, language_probability=0.91,
+                                               duration=len(source) / 16000)
+
+    model = LanguageFlipModel()
+    client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
+                        client=("127.0.0.1", 12345))
+    job_id = client.post("/api/jobs", files={"file": ("long.wav", b"audio", "audio/wav")},
+                         data={"model": "tiny", "compute_type": "int8"}).json()["id"]
+    for _ in range(100):
+        result = client.get(f"/api/jobs/{job_id}").json()
+        if result["status"] in {"failed", "completed", "cancelled"}:
+            break
+        time.sleep(0.01)
+    assert result["status"] == "completed", result.get("error")
+    assert result["info"]["chunk_count"] == 2
+    assert model.languages == [None, "en"]
+    assert result["info"]["language"] == "en"

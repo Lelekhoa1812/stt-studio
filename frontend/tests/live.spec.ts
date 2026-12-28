@@ -100,6 +100,18 @@ test('stops polling and shows a clear message when the job is no longer known', 
   expect(script.polls).toBe(settled)
 })
 
+test('a running transcription shows how long it has been waiting', async ({ page }) => {
+  const script = await scriptedJob(page, [
+    { status: 'running', progress: 20, segments: [first] },
+    completedState,
+  ])
+  await startTranscription(page)
+  await expect(page.getByText('Transcribing, 1 segment so far')).toBeVisible()
+  await expect(page.getByText(/\d+s elapsed/)).toBeVisible()
+  script.step = 1
+  await expect(page.getByRole('textbox', { name: 'Transcript segment at 00:00:00' })).toHaveValue('hello world')
+})
+
 test('shows an indeterminate state and no percentage for an MLX job', async ({ page }) => {
   const script = await scriptedJob(page, [
     { status: 'running', runtime: 'mlx-audio', progress: null, segments: [] },
