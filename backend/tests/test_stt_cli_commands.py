@@ -237,6 +237,16 @@ def test_ai_summary_runs_on_a_cancelled_job_with_kept_text(api, capsys):
     assert capsys.readouterr().out == AI_TEXT + "\n"
 
 
+def test_translate_runs_on_a_cancelled_job_with_kept_text(api, capsys):
+    routes, sent = api
+    routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "cancelled"}
+    routes[("POST", "/api/jobs/job-1/translation")] = {"text": "bonjour", "language": "fr"}
+    assert cli.main(["translate", "job-1", "fr"]) == 0
+    assert sent[-1] == {"method": "POST", "path": "/api/jobs/job-1/translation", "params": None,
+                        "json": {"language": "fr"}}
+    assert capsys.readouterr().out == "bonjour\n"
+
+
 def test_ai_summary_posts_the_mode_and_prints_the_text(api, capsys):
     routes, sent = api
     routes[("GET", "/api/jobs/job-1")] = {"id": "job-1", "status": "completed"}

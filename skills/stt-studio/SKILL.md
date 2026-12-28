@@ -109,7 +109,7 @@ The complete table is in [API_REFERENCE.md](API_REFERENCE.md#command-line-client
 | `retention show [--preview-days N]`, `retention set DAYS\|off [--yes]` | How long kept recordings last. `set` needs `--yes` when it would delete recordings now |
 | `backup [-o F] [--include-audio] [--force]`, `restore F [--json]` | Save History as a zip (never replaces a file without `--force`), or add a backup's jobs to History |
 | `vocabulary show`, `add-term TERM...`, `add-fix FROM TO`, `remove TERM_OR_FROM`, `clear --yes` | Names and jargon hinted to the model, and spellings replaced in new transcripts |
-| `translate ID LANG [--json]` | Translate a finished transcript. Sends transcript text to NVIDIA NIM |
+| `translate ID LANG [--json]` | Translate a completed or cancelled transcript. Sends transcript text to NVIDIA NIM |
 | `batches list [--limit 1-200] [--offset N] [--json]` | Stored batches, newest first, one page at a time |
 | `batches delete ID [--json]` | Delete a finished batch and all of its jobs |
 | `ai summary ID`, `ai action-items ID` `[--json]` | Summary or action items for a completed or cancelled job. Sends transcript text to NVIDIA NIM |
