@@ -17,6 +17,8 @@ test('is off until turned on, and says what turning it off deletes', async ({ pa
   const box = page.getByRole('checkbox', { name: 'Recognise known speakers' })
   await expect(box).not.toBeChecked()
   await expect(page.getByText('biometric data')).toBeVisible()
+  // Plain text on disk: the opt-in copy must say so, not only that the data stays on this Mac.
+  await expect(page.getByText('stored on this Mac without encryption')).toBeVisible()
   await box.click()
   await expect(page.getByRole('textbox', { name: 'Saved name Priya' })).toBeVisible()
   await box.click()

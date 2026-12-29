@@ -60,7 +60,7 @@ export function KnownSpeakers({ online }: { online: boolean }) {
           : <p className="field-hint"><LoaderCircle size={12} className="spin"/> Reading…</p>
         : <>
           <label className="check-label"><input type="checkbox" checked={state.enabled} disabled={busy} onChange={e => toggle(e.target.checked)}/><span>Recognise known speakers</span></label>
-          <p className="field-hint">Off unless you turn it on. A voice fingerprint is biometric data: it is stored only on this Mac and left out of backups and exports. Turning this off deletes all of them. Ask people before you save their voice.</p>
+          <p className="field-hint">Off unless you turn it on. A voice fingerprint is biometric data. It is stored on this Mac without encryption (FileVault encrypts the disk), and it is left out of backups and exports. Turning this off deletes all of them. Ask people before you save their voice.</p>
           {state.enabled && <section>
             <h3>Saved voices <span>{state.speakers.length}/{state.limit}</span></h3>
             {!state.speakers.length && <p className="field-hint">None yet. Transcribe with “Label speakers”, name a speaker, then choose “Remember this voice”.</p>}

@@ -32,7 +32,7 @@ owns the next step. An item moves to Done only when the evidence named in its li
 | 6 | Continuous-refine-loop journal (budget13) | Iteration 3 (P0 security) recorded through Revalidate; the acceptance check still fails, because the goal is open | Agent: continue with the next `takeover.md` item |
 | 7 | Hosted timestamps | The gateway returns text only, so rows are one per 100-second piece | Open until the gateway adds segments, which the contract does not promise |
 | 8 | Diarizer sub-model pins | The pipeline's config names `pyannote/segmentation-3.0` and `pyannote/wespeaker-voxceleb-resnet34-LM` without a revision, so they still float. The community-1 migration is deferred (D4) | Agent: pin with a patched config or a local copy |
-| 9 | Settings copy for voice fingerprints (S4) | `SECURITY.md` states the plaintext storage. The UI copy at the opt-in point is not written yet | Agent: copy plus Playwright check |
+| 9 | Fingerprint logs claim (S4) | The opt-in copy now says "without encryption" (done, tested). `backend/README.md` also says fingerprints are left out of logs; no test checks logs | Agent: add a log test or cut the claim |
 | 10 | Resource limits at startup (S5, second half) | Decided by the user: no new limit; the existing disk check before decoding stays. Closed unless the user reopens it | None |
 | 11 | Token for the verification engine on 8766 | Restarted on 2026-12-29 with the token and the startup checks; its token is `/tmp/stt-studio-verify/api-token`. The login service on 8765 was restarted with `launchctl kickstart` and uses `data/api-token` | Agent: give the CLI and MCP the token from the file each engine uses |
 | 12 | Token limits (S1 follow-up) | A local process as the same user can read `api-token`; rotation is manual; the token panel sits in the "Vocabulary and models" column | Agent or user: decide if a Settings page is wanted |
@@ -45,7 +45,7 @@ Run every command from the repository root unless noted. Run the backend suite a
 - Lint: `PYTHONPATH=/tmp/pyflakes-lib python3 -m pyflakes backend/*.py backend/tests/*.py scripts/*.py $(git ls-files 'evaluation/*.py')` (34 findings left: all pytest fixture re-exports, a deliberate idiom; `# noqa` does not silence pyflakes)
 - Frontend typecheck: `cd frontend && ./node_modules/.bin/tsc --noEmit -p .` and `./node_modules/.bin/tsc -p tsconfig.tests.json --noEmit`
 - Frontend build: `cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build`
-- Browser: `cd frontend && ./node_modules/.bin/playwright test -c playwright.config.ts --workers=4` (307 passed; run alone; a dropped dev server on 4173 gives `ERR_CONNECTION_REFUSED`)
+- Browser: `cd frontend && ./node_modules/.bin/playwright test -c playwright.config.ts --workers=4` (307 passed, 0 skipped; run alone; a dropped dev server on 4173 gives `ERR_CONNECTION_REFUSED`. The live-engine history test reads `data/api-token`, so it needs the engine on 8765 with that token; it fails, not skips, if the engine refuses the token)
 - Evaluation: `backend/.venv/bin/python -m unittest discover -s evaluation/tests` (21 OK)
 - Opt-in real-audio WER: `STT_STUDIO_REAL_WHISPER=1 backend/.venv/bin/python -m pytest -q backend/tests/test_real_wer.py` (add `STT_STUDIO_REAL_HOSTED=1` for the hosted pair, which uses the FreeRouter key)
 - Gateway contract: `/Users/liamle/Downloads/projects/free-router/docs/API_CONTRACTS.md`, section "Audio speech and transcription"

@@ -1,5 +1,15 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { chooseSyntheticAudio, mockHealthAndModels } from './helpers'
+
+const LIVE_ENGINE = 'http://127.0.0.1:8765'
+// The token file the engine writes into its data folder (WHISPER_DATA_DIR, or the repository's data/ by default).
+const liveToken = (): string => {
+  const dir = process.env.WHISPER_DATA_DIR ?? fileURLToPath(new URL('../../data', import.meta.url))
+  const file = `${dir}/api-token`
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
+}
 
 type Job = Record<string, unknown>
 type HistoryState = { jobs: Job[]; details: Record<string, Job>; storage: Record<string, unknown>; listFailure?: string; deleteStatus?: number; deleteDetail?: string; listRequests: string[]; deleted: string[] }
@@ -258,18 +268,24 @@ test.describe('History (mocked backend)', () => {
 
 test.describe('History (real backend on 127.0.0.1:8765)', () => {
   test('lists the transcripts the local backend really stores', async ({ page }) => {
-    const probe = await fetch('http://127.0.0.1:8765/api/jobs?limit=1&offset=0').then(response => response.ok ? response.json() as Promise<{ jobs: Job[]; total: number }> : null).catch(() => null)
-    test.skip(!probe, 'Skipped: the local backend on 127.0.0.1:8765 is not running.')
-    const total = probe!.total
+    // The live engine needs the token in its data folder, as the browser does after the paste.
+    const token = liveToken()
+    const response = await fetch(`${LIVE_ENGINE}/api/jobs?limit=1&offset=0`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+    test.skip(!response, 'Skipped: the local backend on 127.0.0.1:8765 is not running.')
+    expect(response!.ok, 'the live engine refused the token in its data folder').toBe(true)
+    const probe = await response!.json() as { jobs: Job[]; total: number }
+    const total = probe.total
+    // The browser pastes the token once; page.request shares the browser's cookies, so the page can use the engine.
+    expect((await page.request.post(`${LIVE_ENGINE}/api/session`, { data: { token } })).ok()).toBe(true)
     // The suite's Vite server proxies /api to a closed port, so this check must open the live engine.
-    await page.goto('http://127.0.0.1:8765/')
+    await page.goto(`${LIVE_ENGINE}/`)
     await openHistory(page)
     if (total === 0) {
       await expect(page.getByRole('heading', { name: 'No saved transcripts yet.' })).toBeVisible()
       return
     }
     await expect(page.getByText(`Showing ${Math.min(50, total)} of ${total}`)).toBeVisible()
-    const first = probe!.jobs[0]
+    const first = probe.jobs[0]
     await expect(page.locator('.history-item').first()).toContainText(STATUS_TEXT[String(first.status)] ?? String(first.status))
     await expect(page.locator('.history-item').first()).toContainText(String(first.filename || 'Untitled audio'))
   })
