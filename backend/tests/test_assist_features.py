@@ -159,6 +159,17 @@ def test_a_rerun_hints_saved_vocabulary_terms(client):
     assert client.app.state.models.calls[-1]["initial_prompt"] == "Kubernetes"
 
 
+def test_a_rerun_applies_saved_vocabulary_fixes(client):
+    kept = submit(client, keep_audio="true")
+    assert client.put("/api/vocabulary", json={"replacements": [FIX]}).status_code == 200
+    response = client.post(f"/api/jobs/{kept['id']}/rerun")
+    assert response.status_code == 202, response.text
+    job = client.get(f"/api/jobs/{response.json()['id']}", params={"wait": 10}).json()
+    assert job["status"] == "completed"
+    assert job["segments"][0]["text"] == "We use Kubernetes and Kubernetes daily"
+    assert job["info"]["vocabulary_fixes"] == 2
+
+
 def _wav(seconds):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as out:
