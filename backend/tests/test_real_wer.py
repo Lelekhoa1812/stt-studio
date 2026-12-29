@@ -126,6 +126,31 @@ def test_qwen_long_clip_wer_stays_under_ten_percent(tmp_path):
                                        language="en", runtime="mlx-audio"))
 
 
+# Large Whisper models are several GB each. They download on first use, so they run only when asked for by name.
+_LARGE_OPT_IN = _OPT_IN and os.environ.get("STT_STUDIO_REAL_WHISPER_LARGE") == "1"
+LARGE_MODELS = ("large-v3", "large-v3-turbo")  # product ids: "large-v3-turbo" resolves through MODEL_ALIASES
+
+
+@pytest.mark.skipif(not _LARGE_OPT_IN, reason="opt-in: STT_STUDIO_REAL_WHISPER_LARGE=1 downloads 1.5-3 GB per model")
+@pytest.mark.parametrize("model", LARGE_MODELS)
+def test_large_model_short_clip_wer(tmp_path, model):
+    wav = _wav_from_say(SHORT, tmp_path / "short.wav")
+    hypothesis = _transcribe(wav, model=model)
+    result = compare(SHORT, hypothesis)
+    print(f"\nWER {model} short: {result.wer}")
+    _assert_wer(SHORT, hypothesis)
+
+
+@pytest.mark.skipif(not _LARGE_OPT_IN, reason="opt-in: STT_STUDIO_REAL_WHISPER_LARGE=1 downloads 1.5-3 GB per model")
+@pytest.mark.parametrize("model", LARGE_MODELS)
+def test_large_model_long_clip_wer(tmp_path, model):
+    wav, reference = _long_clip(tmp_path)
+    hypothesis = _transcribe(wav, model=model)
+    result = compare(reference, hypothesis)
+    print(f"\nWER {model} long: {result.wer}")
+    _assert_wer(reference, hypothesis)
+
+
 @pytest.mark.skipif(not _model_is_cached("Systran/faster-whisper-small"),
                     reason="cached small model required")
 def test_small_model_long_clip_wer_with_vocabulary_hint_stays_under_three_percent(tmp_path):
