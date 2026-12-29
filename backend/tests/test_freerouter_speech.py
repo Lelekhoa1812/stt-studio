@@ -176,3 +176,31 @@ def test_live_captions_refuse_a_hosted_model_so_no_piece_is_uploaded(real_client
     response = real_client.post("/api/live", files={"file": ("piece.wav", b"sound")}, data={"model": FISH})
     assert response.status_code == 422
     assert "local model" in response.json()["detail"]
+
+
+def test_the_openai_routes_offer_hosted_models_only_once_a_key_is_set(real_client, monkeypatch):
+    monkeypatch.setattr(cloud_speech, "_default_key", lambda: None)
+    ids = [model["id"] for model in real_client.get("/v1/models").json()["data"]]
+    assert FISH not in ids and "elevenlabs/scribe_v2" not in ids
+    monkeypatch.setattr(cloud_speech, "_default_key", lambda: "sk-fr-test")
+    ids = [model["id"] for model in real_client.get("/v1/models").json()["data"]]
+    assert FISH in ids and "elevenlabs/scribe_v2" in ids
+
+
+def test_an_openai_transcription_with_a_hosted_model_returns_the_joined_text(monkeypatch, data_dir):
+    sent = []
+
+    def post(model, body, language, key):
+        sent.append(model)
+        return {"text": f"part {len(sent)}"}
+
+    monkeypatch.setattr(cloud_speech, "_default_key", lambda: "sk-fr-test")
+    _media_tools(monkeypatch, duration=250.0)
+    adapter = FreeRouterSpeechAdapter(post=post, key=lambda: "sk-fr-test")
+    app_client = TestClient(create_app(ModelManager(adapters={"freerouter-cloud": adapter})),
+                            base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
+    response = app_client.post("/v1/audio/transcriptions", files={"file": ("clip.wav", b"audio", "audio/wav")},
+                               data={"model": FISH, "response_format": "json"})
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "part 1 part 2 part 3"
+    assert sent == [FISH] * 3

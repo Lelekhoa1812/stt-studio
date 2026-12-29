@@ -2,7 +2,8 @@
 and /v1/models.
 
 A request waits for its transcript. It runs on the same single worker and job limit as every other transcription,
-but nothing is saved to History and the upload is deleted when the work ends. Only downloaded models are used.
+but nothing is saved to History and the upload is deleted when the work ends. Only models that can run now are used:
+downloaded ones, and hosted ones once a FreeRouter key is set.
 This module imports nothing from app, so the two cannot form an import cycle.
 """
 from __future__ import annotations
@@ -21,7 +22,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from starlette.datastructures import UploadFile
 
-from backend import exporters, vocabulary
+from backend import cloud_speech, exporters, vocabulary
 from backend.job_store import JobCancelled, StorageError
 from backend.transcript_checks import APPROXIMATE_TIMES_WARNING
 from backend.model_catalog import MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID, accepts_prompt
@@ -109,10 +110,11 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
         return set(getattr(api.state.models, "adapters", {"faster-whisper": None}))
 
     def downloaded() -> list[dict[str, Any]]:
-        """Catalog models that can run now without a download, the app's default first."""
+        """Catalog models that can run now: downloaded here, or hosted and given a key. The default comes first."""
         available = runtimes()
         found = [model for model in deps.catalog if model["supported"] and model["runtime"] in available
-                 and deps.model_is_cached(model["repository"])]
+                 and (deps.model_is_cached(model["repository"])
+                      or (model["capabilities"].get("hosted") and cloud_speech.configured()))]
         return sorted(found, key=lambda model: model["id"] != deps.default_model)
 
     def choose_model(requested: str, task: str, language: str | None) -> str:

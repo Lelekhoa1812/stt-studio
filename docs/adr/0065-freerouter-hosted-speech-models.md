@@ -29,6 +29,8 @@ for every entry, and the model cache, downloads and the detail panel all assume 
   updated to include the hosted runtime or exclude hosted rows.
 - Language is not offered for hosted models yet. The gateway's language parameter is forwarded but
   unverified, so the UI does not promise it.
+- The OpenAI-compatible routes (`/v1/models`, `/v1/audio/transcriptions`) offer a hosted model once a
+  FreeRouter key is set, because it can run without a download. Without a key it is not offered.
 - Live captions refuse hosted models with 422, because a caption repeats every few seconds and would
   upload the recording again and again. Batch and file jobs accept them. Diarization stays on local
   runtimes, as for Qwen.

@@ -1518,7 +1518,7 @@ def cmd_translate(args) -> int:
 
 def _add_model_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model", default="small", help="Model preset or Hugging Face owner/model (default: small)")
-    parser.add_argument("--runtime", default=None, help="faster-whisper or mlx-audio; usually inferred from the model")
+    parser.add_argument("--runtime", default=None, help="faster-whisper, mlx-audio or freerouter-cloud; usually inferred from the model")
     parser.add_argument("--compute-type", default="int8", help="int8, int8_float16, float16 or float32 (default: int8)")
     parser.add_argument("--language", default=None, help="Language code such as en, or auto (default: auto)")
     parser.add_argument("--beam-size", type=_int_in_range(1, 20), default=5, help="1-20 (default: 5)")
@@ -1597,7 +1597,7 @@ def _json_option(parser: argparse.ArgumentParser, text: str = "Print the JSON re
 def _add_rerun_options(parser: argparse.ArgumentParser) -> None:
     """Every default is None: a setting that is not given stays as the first transcription had it."""
     parser.add_argument("--model", help="Model preset or Hugging Face owner/model")
-    parser.add_argument("--runtime", help="faster-whisper or mlx-audio")
+    parser.add_argument("--runtime", help="faster-whisper, mlx-audio or freerouter-cloud")
     parser.add_argument("--compute-type", help="int8, int8_float16, float16 or float32")
     parser.add_argument("--language", help="Language code such as en, or auto to detect it again")
     parser.add_argument("--beam-size", type=_int_in_range(1, 20), help="1-20")
