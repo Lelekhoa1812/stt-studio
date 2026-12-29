@@ -33,8 +33,8 @@ owns the next step. An item moves to Done only when the evidence named in its li
 | 7 | Hosted timestamps | The gateway returns text only, so rows are one per 100-second piece | Open until the gateway adds segments, which the contract does not promise |
 | 8 | Diarizer sub-model pins | The pipeline's config names `pyannote/segmentation-3.0` and `pyannote/wespeaker-voxceleb-resnet34-LM` without a revision, so they still float. The community-1 migration is deferred (D4) | Agent: pin with a patched config or a local copy |
 | 9 | Settings copy for voice fingerprints (S4) | `SECURITY.md` states the plaintext storage. The UI copy at the opt-in point is not written yet | Agent: copy plus Playwright check |
-| 10 | Resource limits at startup (S5, second half) | The FFmpeg version check is done (ADR 0068). No CPU, memory or disk limit check exists | Agent: decide the limits, then failing test first |
-| 11 | Engines on 8765 and 8766 still run uvicorn 0.54.0 in memory | The venv was upgraded to the lock (uvicorn 0.58.0); the running processes were not restarted | User or agent: restart the login service to pick up the lock and the new checks |
+| 10 | Resource limits at startup (S5, second half) | Decided by the user: no new limit; the existing disk check before decoding stays. Closed unless the user reopens it | None |
+| 11 | Token for the verification engine on 8766 | Restarted on 2026-12-29 with the token and the startup checks; its token is `/tmp/stt-studio-verify/api-token`. The login service on 8765 was restarted with `launchctl kickstart` and uses `data/api-token` | Agent: give the CLI and MCP the token from the file each engine uses |
 | 12 | Token limits (S1 follow-up) | A local process as the same user can read `api-token`; rotation is manual; the token panel sits in the "Vocabulary and models" column | Agent or user: decide if a Settings page is wanted |
 
 ## Verification gates (last run)

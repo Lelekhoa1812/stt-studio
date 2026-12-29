@@ -33,10 +33,11 @@ The user chose, for both checks: **refuse to start**, with a plain message that 
 - Upgrading a locked package by hand now stops the next start until the lock is regenerated or the
   pinned version is restored. That is the intent.
 - The installed venv was upgraded in place: `uvicorn` 0.54.0 to 0.58.0, with a hash-checked install
-  of the lock. Engines already running keep the old module in memory until they restart; the check
-  runs at start only.
+  of the lock. With the user's approval (no jobs running), the engines on 8765 and 8766 were restarted
+  and both logs show the two checks passing.
 - `httpx` and `pytest` (dev tools) are not in the lock. The check does not cover them.
-- Resource limits (S5, second half) are not covered by this ADR and remain open.
+- Resource limits (S5, second half): the user chose no new limit. The disk check before decoding stays
+  the only one.
 
 ## Tests
 - `backend/tests/test_ffmpeg_check.py` (12 tests): version parsing, accepted, older, unreadable, missing,
