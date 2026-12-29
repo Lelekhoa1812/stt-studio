@@ -182,6 +182,26 @@ def test_watch_folder_applies_saved_vocabulary_fixes(serve, tmp_path):
     assert (out_dir / "talk.txt").read_text(encoding="utf-8").strip() == "HELLO"
 
 
+def test_watch_folder_hints_saved_vocabulary_terms(serve, tmp_path):
+    import urllib.request
+
+    live = serve()
+    body = json.dumps({"terms": ["Kubernetes"]}).encode()
+    request = urllib.request.Request(live.url + "/api/vocabulary", data=body, method="PUT",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request) as reply:
+        assert reply.status == 200
+    watch_dir, out_dir = _folders(tmp_path)
+    shutil.copy(_make_media(tmp_path / "source.mp4", seconds=1), watch_dir / "talk.mp4")
+    watcher = _watcher(watch_dir, out_dir)
+    watcher.cycle()
+    watcher.cycle()
+    assert (out_dir / "talk.txt").exists()
+    job_calls = [kwargs for _, kwargs in live.model.calls if "initial_prompt" in kwargs]
+    assert job_calls
+    assert all("Kubernetes" in (call.get("initial_prompt") or "") for call in job_calls)
+
+
 def test_completed_sources_are_not_reprocessed_and_state_is_written_atomically(serve, tmp_path, monkeypatch):
     live = serve()
     watch_dir, out_dir = _folders(tmp_path)
