@@ -15,6 +15,7 @@ import pytest
 
 from backend.app import ModelManager
 from backend.model_catalog import _model_is_cached
+from backend import cloud_speech
 from backend.vocabulary import Vocabulary, apply
 from evaluation.wer import compare
 
@@ -160,3 +161,17 @@ def test_parakeet_long_clip_wer_with_vocabulary_fixes_is_zero(tmp_path):
     hypothesis = " ".join(str(row.get("text") or "").strip() for row in fixed).strip()
     result = compare(reference, hypothesis)
     assert result.wer == 0, result
+
+
+# Hosted models spend FreeRouter account credit, so they run only when asked for and a key is set.
+_HOSTED_OPT_IN = _OPT_IN and os.environ.get("STT_STUDIO_REAL_HOSTED") == "1" and cloud_speech.configured()
+
+
+@pytest.mark.skipif(not _HOSTED_OPT_IN,
+                    reason="opt-in: STT_STUDIO_REAL_HOSTED=1, STT_STUDIO_REAL_WHISPER=1 and a FreeRouter key")
+@pytest.mark.parametrize("model", cloud_speech.MODELS)
+def test_hosted_speech_short_clip_wer_stays_under_ten_percent(tmp_path, model):
+    wav = _wav_from_say(SHORT, tmp_path / "short.wav")
+    rows, _info = ModelManager().transcribe(wav, model=model, compute_type="native", language=None, beam_size=1,
+                                            vad_filter=False, initial_prompt=None, runtime=cloud_speech.RUNTIME_ID)
+    _assert_wer(SHORT, " ".join(str(row.get("text") or "").strip() for row in rows).strip())
