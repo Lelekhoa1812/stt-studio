@@ -306,6 +306,18 @@ def test_parakeet_job_with_a_language_hint_does_not_report_it_as_detected(monkey
     assert all("language" not in call for call in fake.calls)
 
 
+def test_parakeet_job_applies_saved_vocabulary_fixes(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, fake = _parakeet_client()
+    assert client.put("/api/vocabulary", json={"replacements": [{"from": "mlx", "to": "MLX"}]}).status_code == 200
+    job = _finished(client, _post_job(client, model=PARAKEET_MODEL, vad_filter="false").json()["id"])
+    assert job["status"] == "completed"
+    assert job["segments"][0]["text"] == "hello from MLX"
+    assert job["info"]["vocabulary_fixes"] == 1
+    assert fake.calls
+    assert all("system_prompt" not in call for call in fake.calls)
+
+
 def test_parakeet_job_with_initial_prompt_is_accepted_and_reports_it_as_ignored(monkeypatch, data_dir):
     _media_tools(monkeypatch)
     client, fake = _parakeet_client()
