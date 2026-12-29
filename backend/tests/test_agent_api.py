@@ -44,7 +44,6 @@ def _upload(client, name="talk.wav", data=b"audio bytes"):
 
 
 def _fake_ffprobe(monkeypatch, streams, duration="12.5"):
-    from backend import app as app_module
 
     body = {"format": {"duration": duration, "format_name": "mov,mp4,m4a"}, "streams": streams}
     payload = json.dumps(body).encode()

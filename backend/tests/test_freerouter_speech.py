@@ -5,8 +5,14 @@ import wave
 
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 
+from backend import app as app_module
+from backend import cloud_speech
+from backend.app import create_app
 from backend.cloud_speech import CloudSpeechError, FreeRouterSpeechAdapter
+from backend.runtimes import ModelManager
+from backend.tests.test_model_controls import _media_tools
 
 SAMPLE_RATE = 16000
 KEY = "sk-fr-speech-test-key"
@@ -100,20 +106,13 @@ def test_nothing_is_downloaded_for_a_hosted_model():
 
 
 # Through the app: hosted models are listed like any other model, need no download, and refuse a missing key.
-from fastapi.testclient import TestClient  # noqa: E402
-
-from backend import app as app_module  # noqa: E402
-
-from backend import cloud_speech  # noqa: E402
-from backend.runtimes import ModelManager  # noqa: E402
-from backend.app import create_app  # noqa: E402
-from test_transcript_warnings import _media_tools  # noqa: E402
-
 FISH = "fish/transcribe-2-pro"
 
 
 def _await_job(client, job_id, timeout=30.0):
-    """Poll until the job finishes. The shared helper waits 5 seconds, too short for a three-piece job on a busy Mac."""
+    """Poll until the job finishes. The fake gateway returns at once, so 30 seconds is a generous ceiling.
+
+    The shared helper gives up after 5 seconds; that was too tight once in about 20 runs (root cause not found)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         job = client.get(f"/api/jobs/{job_id}").json()

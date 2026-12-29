@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from backend import app as app_module
 from backend import audio_timeline, media_scan
 from backend.job_store import JobControl
 

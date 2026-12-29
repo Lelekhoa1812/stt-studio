@@ -39,7 +39,6 @@ class FakeModel:
 
 
 def mock_audio_tools(monkeypatch, duration=1.0, decode_error=False, decoded_duration=0.000125):
-    from backend import app as app_module
 
     calls = []
 
@@ -399,7 +398,6 @@ def test_remote_peer_is_rejected_even_without_origin():
 
 def test_failed_job_reports_safe_error_and_removes_temporary_upload(monkeypatch):
     calls = mock_audio_tools(monkeypatch)
-    from backend import app as app_module
     created = []
     real_mkstemp = tempfile.mkstemp
 
@@ -669,7 +667,6 @@ def test_a_filled_decode_cap_continues_with_later_parts(monkeypatch):
 
 
 def test_cut_points_prefer_a_pause_and_stay_within_the_part_limit(monkeypatch, tmp_path):
-    from backend import app as app_module
 
     def run(command, **kwargs):
         stderr = ("silence_start: 9.2\nsilence_end: 10.0 | silence_duration: 0.8\n"
@@ -911,7 +908,6 @@ class FakeMlxModel:
 
 
 def _fake_mlx_adapter(model):
-    from backend import app as app_module
 
     return _runtimes.MlxAudioAdapter(snapshot=lambda repo: f"/cache/{repo}",
                                       loader=lambda path: model,
@@ -943,7 +939,6 @@ def test_mlx_adapter_maps_language_codes_for_name_based_models():
     model = FakeMlxModel(SimpleNamespace(text="bonjour", segments=None, sentences=None, language=["French"]),
                          support_languages=["French", "English"])
     adapter = _fake_mlx_adapter(model)
-    from backend import app as app_module
 
     instance = _runtimes._MlxInstance(repository="mlx-community/Qwen3-ASR-0.6B-8bit", model=model,
                                        language_hint="names")
@@ -957,7 +952,6 @@ def test_mlx_adapter_maps_language_codes_for_name_based_models():
 def test_mlx_adapter_rejects_language_the_model_does_not_support():
     import numpy as np
     import pytest
-    from backend import app as app_module
 
     model = FakeMlxModel(support_languages=["English"])
     instance = _runtimes._MlxInstance(repository="x/y", model=model, language_hint="names")
@@ -967,7 +961,6 @@ def test_mlx_adapter_rejects_language_the_model_does_not_support():
 
 
 def test_mlx_segments_fall_back_to_plain_text_and_empty_output():
-    from backend import app as app_module
 
     assert _runtimes._mlx_rows(SimpleNamespace(text=" plain ", segments=None, sentences=None), 3.0) == [
         {"start": 0.0, "end": 3.0, "text": "plain", "avg_logprob": None, "no_speech_prob": None}]
@@ -989,7 +982,6 @@ def test_compute_type_is_normalized_for_mlx_and_validated_for_faster_whisper(mon
 
 
 def test_models_endpoint_reports_runtime_capabilities_and_hides_candidates(monkeypatch):
-    from backend import app as app_module
 
     client = TestClient(create_app(ModelManager(lambda *_: FakeModel(), adapters={
         "faster-whisper": _runtimes.FasterWhisperAdapter(lambda *_: FakeModel()),
@@ -1008,7 +1000,6 @@ def test_models_endpoint_reports_runtime_capabilities_and_hides_candidates(monke
 
 
 def test_mlx_adapter_is_only_registered_on_apple_silicon_with_package(monkeypatch):
-    from backend import app as app_module
 
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
     assert _runtimes._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
