@@ -17,6 +17,7 @@ owns the next step. An item moves to Done only when the evidence named in its li
 | Hosted speech test file: imports at the top, no `noqa` mid-file imports, docstring no longer asserts an unverified cause | `backend/tests/test_freerouter_speech.py` (12 passed; pyflakes clean) |
 | Local API token on `/api` and `/v1` (ADR 0066): token in `api-token` (0600), Bearer or HttpOnly cookie, paste-once in the browser, shown in Settings; CLI and MCP read it | `backend/tests/test_api_token.py` (13 tests), `frontend/tests/api-token.spec.ts` (2 tests) |
 | Diarizer pinned to `pyannote/speaker-diarization-3.1@84fd25912480287da0247647c3d2b4853cb3ee5d` (ADR 0067) | `backend/tests/test_diarizer_pin.py` (3 tests) |
+| Startup refuses an FFmpeg below 8.1.2 (or missing or unreadable), and refuses when installed packages differ from `backend/requirements.lock` (ADR 0068) | `backend/tests/test_ffmpeg_check.py` (12 tests), `backend/tests/test_dependency_lock.py` (8 tests); real start with a fake 8.1.1 `ffmpeg` exits with the message |
 | User decisions D1 to D4 recorded (ADR 0067): 100-second pieces kept, MCP reads any readable path (accepted risk), token pasted once, community-1 deferred | ADR 0067, `takeover.md` section 2 |
 
 ## Open
@@ -32,15 +33,15 @@ owns the next step. An item moves to Done only when the evidence named in its li
 | 7 | Hosted timestamps | The gateway returns text only, so rows are one per 100-second piece | Open until the gateway adds segments, which the contract does not promise |
 | 8 | Diarizer sub-model pins | The pipeline's config names `pyannote/segmentation-3.0` and `pyannote/wespeaker-voxceleb-resnet34-LM` without a revision, so they still float. The community-1 migration is deferred (D4) | Agent: pin with a patched config or a local copy |
 | 9 | Settings copy for voice fingerprints (S4) | `SECURITY.md` states the plaintext storage. The UI copy at the opt-in point is not written yet | Agent: copy plus Playwright check |
-| 10 | FFmpeg version check at startup (S5) | No startup check exists. FFmpeg 8.1.2 is installed | Agent: failing test first |
-| 11 | Dependency lock file (R2) | `backend/requirements.txt` has floors only | Agent: lock with hashes |
+| 10 | Resource limits at startup (S5, second half) | The FFmpeg version check is done (ADR 0068). No CPU, memory or disk limit check exists | Agent: decide the limits, then failing test first |
+| 11 | Engines on 8765 and 8766 still run uvicorn 0.54.0 in memory | The venv was upgraded to the lock (uvicorn 0.58.0); the running processes were not restarted | User or agent: restart the login service to pick up the lock and the new checks |
 | 12 | Token limits (S1 follow-up) | A local process as the same user can read `api-token`; rotation is manual; the token panel sits in the "Vocabulary and models" column | Agent or user: decide if a Settings page is wanted |
 
 ## Verification gates (last run)
 
 Run every command from the repository root unless noted. Run the backend suite alone, not in a background chain.
 
-- Backend: `backend/.venv/bin/python -m pytest -q` (949 passed, 20 skipped)
+- Backend: `backend/.venv/bin/python -m pytest -q` (969 passed, 20 skipped)
 - Lint: `PYTHONPATH=/tmp/pyflakes-lib python3 -m pyflakes backend/*.py backend/tests/*.py scripts/*.py $(git ls-files 'evaluation/*.py')` (34 findings left: all pytest fixture re-exports, a deliberate idiom; `# noqa` does not silence pyflakes)
 - Frontend typecheck: `cd frontend && ./node_modules/.bin/tsc --noEmit -p .` and `./node_modules/.bin/tsc -p tsconfig.tests.json --noEmit`
 - Frontend build: `cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build`

@@ -35,6 +35,22 @@ def data_dir(tmp_path, monkeypatch):
     return path
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_startup_checks: run the FFmpeg and package-lock startup checks for real")
+
+
+@pytest.fixture(autouse=True)
+def startup_checks_pass(request, monkeypatch):
+    """Most tests start the app many times and fake `subprocess` or the packages; they should not depend on the
+    FFmpeg on this Mac or its package versions. The modules that test those two checks opt out with
+    `pytestmark = pytest.mark.real_startup_checks`."""
+    if request.node.get_closest_marker("real_startup_checks"):
+        return
+    from backend import dependency_lock, ffmpeg_check
+    monkeypatch.setattr(ffmpeg_check, "check", lambda *args, **kwargs: "8.1.2")
+    monkeypatch.setattr(dependency_lock, "check", lambda *args, **kwargs: 0)
+
+
 @pytest.fixture(autouse=True)
 def fresh_nim_cooldowns():
     from backend import nim

@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 
 # Unused here, but tests patch these standard modules through backend.app.
 
-from backend import api_token, audio_timeline, diarization, exporters, instance_lock, nim, transcript_checks, vocabulary
+from backend import api_token, audio_timeline, dependency_lock, diarization, exporters, ffmpeg_check, instance_lock, nim, transcript_checks, vocabulary
 # The moved names are imported here so that callers and tests keep finding them on backend.app.
 from backend.history_routes import register_history_routes, retention_loop
 from backend.web_ui import register_web_ui
@@ -170,6 +170,11 @@ def _bearer(request: Request) -> str | None:
 def create_app(manager: ModelManager | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # An old FFmpeg or drifted packages refuse the start, before the instance lock is taken; the message says how to fix it.
+        # uvicorn sets its own loggers to INFO, so these lines show in the server's startup output.
+        startup_log = logging.getLogger("uvicorn.error")
+        startup_log.info("FFmpeg %s accepted (needs %s or newer)", ffmpeg_check.check(), ffmpeg_check.MINIMUM_TEXT)
+        startup_log.info("%d locked packages match backend/requirements.lock", dependency_lock.check())
         # Restart recovery and temp cleanup run when the server starts, never when this module is imported.
         owner, lock = instance_lock.claim(api.state.store.data_dir)
         expiry = None

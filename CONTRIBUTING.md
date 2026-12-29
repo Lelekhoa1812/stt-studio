@@ -14,7 +14,8 @@ The backend uses FastAPI and `faster-whisper`:
 
 ```sh
 python3.12 -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements-dev.txt
+backend/.venv/bin/python -m pip install --require-hashes -r backend/requirements.lock
+backend/.venv/bin/python -m pip install -r backend/requirements-dev.txt
 backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
 ```
 

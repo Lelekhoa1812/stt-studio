@@ -6,17 +6,17 @@ The default is `small` with `int8` compute on CPU, which keeps the first downloa
 
 ## Run
 
-From the repository root, install the backend requirements and start the server bound to loopback:
+From the repository root, install the locked backend requirements and start the server bound to loopback. `backend/requirements.lock` pins every runtime package with its hashes; install from it, not from the looser `requirements.txt` floors:
 
 ```sh
 python3 -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements.txt
+backend/.venv/bin/python -m pip install --require-hashes -r backend/requirements.lock
 backend/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
 ```
 
 The API only listens on localhost in this command and rejects non-loopback client connections and non-loopback `Host` headers. Mutating requests carrying an `Origin` header are accepted only from localhost origins; no broad CORS policy is enabled. Health and model status snapshots stay responsive while the inference worker loads or runs a model. Treat local callers as trusted because the service can download and run model files and consume CPU and disk space. Upload files are limited to 2 GiB by default (`WHISPER_MAX_UPLOAD_BYTES`), `WHISPER_MAX_AUDIO_SECONDS` (default 7,200) is the decode part size, and one queued or running transcription is allowed (`WHISPER_MAX_ACTIVE_JOBS`). Longer recordings are transcribed in parts. Before FastAPI parses multipart data, the request body is capped at the file limit plus 1 MiB for boundaries, headers, and form fields; change that allowance with `WHISPER_MULTIPART_OVERHEAD_BYTES` if needed. The route separately checks the exact uploaded file size. This cap is enforced from both `Content-Length` and streamed body chunks when that header is absent or inaccurate.
 
-The server requires both `ffprobe` and `ffmpeg`. It probes duration before decoding or loading a model and rejects invalid media. Recordings longer than `WHISPER_MAX_AUDIO_SECONDS` are decoded and transcribed in parts. ffmpeg writes 16 kHz mono float PCM to a temporary disk file that is read through a NumPy memory map, avoiding an in-memory PCM copy and unbounded captured stdout. Each part's output is capped at five seconds beyond the configured part size, then the decoded sample count is checked so an inaccurate probe cannot silently truncate a long recording. The temporary PCM is removed after success or failure. The part size also bounds faster-whisper's in-memory spectrogram work; a two-hour part can still require several gigabytes of RAM during feature extraction. Lower `WHISPER_MAX_AUDIO_SECONDS` on machines with less memory. The server checks available disk space before decoding.
+The server requires both `ffprobe` and `ffmpeg`, and it refuses to start unless `ffmpeg` is 8.1.2 or newer (the patched release) or when the installed packages differ from `requirements.lock`. Each refusal prints the fix: `brew upgrade ffmpeg`, or the `pip install --require-hashes -r backend/requirements.lock` command. The server prints the FFmpeg version and the number of matched packages at startup. It probes duration before decoding or loading a model and rejects invalid media. Recordings longer than `WHISPER_MAX_AUDIO_SECONDS` are decoded and transcribed in parts. ffmpeg writes 16 kHz mono float PCM to a temporary disk file that is read through a NumPy memory map, avoiding an in-memory PCM copy and unbounded captured stdout. Each part's output is capped at five seconds beyond the configured part size, then the decoded sample count is checked so an inaccurate probe cannot silently truncate a long recording. The temporary PCM is removed after success or failure. The part size also bounds faster-whisper's in-memory spectrogram work; a two-hour part can still require several gigabytes of RAM during feature extraction. Lower `WHISPER_MAX_AUDIO_SECONDS` on machines with less memory. The server checks available disk space before decoding.
 
 ## API
 
@@ -107,6 +107,7 @@ The opt-in real call is `STT_STUDIO_REAL_NIM=1 python -m pytest backend/tests/te
 ## Tests
 
 ```sh
+python3 -m pip install --require-hashes -r backend/requirements.lock
 python3 -m pip install -r backend/requirements-dev.txt
 python3 -m pytest backend/tests
 ```

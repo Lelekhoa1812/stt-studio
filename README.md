@@ -61,7 +61,7 @@ To start the services manually, run the backend from the repository root:
 
 ```sh
 python3.12 -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements.txt
+backend/.venv/bin/python -m pip install --require-hashes -r backend/requirements.lock
 backend/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
 ```
 
@@ -158,6 +158,7 @@ Keep recordings, transcripts, logs, model weights, and virtual environments out 
 Run the backend suite with:
 
 ```sh
+python -m pip install --require-hashes -r backend/requirements.lock
 python -m pip install -r backend/requirements-dev.txt
 python -m pytest backend/tests
 ```
