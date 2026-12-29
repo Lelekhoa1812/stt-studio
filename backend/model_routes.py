@@ -77,6 +77,8 @@ def register_model_routes(api: FastAPI, deps: ModelDeps) -> None:
         """Every catalog entry with whether its files are cached and how many bytes they take on disk."""
         models = []
         for model in deps.catalog:
+            if model["capabilities"].get("hosted"):
+                continue  # hosted models keep nothing on this Mac, so they have no cache to list
             try:
                 folder = deps.cache_folder(model["repository"])
             except ValueError:

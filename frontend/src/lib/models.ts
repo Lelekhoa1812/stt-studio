@@ -1,4 +1,4 @@
-export type ModelCapabilities = { computeTypes?: boolean; beamSize?: boolean; vad?: boolean; initialPrompt?: boolean; languageHint?: string; timedSegments?: boolean; translation?: boolean }
+export type ModelCapabilities = { computeTypes?: boolean; beamSize?: boolean; vad?: boolean; initialPrompt?: boolean; languageHint?: string; timedSegments?: boolean; translation?: boolean; hosted?: boolean; approximateTimes?: boolean }
 export type Model = { id: string; name: string; description?: string; loaded?: boolean; cached?: boolean; size?: string; family?: string; publisher?: string; family_publisher?: string; publisher_slug?: string; publisher_url?: string; source_url?: string; license?: string; runtime?: string; languages?: string; capabilities?: ModelCapabilities }
 
 export const REPOSITORY_ID = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/

@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from backend.cloud_speech import HOSTED_FAMILY, HOSTED_MODELS, HOSTED_NOTE, RUNTIME_ID
 from backend.job_store import _file_size
 from backend.live_config import live
 
@@ -24,6 +25,9 @@ RUNTIME_CAPABILITIES: dict[str, dict[str, Any]] = {
                        "initialPrompt": True, "languageHint": "codes", "timedSegments": True},
     "mlx-audio": {"computeTypes": False, "beamSize": False, "vad": False,
                   "initialPrompt": False, "languageHint": "auto", "timedSegments": False},
+    # Hosted through FreeRouter: no local weights, times per ~100-second piece, no diarization.
+    "freerouter-cloud": {"computeTypes": False, "beamSize": False, "vad": False, "initialPrompt": False,
+                         "languageHint": "auto", "timedSegments": False, "approximateTimes": True, "hosted": True},
 }
 # MLX-Audio language models expect English names; map the UI's ISO codes to them.
 MLX_LANGUAGE_NAMES = {
@@ -88,7 +92,25 @@ def _load_model_catalog() -> tuple[dict[str, Any], ...]:
     return tuple(rows)
 
 
-MODEL_CATALOG = _load_model_catalog()
+def _hosted_rows() -> tuple[dict[str, Any], ...]:
+    """The FreeRouter-hosted speech models, in the same row shape as the source-linked families."""
+    rows = []
+    for hosted in HOSTED_MODELS:
+        rows.append({"id": hosted["id"], "name": hosted["label"], "family": HOSTED_FAMILY, "size": None,
+                     "repository": hosted["id"], "languages": None, "description": HOSTED_NOTE,
+                     "publisher": hosted["publisher"], "publisher_slug": None, "publisher_url": hosted["publisher_url"],
+                     "family_publisher": None, "source_url": hosted["publisher_url"], "license": None,
+                     "runtime": RUNTIME_ID, "runtime_status": "supported", "supported": True,
+                     "capabilities": {**model_capabilities(RUNTIME_ID), "translation": False},
+                     "controls": {"language": False, "vad": False, "beamSize": False, "initialPrompt": False,
+                                  "wordTimestamps": False, "diarization": False, "hotwords": False,
+                                  "translation": False},
+                     "emits": {"segments": True, "wordTimestamps": False, "detectedLanguage": False},
+                     "cancellation": True})
+    return tuple(rows)
+
+
+MODEL_CATALOG = (*_load_model_catalog(), *_hosted_rows())
 MODEL_CATALOG_BY_ID = {model["id"]: model for model in MODEL_CATALOG}
 MODEL_ALIASES = {"large-v3-turbo": "dropbox-dash/faster-whisper-large-v3-turbo"}
 KNOWN_MODELS = {model["id"] for model in MODEL_CATALOG} | set(MODEL_ALIASES)

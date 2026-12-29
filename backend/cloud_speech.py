@@ -16,7 +16,17 @@ import numpy as np
 
 from backend import nim
 
-MODELS = ("fish/transcribe-2-pro", "elevenlabs/scribe_v2")
+RUNTIME_ID = "freerouter-cloud"
+HOSTED_FAMILY = "FreeRouter hosted speech"
+HOSTED_NOTE = "Sent through the FreeRouter gateway; nothing is downloaded. Audio leaves this Mac for the provider."
+# The gateway's explicit model IDs. The publisher is the company that runs the model.
+HOSTED_MODELS = (
+    {"id": "fish/transcribe-2-pro", "label": "Fish Transcribe 2 Pro", "publisher": "Fish Audio",
+     "publisher_url": "https://fish.audio"},
+    {"id": "elevenlabs/scribe_v2", "label": "ElevenLabs Scribe v2", "publisher": "ElevenLabs",
+     "publisher_url": "https://elevenlabs.io"},
+)
+MODELS = tuple(hosted["id"] for hosted in HOSTED_MODELS)
 SAMPLE_RATE = 16000
 PIECE_SECONDS = 100.0  # 16 kHz 16-bit mono is 3.2 MB per piece, under the gateway's 4 MiB limit
 TIMEOUT_SECONDS = 300
@@ -100,10 +110,16 @@ class _Hosted:
 
     def __init__(self, model: str):
         self.model = model
+        self.repository = model
+
+
+def configured() -> bool:
+    """True when a FreeRouter key is available. The app refuses hosted models without one, before any upload."""
+    return bool(_default_key())
 
 
 class FreeRouterSpeechAdapter:
-    runtime_id = "freerouter-cloud"
+    runtime_id = RUNTIME_ID
     device = "cloud"
 
     def __init__(self, post: Callable[[str, bytes, str | None, str], dict[str, Any]] = post_transcription,
@@ -113,6 +129,9 @@ class FreeRouterSpeechAdapter:
 
     def download(self, model: str) -> None:
         del model  # hosted models have nothing to download
+
+    def warmup(self, instance: _Hosted) -> None:
+        del instance  # nothing to warm: the provider is already running
 
     def missing(self, model: str) -> bool:
         del model

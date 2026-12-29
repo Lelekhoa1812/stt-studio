@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from backend import diarization, known_speakers
+from backend import cloud_speech, diarization, known_speakers
 from backend.job_store import DEFAULT_BEAM_SIZE, Job
 from backend.live_config import live
 from backend.model_catalog import (COMPUTE_TYPES, KNOWN_MODELS, MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID,
@@ -252,6 +252,8 @@ def _validate_model_settings(model: str, compute_type: str, beam_size: int, runt
         available_runtimes = {FasterWhisperAdapter.runtime_id}
     if runtime not in available_runtimes:
         raise HTTPException(422, f"Inference runtime is not installed: {runtime}")
+    if runtime == cloud_speech.RUNTIME_ID and not cloud_speech.configured():
+        raise HTTPException(422, cloud_speech.NO_KEY_REASON)
     capabilities = model_capabilities(runtime, catalog_model.get("capabilities") if catalog_model else None)
     if capabilities["computeTypes"]:
         if compute_type not in COMPUTE_TYPES:

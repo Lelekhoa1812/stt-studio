@@ -19,6 +19,7 @@ from backend.live_config import live
 from backend.media import (DecodeFailed, NoSamples, _PCM_RATE, _bounded_decode_command, _decode, _find_cut_points,
                            _map_pcm, _part_decode_command, _part_overlap, _part_spans, _pcm_directory,
                            _probe_audio_duration, _require_decode_space)
+from backend.cloud_speech import FreeRouterSpeechAdapter
 from backend.model_catalog import (MLX_LANGUAGE_CODES, MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID,
                                    _model_is_cached, model_capabilities)
 
@@ -265,7 +266,6 @@ class _MlxInstance:
     uses_prompt: bool = False  # Qwen3-ASR accepts a vocabulary hint as its system prompt
 
 
-from backend.cloud_speech import CloudSpeechError, FreeRouterSpeechAdapter  # noqa: E402  (re-exported)
 
 
 class MlxAudioAdapter:
@@ -429,6 +429,7 @@ def _default_adapters(factory: Callable[[str, str], Any]) -> dict[str, Inference
     adapters: dict[str, InferenceAdapter] = {FasterWhisperAdapter.runtime_id: FasterWhisperAdapter(factory)}
     if _mlx_audio_available():
         adapters[MlxAudioAdapter.runtime_id] = MlxAudioAdapter()
+    adapters[FreeRouterSpeechAdapter.runtime_id] = FreeRouterSpeechAdapter()
     return adapters
 
 

@@ -1,12 +1,12 @@
 """FreeRouter cloud speech-to-text: long audio goes up in pieces, times are approximate, and no key leaks."""
 import io
+import time
 import wave
 
 import numpy as np
 import pytest
 
-from backend import runtimes
-from backend.runtimes import FreeRouterSpeechAdapter
+from backend.cloud_speech import CloudSpeechError, FreeRouterSpeechAdapter
 
 SAMPLE_RATE = 16000
 KEY = "sk-fr-speech-test-key"
@@ -76,7 +76,7 @@ def test_cancelling_between_pieces_stops_before_the_next_upload():
 
 def test_no_key_is_a_clear_refusal_that_names_the_variable_only():
     adapter = FreeRouterSpeechAdapter(post=lambda *a: pytest.fail("no call without a key"), key=lambda: None)
-    with pytest.raises(runtimes.CloudSpeechError) as info:
+    with pytest.raises(CloudSpeechError) as info:
         adapter.transcribe(adapter.load("fish/transcribe-2-pro", "int8"), _audio(5.0), language=None,
                            beam_size=1, vad_filter=False, initial_prompt=None)
     assert "FREEROUTER_API_KEY" in str(info.value) and KEY not in str(info.value)
@@ -84,10 +84,10 @@ def test_no_key_is_a_clear_refusal_that_names_the_variable_only():
 
 def test_a_refused_key_is_reported_without_the_key_or_the_body():
     def refused(model, body, language, key):
-        raise runtimes.CloudSpeechError(401, f"FreeRouter refused the key (HTTP 401)")
+        raise CloudSpeechError(401, "FreeRouter refused the key (HTTP 401)")
 
     adapter = FreeRouterSpeechAdapter(post=refused, key=lambda: KEY)
-    with pytest.raises(runtimes.CloudSpeechError) as info:
+    with pytest.raises(CloudSpeechError) as info:
         adapter.transcribe(adapter.load("fish/transcribe-2-pro", "int8"), _audio(5.0), language=None,
                            beam_size=1, vad_filter=False, initial_prompt=None)
     assert "HTTP 401" in str(info.value) and KEY not in str(info.value)
@@ -97,3 +97,82 @@ def test_nothing_is_downloaded_for_a_hosted_model():
     adapter = FreeRouterSpeechAdapter(post=Gateway([]), key=lambda: KEY)
     assert adapter.missing("fish/transcribe-2-pro") is False
     adapter.download("fish/transcribe-2-pro")  # must not raise or fetch anything
+
+
+# Through the app: hosted models are listed like any other model, need no download, and refuse a missing key.
+from fastapi.testclient import TestClient  # noqa: E402
+
+from backend import app as app_module  # noqa: E402
+
+from backend import cloud_speech  # noqa: E402
+from backend.runtimes import ModelManager  # noqa: E402
+from backend.app import create_app  # noqa: E402
+from test_transcript_warnings import _media_tools  # noqa: E402
+
+FISH = "fish/transcribe-2-pro"
+
+
+def _await_job(client, job_id, timeout=30.0):
+    """Poll until the job finishes. The shared helper waits 5 seconds, too short for a three-piece job on a busy Mac."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["status"] in {"completed", "failed"}:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not finish within {timeout} seconds")
+
+
+@pytest.fixture
+def real_client(data_dir, monkeypatch):
+    """The app with its default runtimes, so the hosted adapter is registered exactly as in production."""
+    monkeypatch.setattr(app_module, "_require_audio", lambda *a, **k: None)
+    return TestClient(create_app(ModelManager()), base_url="http://127.0.0.1", client=("127.0.0.1", 5000))
+
+
+def test_hosted_models_are_listed_as_freerouter_speech_and_never_as_downloads(real_client):
+    client = real_client
+    body = client.get("/api/models").json()
+    rows = {row["id"]: row for row in body["models"]}
+    assert rows[FISH]["runtime"] == "freerouter-cloud" and rows[FISH]["cached"] is False
+    assert rows[FISH]["capabilities"]["hosted"] is True and rows[FISH]["capabilities"]["approximateTimes"] is True
+    assert rows[FISH]["size"] is None and rows[FISH]["license"] is None
+    assert "elevenlabs/scribe_v2" in rows and "freerouter-cloud" in body["runtimes"]
+    cache_ids = [entry["id"] for entry in client.get("/api/models/cache").json()["models"]]
+    assert FISH not in cache_ids and "elevenlabs/scribe_v2" not in cache_ids
+
+
+def test_a_hosted_model_is_refused_before_any_upload_when_no_key_is_set(real_client, monkeypatch):
+    monkeypatch.setattr(cloud_speech, "_default_key", lambda: None)
+    response = real_client.post("/api/jobs", files={"file": ("talk.wav", b"sound")}, data={"model": FISH})
+    assert response.status_code == 422
+    assert "FREEROUTER_API_KEY" in response.json()["detail"]
+
+
+def test_a_hosted_job_sends_each_piece_and_labels_the_times_as_approximate(monkeypatch, data_dir):
+    sent = []
+
+    def post(model, body, language, key):
+        sent.append((model, key))
+        return {"text": f"piece {len(sent)}"}
+
+    monkeypatch.setattr(cloud_speech, "_default_key", lambda: "sk-fr-test")
+    _media_tools(monkeypatch, duration=250.0)
+    adapter = FreeRouterSpeechAdapter(post=post, key=lambda: "sk-fr-test")
+    app_client = TestClient(create_app(ModelManager(adapters={"freerouter-cloud": adapter})),
+                            base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
+    job_id = app_client.post("/api/jobs", files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                             data={"model": FISH}).json()["id"]
+    job = _await_job(app_client, job_id)
+
+    assert job["status"] == "completed" and job["model"] == FISH
+    assert sent == [(FISH, "sk-fr-test")] * 3
+    assert [segment["text"] for segment in job["segments"]] == ["piece 1", "piece 2", "piece 3"]
+    assert "approximate_times" in [warning["code"] for warning in job["info"]["warnings"]]
+
+
+def test_live_captions_refuse_a_hosted_model_so_no_piece_is_uploaded(real_client, monkeypatch):
+    monkeypatch.setattr(cloud_speech, "_default_key", lambda: "sk-fr-test")
+    response = real_client.post("/api/live", files={"file": ("piece.wav", b"sound")}, data={"model": FISH})
+    assert response.status_code == 422
+    assert "local model" in response.json()["detail"]

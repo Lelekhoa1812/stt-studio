@@ -624,7 +624,8 @@ def test_model_cache_lists_every_catalog_entry_with_cached_flag_and_bytes(monkey
     client = _whisper_client()
     body = client.get("/api/models/cache").json()
     ids = [entry["id"] for entry in body["models"]]
-    assert ids == [model["id"] for model in app_module.MODEL_CATALOG]
+    # Hosted models keep nothing on this Mac, so only the downloadable catalog is listed here.
+    assert ids == [model["id"] for model in app_module.MODEL_CATALOG if not model["capabilities"].get("hosted")]
     assert len(ids) == len(set(ids)) == 26
     entries = {entry["id"]: entry for entry in body["models"]}
     assert entries["small"] == {"id": "small", "cached": True, "sizeBytes": 100}

@@ -157,7 +157,7 @@ def test_health_model_list_and_load_warmup(monkeypatch):
     models = client.get("/api/models").json()
     assert models["default_model"] == "small"
     assert "int8" in models["compute_types"]
-    assert models["runtimes"] == ["faster-whisper"]
+    assert models["runtimes"] == ["faster-whisper", "freerouter-cloud"]  # hosted speech is always registered
     catalog = {entry["id"]: entry for entry in models["models"]}
     assert catalog["large-v3"]["family"] == "Whisper"
     assert catalog["Systran/faster-distil-whisper-large-v3"]["family"] == "Distil-Whisper"
@@ -1005,15 +1005,15 @@ def test_mlx_adapter_is_only_registered_on_apple_silicon_with_package(monkeypatc
     from backend import app as app_module
 
     monkeypatch.setattr(app_module.platform, "machine", lambda: "x86_64")
-    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper"}
+    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
     monkeypatch.setattr(app_module.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(app_module.sys, "platform", "darwin")
     monkeypatch.setattr(app_module.importlib.util, "find_spec", lambda name: None)
-    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper"}
+    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
     monkeypatch.setattr(app_module.importlib.util, "find_spec", lambda name: object())
-    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "mlx-audio"}
+    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "mlx-audio", "freerouter-cloud"}
     monkeypatch.setenv("WHISPER_DISABLE_MLX", "1")
-    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper"}
+    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
 
 
 class PausingModel:

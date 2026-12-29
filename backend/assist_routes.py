@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from backend import exporters, nim, vocabulary
 from backend.job_store import StorageError
 from backend.transcript_digest import transcript_digest
+from backend import cloud_speech
 from backend.model_catalog import MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID, accepts_prompt
 from backend.request_checks import _spoken_language
 
@@ -79,6 +80,9 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
         runtimes = set(getattr(api.state.models, "adapters", {"faster-whisper": None}))
         runtime, compute_type = deps.validate_model_settings(model, compute_type, 1, runtime,
                                                              available_runtimes=runtimes)
+        if runtime == cloud_speech.RUNTIME_ID:
+            # A caption repeats every few seconds, so a hosted model would upload the recording again and again.
+            raise HTTPException(422, "Live captions run on a local model. Choose a local model to caption while recording.")
         language = deps.normalize_language(language)
         deps.require_model_language(model, runtime, language)
         language = _spoken_language(model, language)

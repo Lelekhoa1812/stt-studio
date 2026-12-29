@@ -561,6 +561,26 @@ test('shows the model size and a first-download notice only for models that are 
   await expect(page.getByText('First use downloads')).toHaveCount(0)
 })
 
+test('a FreeRouter-hosted speech model names its provider and has no download or load control', async ({ page }) => {
+  const whisper = (id: string, name: string, extra: Record<string, unknown>) => ({ id, name, family: 'Whisper', runtime: 'faster-whisper',
+    capabilities: { computeTypes: true, beamSize: true, vad: true, initialPrompt: true, languageHint: 'codes' }, ...extra })
+  await page.route('**/api/models', route => route.fulfill({
+    json: { default_model: 'base', compute_types: ['int8'], loaded_models: [], models: [
+      whisper('base', 'Base', { size: '150 MB', cached: true }),
+      { id: 'fish/transcribe-2-pro', name: 'Fish Transcribe 2 Pro', family: 'FreeRouter hosted speech', runtime: 'freerouter-cloud',
+        publisher: 'Fish Audio', source_url: 'https://fish.audio', size: null, cached: false,
+        capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: false, languageHint: 'auto', hosted: true, approximateTimes: true } },
+    ] },
+  }))
+  await page.goto('/')
+  await page.getByRole('combobox', { name: /^Model/ }).selectOption('fish/transcribe-2-pro')
+  await expect(page.getByText('Hosted by FreeRouter · nothing to download')).toBeVisible()
+  await expect(page.locator('.model-provenance').getByText('Fish Audio via FreeRouter', { exact: true })).toBeVisible()
+  await expect(page.locator('.model-provenance').getByText('Size unknown')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Load and warm model/ })).toHaveCount(0)
+  await expect(page.getByText('First use downloads')).toHaveCount(0)
+})
+
 test('MLX single-file and batch requests omit the Whisper-only fields', async ({ page }) => {
   await page.route('**/api/models', route => route.fulfill({
     json: { default_model: 'small', compute_types: ['int8'], loaded_models: [], models: [
