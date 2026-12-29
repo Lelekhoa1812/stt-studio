@@ -149,6 +149,16 @@ def test_a_rerun_uses_the_first_settings_unless_told_otherwise(client):
         "base", None, 3, "int8")
 
 
+def test_a_rerun_hints_saved_vocabulary_terms(client):
+    kept = submit(client, keep_audio="true")
+    assert client.put("/api/vocabulary", json={"terms": ["Kubernetes"]}).status_code == 200
+    response = client.post(f"/api/jobs/{kept['id']}/rerun")
+    assert response.status_code == 202, response.text
+    job = client.get(f"/api/jobs/{response.json()['id']}", params={"wait": 10}).json()
+    assert job["status"] == "completed"
+    assert client.app.state.models.calls[-1]["initial_prompt"] == "Kubernetes"
+
+
 def _wav(seconds):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as out:
