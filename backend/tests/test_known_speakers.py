@@ -1,5 +1,6 @@
 """Recognise known speakers: off by default, matching, deletion, and fingerprints never leaving the database."""
 import io
+import logging
 import zipfile
 
 import pytest
@@ -113,3 +114,16 @@ def test_a_name_already_given_is_not_replaced_and_the_list_is_capped(client, mon
     full = client.post("/api/known-speakers", json={"job_id": "j", "label": "Speaker 1", "name": "New"})
     assert full.status_code == 409 and "at most" in full.json()["detail"].lower()
     assert client.delete("/api/known-speakers").json()["speakers"] == [] and stored(client, "j") == {}
+
+
+def test_fingerprint_values_never_reach_the_log(client, monkeypatch, caplog):
+    """The fingerprint is biometric data: not in responses, exports, backups (above) and not in any log line."""
+    caplog.set_level(logging.DEBUG)
+    client.app.state.store.set_setting(known_speakers.ENABLED_KEY, True)
+    secret = [0.31415926535, 0.27182818284, 0.14142135623]
+    diarized_job(client, "log1", [secret], monkeypatch)
+    assert client.post("/api/known-speakers", json={"job_id": "log1", "label": "Speaker 1", "name": "Dana"}).status_code == 200
+    diarized_job(client, "log2", [secret], monkeypatch)  # recognition runs here and logs whatever it logs
+    assert stored(client, "log2")
+    for value in ("0.31415926535", "0.27182818284", "0.14142135623"):
+        assert value not in caplog.text
