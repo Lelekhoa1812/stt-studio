@@ -40,7 +40,7 @@ If that fails, start it from the repository root:
 
 ```sh
 ./scripts/start.sh                                            # engine + web UI at http://127.0.0.1:8765
-backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5   # backend only
+backend/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5   # backend only
 ```
 
 `ffmpeg` and `ffprobe` must be on `PATH` (the CLI also needs them to plan chunking).

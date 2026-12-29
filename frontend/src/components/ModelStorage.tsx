@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Check, HardDrive, LoaderCircle, PackageMinus, Trash2, X } from 'lucide-react'
+import { Check, HardDrive, ListFilter, LoaderCircle, PackageMinus, Trash2, X } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
 import { fetchQuick } from '../requestTimeout'
@@ -126,7 +126,7 @@ export function ModelStorage({ models, online, busy, onChanged }: { models: Cata
           {entries.length > 0 && !showAll && !entries.some(entry => entry.cached) && <p className="field-hint">No models downloaded yet. The first transcription downloads the one you choose.</p>}
           {!entries.length && !loadError && <p className="field-hint">No models in the catalog.</p>}
           {entries.length > 0 && <div className="model-storage-foot"><span>{entries.filter(entry => entry.cached).length} of {entries.length} cached</span><span>{fmtModelSize(cachedTotal)} used</span></div>}
-          <div className="model-storage-actions">{entries.some(entry => !entry.cached) && <button type="button" className="text-button" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>{showAll ? 'Show downloaded only' : `Show all ${entries.length} models`}</button>}<button type="button" className="button-secondary" onClick={() => { setUnloadError(''); setUnloadOpen(true) }} disabled={busy}><PackageMinus size={14}/> Unload models</button></div>
+          <div className="model-storage-actions">{entries.some(entry => !entry.cached) && <button type="button" className="button-secondary icon-only" aria-expanded={showAll} aria-label={showAll ? 'Show downloaded only' : `Show all ${entries.length} models`} title={showAll ? 'Show downloaded only' : `Show all ${entries.length} models`} onClick={() => setShowAll(value => !value)}><ListFilter size={15}/></button>}<button type="button" className="button-secondary icon-only" onClick={() => { setUnloadError(''); setUnloadOpen(true) }} disabled={busy} aria-label="Unload models" title="Unload models from memory"><PackageMinus size={15}/></button></div>
         </>}
     <Modal open={Boolean(target)} title="Delete downloaded model?" onClose={closeDelete}>
       <p className="dialog-copy">The downloaded files for “{targetName}” will be removed from this Mac. Other models are not affected. You can download it again later from Hugging Face.</p>

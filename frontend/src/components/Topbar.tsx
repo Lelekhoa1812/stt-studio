@@ -13,17 +13,17 @@ export function Topbar({ docs, projects, workspaceFilename, hasFile, locked, onI
   const saveLabel = projectId?'Save changes':'Save project'
   return <header className="topbar"><div className="breadcrumb"><span className="crumb-root">{historyOpen ? 'History' : 'Workspace'} <span>/</span> </span><strong>{title}</strong></div>
     {!historyOpen&&<div className="top-actions">
-      <button className="top-action" onClick={projects.openLibrary} disabled={disabled} aria-label="Open project" title="Open project">
-        <FolderOpen size={15}/><span>Open project</span>
+      <button className="top-action icon-only" onClick={projects.openLibrary} disabled={disabled} aria-label="Open project" title="Open project">
+        <FolderOpen size={16}/>
       </button>
-      <button className="top-action" onClick={onImport} disabled={disabled} aria-label="Import project file" title="Import project file">
-        <Upload size={15}/><span>Import file</span>
+      <button className="top-action icon-only" onClick={onImport} disabled={disabled} aria-label="Import project file" title="Import project file">
+        <Upload size={16}/>
       </button>
-      <button className="top-action" onClick={projects.exportProjectFile} disabled={!hasFile||disabled} aria-label="Download project file" title="Download project file">
-        <Download size={15}/><span>Download file</span>
+      <button className="top-action icon-only" onClick={projects.exportProjectFile} disabled={!hasFile||disabled} aria-label="Download project file" title="Download project file">
+        <Download size={16}/>
       </button>
-      <button className="top-action save-action" onClick={projects.beginSave} disabled={!hasFile||disabled} aria-label={saveLabel} title={saveLabel}>
-        <Save size={15}/><span>{saveLabel}</span>
+      <button className="top-action save-action icon-only" onClick={projects.beginSave} disabled={!hasFile||disabled} aria-label={saveLabel} title={saveLabel}>
+        <Save size={16}/>
       </button>
     </div>}
   </header>

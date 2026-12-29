@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { ChevronDown, LoaderCircle, UserRoundCheck } from 'lucide-react'
+import { Check, ChevronDown, LoaderCircle, Trash2, UserRoundCheck, UserRoundX } from 'lucide-react'
 import { Modal } from '@/components/Modal'
 import { api, sendJson } from '@/lib/api'
 import { readableError } from '@/lib/errors'
@@ -66,7 +66,7 @@ export function KnownSpeakers({ online }: { online: boolean }) {
             {!state.speakers.length && <p className="field-hint">None yet. Transcribe with “Label speakers”, name a speaker, then choose “Remember this voice”.</p>}
             <ul className="vocabulary-rules">{state.speakers.map(person => <SavedVoice key={person.id} person={person} busy={busy} onForget={() => forget(person)}
               onRename={name => run(() => api<State>(`/api/known-speakers/${encodeURIComponent(person.id)}`, sendJson('PATCH', { name })), `Renamed to ${name}.`)}/>)}</ul>
-            {state.speakers.length > 0 && <button type="button" className="text-button" disabled={busy} onClick={forgetAll}>Forget all voices</button>}
+            {state.speakers.length > 0 && <button type="button" className="button-secondary icon-only" disabled={busy} onClick={forgetAll} aria-label="Forget all voices" title="Forget all voices"><Trash2 size={15}/></button>}
           </section>}
           {error && !pending && <div className="dialog-error" role="alert">{error}</div>}
         </>}
@@ -94,8 +94,8 @@ function SavedVoice({ person, busy, onRename, onForget }: { person: Person; busy
   return <li>
     <form className="vocabulary-form" onSubmit={submit}>
       <input aria-label={`Saved name ${person.name}`} value={name} maxLength={80} onChange={e => setName(e.target.value)}/>
-      <button type="submit" className="button-secondary" aria-label={`Rename ${person.name}`} disabled={!name.trim() || name.trim() === person.name}>Rename</button>
-      <button type="button" className="button-secondary" aria-label={`Forget ${person.name}`} disabled={busy} onClick={onForget}>Forget</button>
+      <button type="submit" className="button-secondary icon-only" aria-label={`Rename ${person.name}`} title="Save the new name" disabled={!name.trim() || name.trim() === person.name}><Check size={15}/></button>
+      <button type="button" className="button-secondary icon-only" aria-label={`Forget ${person.name}`} title="Forget this voice" disabled={busy} onClick={onForget}><UserRoundX size={15}/></button>
     </form>
   </li>
 }

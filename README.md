@@ -2,7 +2,17 @@
 
 STT Studio is an early-stage local speech-to-text workspace for Mac. It combines a FastAPI service running `faster-whisper` (and optionally `mlx-audio` on Apple Silicon) with a Vite/React interface. Select an audio file, choose a model and transcription settings, run a local job, then review, edit, search, copy, or export the transcript. It is a development project, not a packaged or production-ready application.
 
-The interface supports drag-and-drop or file browsing, audio playback with a waveform timeline (click or drag to seek), model loading and warmup, language and compute settings, vocabulary hints, job status, editable timestamped segments, search with find and replace across segments, and TXT, SRT, VTT, JSON, Word and Markdown export. Long lines in SRT and VTT are wrapped to two lines of 42 characters (21 for Chinese, Japanese and Thai), and a long segment becomes several cues that share its time. You can also record with the microphone and transcribe the recording like any other file, split or merge lines, undo and redo, change the playback speed, and have the transcript follow the audio. The interface follows the system light or dark setting. The model and language you chose last are remembered in this browser. History says when kept recordings use more than 5 GB or the disk is nearly full. Keyboard shortcuts: Space plays or pauses, J or ArrowLeft and L or ArrowRight seek 5 seconds, ArrowUp and ArrowDown move the active segment, Cmd/Ctrl+F focuses search, Escape clears the search when focus is outside a text field, Cmd/Ctrl+Enter starts a transcription, Cmd/Ctrl+Z undoes an edit (Shift+Cmd/Ctrl+Z or Ctrl+Y redoes it), and ? (or the Keyboard shortcuts link at the foot of the page) lists them all. Single keys work outside text fields, and seeking needs audio. Edits are saved to the local database shortly after you type, the engine's original stays available to restore, and edits that could not be saved are offered again after a reload. Reloading the page during a transcription reconnects to it. History searches file names, speaker names and transcript text, and its transcripts can be edited, exported and used with the AI modes. Whisper models offer about 100 languages, and the multilingual ones can translate speech to English on this Mac. Batches retry only their failed files, keep a history you can delete from, and the model storage panel deletes cached models. AI summary and action-item requests can be cancelled.
+## Screenshots
+
+The screenshots show synthetic demo content, made on this Mac: a three-speaker product meeting transcribed with the `small` model, and a two-voice interview transcribed with Parakeet. The AI summary, action items and Spanish translation come from NVIDIA NIM, using the transcript text only.
+
+![The transcription workspace at 1440 px: audio, run settings and an empty transcript panel](docs/screenshots/workspace.png)
+
+![A saved meeting transcript with named speakers, tags, a folder, speaker samples and editable lines](docs/screenshots/history-transcript.png)
+
+![Saved action items with owners and token counts, and a saved Spanish translation with export buttons](docs/screenshots/ai-and-translation.png)
+
+The interface supports drag-and-drop or file browsing, audio playback with a waveform timeline (click or drag to seek), model loading and warmup, language and compute settings, vocabulary hints, job status, editable timestamped segments, search with find and replace across segments, and TXT, SRT, VTT, JSON, Word and Markdown export. Long lines in SRT and VTT are wrapped to two lines of 42 characters (21 for Chinese, Japanese and Thai), and a long segment becomes several cues that share its time. You can also record with the microphone and transcribe the recording like any other file, split or merge lines, undo and redo, change the playback speed, and have the transcript follow the audio. The interface follows the system light or dark setting. The model and language you chose last are remembered in this browser. History says when kept recordings use more than 5 GB or the disk is nearly full. Keyboard shortcuts: Space plays or pauses, J or ArrowLeft and L or ArrowRight seek 5 seconds, ArrowUp and ArrowDown move the active segment, Cmd/Ctrl+F focuses search, Escape clears the search when focus is outside a text field, Cmd/Ctrl+Enter starts a transcription, Cmd/Ctrl+Z undoes an edit (Shift+Cmd/Ctrl+Z or Ctrl+Y redoes it), and ? (or the keyboard icon at the foot of the page) lists them all. Single keys work outside text fields, and seeking needs audio. Edits are saved to the local database shortly after you type, the engine's original stays available to restore, and edits that could not be saved are offered again after a reload. Reloading the page during a transcription reconnects to it. History searches file names, speaker names and transcript text, and its transcripts can be edited, exported and used with the AI modes. Whisper models offer about 100 languages, and the multilingual ones can translate speech to English on this Mac. Batches retry only their failed files, keep a history you can delete from, and the model storage panel deletes cached models and unloads resident ones. Loading, unloading and deleting a model are refused while a live caption runs, and are disabled while you record. AI summary and action-item requests can be cancelled.
 
 In History and the run settings you can also:
 
@@ -20,7 +30,10 @@ In History and the run settings you can also:
 - **Vocabulary and fixes:** save names and terms as a hint to faster-whisper models and Qwen3-ASR, and replacements that rewrite finished text. Korean and other spaced scripts match whole words, and a Korean particle after the word is kept. The unfixed text can be restored.
 - **Live captions:** tick "Show captions while recording" for a rough preview made on this Mac. The transcript is still made from the whole recording. Qwen3-ASR captions say that their times are approximate.
 - **Text so far in batches:** open the running file to read what has been transcribed.
-- **Translate a transcript:** choose a language on a finished transcript, then copy the result or download it as SRT, VTT or TXT. The transcript text goes to NVIDIA NIM when you ask. A failed translation offers Retry translation.
+- **Translate a transcript:** choose a language on a finished transcript, then copy the result or download it as SRT, VTT or TXT. The transcript text goes to NVIDIA NIM when you ask. A failed translation offers Retry translation, and a pending one can be cancelled.
+- **Summaries, tasks and names with quotes:** Recap + quotes, Tasks + quotes and Suggest names return items that cite transcript segments. Each quote is checked word for word against the transcript; items that cannot be checked are dropped and counted. Each item has a play-from-timestamp button, and a suggested name can be applied to a speaker in one click.
+- **AI results you can trust and keep:** a result shows the NIM token counts when they are reported, can be regenerated or copied, and stays with the transcript until you delete it. A pending AI request can be cancelled, which asks the server to stop it.
+- **Speakers:** each speaker has up to three samples to hear, and "Same person as" merges two voices into one name. Names appear in exports and in History search.
 
 The runnable catalog includes Whisper size/language variants, compatible Distil-Whisper conversions, and, on Apple Silicon when `mlx-audio` is installed, Parakeet TDT 0.6B v3 (timed sentences, 25 European languages; the workspace warns when the saved default is outside that set) and Qwen3-ASR 0.6B 8-bit (approximate times); custom CTranslate2 Whisper repositories are supported too. Other ASR families are documented as adapter candidates and are not presented as runnable yet. You can explicitly save and reopen projects in the browser, including their audio, edited transcript, and settings, or export a portable `.sttproj` file. With faster-whisper and Qwen3-ASR, segments and measured progress appear while a job runs.
 
@@ -49,7 +62,7 @@ To start the services manually, run the backend from the repository root:
 ```sh
 python3.12 -m venv backend/.venv
 backend/.venv/bin/pip install -r backend/requirements.txt
-backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
+backend/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
 ```
 
 Then, in a second terminal, install and start the frontend with `cd frontend && npm ci && npm run dev`. Open the local URL printed by Vite. Its development proxy sends `/api` requests to the backend on port 8765.
@@ -86,6 +99,16 @@ It serves transcriptions, translations into English and the model list. It uses 
 | `batches list [--limit 1-200] [--offset N] [--json]`, `batches delete BATCH_ID [--json]` | List stored batches, or delete a finished batch and its jobs |
 | `ai summary JOB_ID [--json]`, `ai action-items JOB_ID [--json]` | Summary or action items for a finished job via NVIDIA NIM (sends transcript text only) |
 | `storage [--json]` | Count stored jobs and batches and show disk use |
+| `job rerun JOB_ID [--model ...]` | Transcribe a kept recording again as a new job; the original transcript stays |
+| `import FILE... [--folder NAME]` | Add `.srt`, `.vtt` or `.txt` files to History as transcripts without audio |
+| `folders list`, `folders set`, `folders clear`, `folders rename` | List folders, file jobs in one, take them out, or rename a folder and everything under it |
+| `tags list`, `tags set` | Every tag in use with its job count, or replace the tags of one job |
+| `retention show`, `retention set` | Show or set how many days kept recordings last (`off` keeps them) |
+| `backup [-o FILE] [--include-audio]`, `restore FILE` | Save History as a zip file, or add a backup's jobs (existing ones are kept) |
+| `vocabulary show`, `add-term`, `add-fix`, `remove`, `clear` | Saved terms and text fixes used by new transcriptions |
+| `voices show`, `on`, `off`, `remember`, `rename` | Known speakers. Opt-in, because stored voice fingerprints are biometric data |
+| `translate JOB_ID LANGUAGE` | Translate a finished transcript via NVIDIA NIM (sends transcript text, never audio) |
+| `unload` | Free resident models and accelerator memory |
 | `models cache list [--json]`, `models cache delete MODEL_ID [--json]` | List cached model weights, or delete one catalog model |
 | `status`, `capabilities`, `models`, `load [MODEL] [--compute-type] [--runtime]`, `unload`, `probe FILE...` | Service health, limits, model list, model load/unload, and media inspection |
 
@@ -110,6 +133,11 @@ To transcribe recordings as they land in a folder, run `scripts/watch_folder.py 
 ```
 
 Transcripts the agent reads go to whatever model your agent uses, which may be a cloud service.
+
+## Meeting bot (experimental)
+
+`scripts/meeting_bot.py join LINK --i-have-consent` joins a Google Meet, Microsoft Teams or Zoom web link as a named guest in a local Chromium, records the meeting audio from inside the page, and logs who the page shows as speaking. Recording needs every participant's consent: the bot is named as a recorder and posts a notice in the chat, and the command refuses to run without `--i-have-consent`. Transcribe the recording with `--diarize`, then `meeting_bot.py name` renames the `Speaker N` labels from the speaking log. It needs `pip install playwright` and a Chromium (`playwright install chromium`). Its selectors are verified only against a mock page, so real-platform joins are untested.
+
 
 ## Privacy and data handling
 
@@ -157,6 +185,8 @@ npm run typecheck
 npx playwright install chromium
 npm run test:e2e
 ```
+
+The browser suite includes a check that every icon-only control has an accessible name, a tooltip and an icon, so icon buttons stay usable with a screen reader.
 
 An offline word error rate evaluator and calibration guidance are available in [evaluation/README.md](evaluation/README.md). A local opt-in check, `STT_STUDIO_REAL_WHISPER=1 python -m pytest backend/tests/test_real_wer.py`, transcribes synthesized speech with the cached small model and, when present, the cached Parakeet and Qwen models, and asserts WER at or under 10 percent. The same check also asserts that a vocabulary hint keeps the long clip at or under 3 percent for small and Qwen, and that saved fixes bring the Parakeet long clip to WER 0. CI stays offline and skips that check.
 

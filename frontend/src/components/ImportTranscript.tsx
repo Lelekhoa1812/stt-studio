@@ -29,9 +29,9 @@ export function ImportTranscript({ folder, onImported, onError }: Props) {
     setBusy(false); onError(failed.join(' ')); onImported(done)
   }
   return <>
-    <button type="button" className="button-secondary" aria-disabled={busy} onClick={() => { if (!busy) picker.current?.click() }}
-      title="Add an .srt, .vtt or .txt file as a saved transcript">
-      {busy ? <LoaderCircle size={14} className="spin"/> : <FileUp size={14}/>} {busy ? 'Importing…' : 'Import transcript'}
+    <button type="button" className="button-secondary icon-only" aria-disabled={busy} onClick={() => { if (!busy) picker.current?.click() }}
+      aria-label={busy ? 'Importing transcript' : 'Import transcript'} title="Import a .srt, .vtt or .txt file as a saved transcript">
+      {busy ? <LoaderCircle size={14} className="spin"/> : <FileUp size={14}/>}
     </button>
     <input ref={picker} type="file" accept=".srt,.vtt,.txt" multiple hidden aria-label="Transcript files to import" onChange={e => void choose(e)}/>
   </>

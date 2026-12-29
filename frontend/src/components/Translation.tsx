@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Copy, Download, Languages, LoaderCircle, RefreshCw } from 'lucide-react'
+import { ChevronDown, Copy, Download, Languages, LoaderCircle, RefreshCw, X } from 'lucide-react'
 import { usageLine, type AiSupport } from '@/components/AiModes'
 import { api, responseError, saveBlob, sendJson } from '@/lib/api'
 import { prettyError, type Job } from '@/lib/jobs'
@@ -128,7 +128,7 @@ export function Translation({ job, rows, names, languages, support, filename, do
         </select><ChevronDown size={15}/></span>
         <button type="button" className="button-secondary" aria-describedby="translation-notice" onClick={() => void translate()}
           disabled={!language || !codes.includes(language) || Boolean(sending) || !support.available}>{result ? 'Translate again' : 'Translate'}</button>
-        {sending && <button type="button" className="button-secondary" onClick={cancelTranslation}>Cancel translation</button>}
+        {sending && <button type="button" className="button-secondary icon-only" onClick={cancelTranslation} aria-label="Cancel translation" title="Cancel translation"><X size={15}/></button>}
       </div>
       {blocked && <p className="ai-hint">{blocked}</p>}
       <p className="field-hint translation-status" role="status">{sending ? <><LoaderCircle size={12} className="spin"/> Translating into {nameOf(sending)}. This can take a few minutes. {elapsed}s elapsed.</> : notice}</p>
@@ -143,7 +143,7 @@ export function Translation({ job, rows, names, languages, support, filename, do
         <ol className="translation-lines" tabIndex={0} aria-label="Translated lines">{translated.map((line, index) =>
           <li key={index}><span className="translation-time">{untimed(rows) ? index + 1 : timecode(line.start)}</span><span dir="auto" lang={language}>{line.speaker && <strong>{line.speaker}: </strong>}{line.text}</span></li>)}</ol>
         <div className="ai-result-actions">
-          <button type="button" className="button-secondary" onClick={() => void copy()}><Copy size={14}/> Copy translation</button>
+          <button type="button" className="button-secondary icon-only" onClick={() => void copy()} aria-label="Copy translation" title="Copy translation"><Copy size={14}/></button>
           {FORMATS.filter(([format]) => format === 'txt' || !untimed(rows)).map(([format, label]) => <button key={format} type="button" className="button-secondary" onClick={() => void download(format)} aria-label={`Download translation as ${label}`}><Download size={14}/> {label}</button>)}
         </div>
         {tokens && <p className="field-hint">{tokens}</p>}

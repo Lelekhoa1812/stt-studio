@@ -1,5 +1,5 @@
 import type { ChangeEvent } from 'react'
-import { FileAudio2, Upload, X } from 'lucide-react'
+import { Download, FileAudio2, Upload, X } from 'lucide-react'
 import { AudioPlayer } from '@/components/AudioPlayer'
 import { Recorder } from '@/components/Recorder'
 import { Waveform } from '@/components/Waveform'
@@ -48,7 +48,7 @@ export function SourcePanel({ source, isProcessing, mediaCaps, player, filename,
     {heldRecording&&<div className="alert held-recording" role="group" aria-label="Unused recording">
       <div><strong>Recording not used yet</strong><span>{heldRecording.name}</span><span>Use or discard it before recording again.</span></div>
       <button type="button" className="button-secondary" onClick={()=>source.selectFile(heldRecording)} disabled={locked}>Use it</button>
-      <button type="button" className="button-secondary" onClick={()=>saveBlob(heldRecording,heldRecording.name)}>Download</button>
+      <button type="button" className="button-secondary icon-only" onClick={()=>saveBlob(heldRecording,heldRecording.name)} aria-label="Download" title="Download the recording"><Download size={15}/></button>
       <button type="button" className="button-secondary" onClick={e=>{thenFocus(e.currentTarget,'record-button');source.setHeldRecording(null)}}>Discard</button>
     </div>}
     {player.src&&<AudioPlayer player={player} name={filename}/>}

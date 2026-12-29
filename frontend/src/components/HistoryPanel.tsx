@@ -312,7 +312,7 @@ export function HistoryPanel({ activeFolder, onFiled, online, activeId, activeHa
         <option value="">All folders</option>
         {folders.map(item => <option key={item.folder} value={item.folder}>{item.folder} ({item.count})</option>)}
       </select><ChevronDown size={15}/></span>}
-      {folder && <button type="button" className="button-secondary" onClick={() => setRenameOpen(true)}><Pencil size={14}/> Rename folder</button>}
+      {folder && <button type="button" className="button-secondary icon-only" onClick={() => setRenameOpen(true)} aria-label="Rename folder" title="Rename folder"><Pencil size={14}/></button>}
       {!selecting && <ImportTranscript folder={folder} onImported={imported} onError={setImportError}/>}
       {(tags.length > 0 || tag) && <span className="select-wrap tag-filter"><select aria-label="Filter by tag" value={tag} onChange={e => chooseTag(e.target.value)}>
         <option value="">All tags</option>

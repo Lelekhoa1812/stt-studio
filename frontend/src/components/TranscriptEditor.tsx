@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type RefObject } from 'react'
-import { Check, CloudOff, HardDrive, LocateFixed, Redo2, Replace, Search, Undo2, X } from 'lucide-react'
+import { Check, CloudOff, HardDrive, LocateFixed, Redo2, Replace, RotateCcw, Search, Undo2, X } from 'lucide-react'
 import { SegmentList, type SegmentActions } from '@/components/SegmentList'
 import { SpeakerNames } from '@/components/SpeakerNames'
 import { mergeWithNext, splitSegment, untimed, type Segment } from '@/lib/transcript'
@@ -61,6 +61,6 @@ export function TranscriptEditor({ transcript, filtered, query, onQuery, searchR
     {transcript.saveState === 'conflict' && <div className="alert error-alert editor-alert" role="alert"><div><strong>This transcript was changed in another window.</strong><span>Your edits here are not saved yet. Choose which version to keep.</span></div><button type="button" className="button-secondary" onClick={onReload}>Load the other version</button><button type="button" className="button-secondary" onClick={transcript.overwrite}>Keep my edits</button></div>}
     {labels.length > 0 && !busy && <SpeakerNames rows={rows} labels={labels} names={names} unsaved={namesUnsaved} playable={playable} onRename={onRename} onPlay={playAt} voiceJobId={voiceJobId} recognised={recognisedNames}/>}
     <SegmentList numbers={numbers} rows={filtered} lastId={rows[rows.length - 1]?.id} labels={labels} names={names} playingId={playingId} selectedId={selectedId} follow={follow} editable={editable} playable={playable} actions={actions}/>
-    <div className="transcript-foot"><span><Check size={14}/> Edits apply to exports{onRestore && <button type="button" className="text-button" onClick={onRestore}>Restore the original</button>}</span>{onRestore && Boolean(vocabularyFixes) && <span className="vocabulary-fixes">{vocabularyFixes === 1 ? '1 fix' : `${vocabularyFixes} fixes`} from your vocabulary applied when transcribed</span>}<span aria-live={/^(failed|gone)$/.test(transcript.saveState) ? 'polite' : 'off'}>{/^(clean|saved)$/.test(transcript.saveState) ? <HardDrive size={14}/> : <CloudOff size={14}/>}{storageText}</span></div>
+    <div className="transcript-foot"><span><Check size={14}/> Edits apply to exports{onRestore && <button type="button" className="icon-button icon-only" onClick={onRestore} aria-label="Restore the original" title="Restore the original"><RotateCcw size={14}/></button>}</span>{onRestore && Boolean(vocabularyFixes) && <span className="vocabulary-fixes">{vocabularyFixes === 1 ? '1 fix' : `${vocabularyFixes} fixes`} from your vocabulary applied when transcribed</span>}<span aria-live={/^(failed|gone)$/.test(transcript.saveState) ? 'polite' : 'off'}>{/^(clean|saved)$/.test(transcript.saveState) ? <HardDrive size={14}/> : <CloudOff size={14}/>}{storageText}</span></div>
   </div>
 }

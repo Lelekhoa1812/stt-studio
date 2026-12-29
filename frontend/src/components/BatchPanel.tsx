@@ -345,13 +345,13 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
             })}
           </ol>
           <div className="batch-actions">
-            {!batch.done && <button type="button" className="button-secondary" onClick={cancelBatch}><X size={13}/> Cancel remaining</button>}
+            {!batch.done && <button type="button" className="button-secondary icon-only" onClick={cancelBatch} aria-label="Cancel remaining" title="Cancel the remaining files"><X size={14}/></button>}
             {completed > 0 && EXPORTS.map(([format, label]) => <a key={format} className="button-secondary" href={`/api/batches/${encodeURIComponent(batch.id)}/export?format=${format}`} download><Download size={13}/> {label}</a>)}
             {batch.done && failedIndexes.length > 0 && (allFailedHeld
               ? <button type="button" className="button-primary" onClick={retryFailed} disabled={submitting || disabled}><AudioLines size={14}/> Retry failed ({failedIndexes.length})</button>
               : <>
                   <p className="field-hint">Select the failed files again to retry.</p>
-                  <button type="button" className="button-secondary" onClick={() => retryInputRef.current?.click()} disabled={submitting || disabled}><Upload size={13}/> Choose failed files</button>
+                  <button type="button" className="button-secondary icon-only" onClick={() => retryInputRef.current?.click()} disabled={submitting || disabled} aria-label="Choose failed files" title="Choose failed files"><Upload size={14}/></button>
                   <input ref={retryInputRef} type="file" multiple accept={fileAcceptAttribute(mediaCaps)} hidden aria-label="Failed batch files"
                     onChange={(e: ChangeEvent<HTMLInputElement>) => { attachFailed(e.target.files); e.target.value = '' }}/>
                 </>)}

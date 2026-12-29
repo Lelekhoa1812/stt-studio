@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Volume2 } from 'lucide-react'
 import { api, sendJson } from '@/lib/api'
 import { readableError } from '@/lib/errors'
 import { useJobVoices, voicesChanged } from '@/lib/knownSpeakers'
@@ -24,7 +25,7 @@ export function SpeakerNames({ rows, labels, names, unsaved, playable, onRename,
     <div className="speaker-name-grid">{labels.map(label => <div className="speaker-name-field" key={label}>
       <span>{label}</span>
       <input aria-label={`Name for ${label}`} value={names[label] ?? ''} placeholder={label} maxLength={MAX_SPEAKER_NAME} onChange={e => onRename(label, e.target.value)}/>
-      {playable && <span className="voice-samples" role="group" aria-label={`Hear ${label}`}>{voiceSamples(rows, label).map((sample, index) => <button key={sample.id} type="button" className="button-secondary" onClick={() => onPlay(sample.start)} aria-label={`Hear ${label}, sample ${index + 1}, from ${timecode(sample.start)}`}>Hear {index + 1}</button>)}</span>}
+      {playable && <span className="voice-samples" role="group" aria-label={`Hear ${label}`}>{voiceSamples(rows, label).map((sample, index) => <button key={sample.id} type="button" className="button-secondary icon-only" onClick={() => onPlay(sample.start)} aria-label={`Hear ${label}, sample ${index + 1}, from ${timecode(sample.start)}`} title={`Play sample ${index + 1} of ${label}`}><Volume2 size={14}/></button>)}</span>}
       {labels.length > 1 && <select aria-label={`Same person as, for ${label}`} value="" onChange={e => { if (e.target.value) onRename(label, speakerDisplayName(e.target.value, names)) }}><option value="">Same person as…</option>{labels.filter(other => other !== label).map(other => <option key={other} value={other}>{speakerDisplayName(other, names)}</option>)}</select>}
       {recognised?.[label] && names[label] === recognised[label]
         ? <span className="voice-note">Recognised from a saved voice, so check it. <button type="button" className="text-button" aria-label={`Undo the recognised name for ${label}`}

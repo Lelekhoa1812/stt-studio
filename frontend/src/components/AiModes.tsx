@@ -63,13 +63,13 @@ function AiModesPanel({ support, ready, empty, mode, result, stale, pending, err
     </div>
     {hint && <p className="ai-hint">{hint}</p>}
     {mode !== 'off' && (pending
-      ? <div className="ai-status"><span role="status" className="ai-status-text"><LoaderCircle size={15} className="spin"/> Generating {TITLES[mode].toLowerCase()}. This can take a few minutes. {elapsed}s elapsed.</span><button type="button" className="button-secondary" onClick={cancel}><X size={13}/> Cancel</button></div>
+      ? <div className="ai-status"><span role="status" className="ai-status-text"><LoaderCircle size={15} className="spin"/> Generating {TITLES[mode].toLowerCase()}. This can take a few minutes. {elapsed}s elapsed.</span><button type="button" className="button-secondary icon-only" onClick={cancel} aria-label="Cancel" title="Cancel this AI request"><X size={14}/></button></div>
       : error
         ? <div className="ai-error" role="alert"><div><strong>{TITLES[mode]} could not be generated.</strong><span>{error}</span></div><button type="button" className="button-secondary" onClick={onRun} disabled={!enabled}><RefreshCw size={14}/> Retry</button></div>
         : result
           ? <section className="ai-result" aria-label={`${TITLES[mode]} result`}>
               {stale && <div className="alert" role="status"><div><strong>The transcript has changed since this was written.</strong><span>Regenerate to match the current text. Quotes and timestamps may not line up until you do.</span></div></div>}
-              <div className="ai-result-head"><h3>{TITLES[mode]}</h3><div className="ai-result-actions"><button type="button" className="button-secondary" onClick={onRun} disabled={!enabled}><RefreshCw size={14}/> Regenerate</button><button type="button" className="button-secondary" onClick={() => onCopy(result.text)}><Copy size={14}/> Copy AI result</button></div></div>
+              <div className="ai-result-head"><h3>{TITLES[mode]}</h3><div className="ai-result-actions"><button type="button" className="button-secondary icon-only" onClick={onRun} disabled={!enabled} aria-label="Regenerate" title="Regenerate this result"><RefreshCw size={14}/></button><button type="button" className="button-secondary icon-only" onClick={() => onCopy(result.text)} aria-label="Copy AI result" title="Copy AI result"><Copy size={14}/></button></div></div>
               {safeItems(result.items)
                 ? <>
                     <ol className="ai-items">{safeItems(result.items)!.map((item, index) => {

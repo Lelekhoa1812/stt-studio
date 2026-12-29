@@ -14,7 +14,7 @@ test('the custom repository input is labelled and can add a model', async ({ pag
   await expect(input).toBeVisible()
 
   await input.fill('team/custom-whisper')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'Add custom model' }).click()
   await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('team/custom-whisper')
 })
 

@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { X } from 'lucide-react'
+import { Plus, X } from 'lucide-react'
 import { api, sendJson } from '@/lib/api'
 import { readableError } from '@/lib/errors'
 
@@ -31,7 +31,7 @@ export function TagEditor({ jobId, tags, onSaved }: { jobId: string; tags: strin
     </ul>}
     <form onSubmit={add}>
       <input ref={input} aria-label="Add a tag" placeholder="Add a tag…" value={draft} maxLength={MAX_LENGTH} onChange={e => setDraft(e.target.value)}/>
-      <button type="submit" className="button-secondary" disabled={!draft.trim()} aria-disabled={saving}>Add tag</button>
+      <button type="submit" className="button-secondary icon-only" disabled={!draft.trim()} aria-disabled={saving} aria-label="Add tag" title="Add tag"><Plus size={15}/></button>
     </form>
     {error && <p className="subtle-error" role="alert">{error}</p>}
   </div>

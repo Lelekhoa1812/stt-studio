@@ -44,7 +44,7 @@ do not expose the port.
 ## Start the server
 
 ```sh
-backend/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
+backend/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765 --timeout-graceful-shutdown 5
 ```
 
 `./scripts/dev.sh` starts this backend plus the Vite UI. `ffmpeg` and `ffprobe` are required.

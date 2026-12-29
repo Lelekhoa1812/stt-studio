@@ -332,7 +332,7 @@ test('shows the curated model family catalog and warms a custom CTranslate2 mode
   await expect(page.getByText('distil-whisper', { exact: true })).toBeVisible()
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
   await page.getByPlaceholder('owner/model (CTranslate2 Whisper)').fill('team/custom-whisper')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'Add custom model' }).click()
   await page.getByRole('button', { name: /Load and warm model/ }).click()
   await expect(page.getByText('Model is ready on this Mac.')).toBeVisible()
   expect(selected).toBe('team/custom-whisper')
@@ -365,7 +365,7 @@ test('remembers a custom model after a reload', async ({ page }) => {
   await page.goto('/')
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
   await page.getByPlaceholder('owner/model (CTranslate2 Whisper)').fill('team/custom-whisper')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'Add custom model' }).click()
   await page.reload()
   await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('team/custom-whisper')
   // Damaged or hostile storage falls back to the default.
@@ -386,7 +386,7 @@ test('keeps a custom model selected and listed after the 15 second model refresh
   await page.goto('/')
   await page.locator('summary').filter({ hasText: 'Advanced options' }).click()
   await page.getByPlaceholder('owner/model (CTranslate2 Whisper)').fill('team/custom-whisper')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'Add custom model' }).click()
   await expect(page.getByRole('combobox', { name: /^Model/ })).toHaveValue('team/custom-whisper')
 
   const before = modelRequests

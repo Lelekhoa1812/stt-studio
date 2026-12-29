@@ -1,5 +1,5 @@
 import { type ChangeEvent, useRef, useState } from 'react'
-import { ShieldCheck } from 'lucide-react'
+import { Keyboard, ShieldCheck } from 'lucide-react'
 import type { AiSupport } from '@/components/AiModes'
 import { BatchPanel } from '@/components/BatchPanel'
 import { ConfigPanel } from '@/components/ConfigPanel'
@@ -167,7 +167,7 @@ export default function App() {
             speakerSupport={effectiveSpeakerSupport} labelSpeakers={labelSpeakers} onLabelSpeakersChange={setLabelSpeakers}
             onRunningChange={run.setBatchRunning} mediaCaps={mediaCaps} maxBatchFiles={engine.maxBatchFiles}/>
         </div>
-        <footer className="app-footer"><span><ShieldCheck size={14}/> Your audio never leaves this Mac</span><button type="button" className="text-button shortcuts-button" onClick={()=>setHelpOpen(true)}>Keyboard shortcuts</button><span>STT Studio</span></footer>
+        <footer className="app-footer"><span><ShieldCheck size={14}/> Your audio never leaves this Mac</span><button type="button" className="icon-button icon-only shortcuts-button" onClick={()=>setHelpOpen(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (press ?)"><Keyboard size={15}/></button><span>STT Studio</span></footer>
       </div>
     </main>
     <input ref={importRef} type="file" accept={PROJECT_FILE_EXTENSION} hidden aria-label="Project file to import"
