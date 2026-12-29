@@ -71,12 +71,15 @@ def load(store: Any) -> Vocabulary:
 
 
 def hint(vocabulary: Vocabulary, prompt: str | None, limit: int) -> str | None:
-    """The request's own hint followed by as many saved terms as fit."""
+    """The request's own hint followed by as many saved terms as fit, in saved order.
+
+    A term that does not fit is skipped, so one long term cannot hide the shorter ones after it.
+    """
     text = (prompt or "").strip()
     for term in vocabulary.terms:
         longer = f"{text}, {term}" if text else term
         if len(longer) > limit:
-            break
+            continue
         text = longer
     return text or None
 
