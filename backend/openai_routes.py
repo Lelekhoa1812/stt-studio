@@ -23,7 +23,6 @@ from starlette.datastructures import UploadFile
 
 from backend import exporters, vocabulary
 from backend.job_store import JobCancelled, StorageError
-from backend.model_catalog import MODEL_ALIASES, MODEL_CATALOG_BY_ID
 from backend.transcript_checks import APPROXIMATE_TIMES_WARNING
 from backend.model_catalog import MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID, accepts_prompt
 from backend.request_checks import LIVE_CAPTION_BUSY, live_caption_running
