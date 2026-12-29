@@ -16,5 +16,6 @@ Please do not publish recordings, transcripts, model files, credentials, or expl
 - Transcripts, edits, speaker names and AI results are stored unencrypted in the local SQLite database until you delete them. A backup file downloaded from History holds the same text, and the recordings if you include them, also unencrypted.
 - The optional AI modes send transcript text, never audio, to NVIDIA NIM, and only when a mode is chosen.
 - The model may be downloaded on first use; check your environment's network policy before doing so.
-- The API does not implement authentication or network service protections. Bind it to `127.0.0.1` and do not expose it to untrusted networks.
+- The API needs a local token (`api-token` in the data folder, mode 0600; see ADR 0066). Without it every `/api` and `/v1` request gets `401`. The token does not protect against code running as the same user. Bind the API to `127.0.0.1` and do not expose it to untrusted networks.
+- Transcripts, recordings and backups are stored unencrypted in the data folder, and so are voice fingerprints when speaker recognition is on. Rely on FileVault for encryption at rest.
 - Treat source audio and generated transcripts as sensitive. The repository ignore rules exclude common recordings, outputs, logs, model caches, and local environments, but verify `git status` before sharing changes.

@@ -11,14 +11,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 # Unused here, but tests patch these standard modules through backend.app.
 
-from backend import audio_timeline, diarization, exporters, instance_lock, nim, transcript_checks, vocabulary
+from backend import api_token, audio_timeline, diarization, exporters, instance_lock, nim, transcript_checks, vocabulary
 # The moved names are imported here so that callers and tests keep finding them on backend.app.
 from backend.history_routes import register_history_routes, retention_loop
 from backend.web_ui import register_web_ui
@@ -87,6 +87,9 @@ MODEL_CACHE = Path(os.environ.get("WHISPER_MODEL_CACHE", str(Path(__file__).pare
 API_ENDPOINTS = (
     {"method": "GET", "path": "/api/capabilities", "purpose": "Limits, accepted formats, runtimes and this endpoint list"},
     {"method": "GET", "path": "/api/health", "purpose": "Service status, active jobs, loaded models"},
+    {"method": "GET", "path": "/api/session", "purpose": "Whether this browser holds the API token. Open to every local caller"},
+    {"method": "POST", "path": "/api/session", "purpose": "Paste the API token once; sets the HttpOnly cookie the web app uses"},
+    {"method": "GET", "path": "/api/session/token", "purpose": "The API token, for Settings. Needs the token"},
     {"method": "GET", "path": "/api/models", "purpose": "Runnable models, cache state, runtimes"},
     {"method": "POST", "path": "/api/models/load", "purpose": "Download (if needed), load and warm a model"},
     {"method": "POST", "path": "/api/models/unload", "purpose": "Release resident models and accelerator memory"},
@@ -159,6 +162,11 @@ def find_job_in(api: FastAPI) -> Callable[[str], Job | None]:
     return find_job
 
 
+def _bearer(request: Request) -> str | None:
+    header = request.headers.get("authorization", "")
+    return header[7:].strip() if header.lower().startswith("bearer ") else None
+
+
 def create_app(manager: ModelManager | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -179,7 +187,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
             lock.close()
 
     api = FastAPI(title="STT Studio Local API", version="1.0.0", lifespan=lifespan)
-    api.add_middleware(LocalAndBoundedUploadMiddleware)
+    token = api_token.load_or_create(_data_dir())
+    api.add_middleware(LocalAndBoundedUploadMiddleware, api_token=token)
     api.state.models = manager or ModelManager()
     # Jobs still queued or running live here; finished jobs are read back from the store.
     api.state.jobs = {}
@@ -562,6 +571,26 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         spoken_language=_spoken_language, public_error=_public_error, model_is_cached=_model_is_cached,
         catalog=MODEL_CATALOG, default_model=DEFAULT_MODEL, max_active_jobs=MAX_ACTIVE_JOBS,
         max_prompt_chars=MAX_INITIAL_PROMPT_CHARS))
+
+    @api.get("/api/session")
+    def session_status(request: Request):
+        """Whether this browser holds the token. Open, because the web app asks before it shows anything."""
+        return {"authorised": api_token.matches(request.cookies.get(api_token.COOKIE), token)
+                or api_token.matches(_bearer(request), token)}
+
+    @api.post("/api/session")
+    def session_paste(body: dict, response: Response):
+        """Paste the token once. The HttpOnly cookie that follows is what the page uses from then on."""
+        candidate = body.get("token") if isinstance(body, dict) else None
+        if not api_token.matches(candidate if isinstance(candidate, str) else None, token):
+            raise HTTPException(401, "That is not the API token. Copy it from the launcher terminal or Settings.")
+        response.set_cookie(api_token.COOKIE, token, httponly=True, samesite="strict", path="/")
+        return {"authorised": True}
+
+    @api.get("/api/session/token")
+    def session_token():
+        """The token itself, for Settings. The middleware only lets an authorised browser or client reach this."""
+        return {"token": token}
 
     @api.get("/api/storage")
     def storage():

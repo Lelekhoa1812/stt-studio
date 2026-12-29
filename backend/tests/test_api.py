@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -112,10 +113,18 @@ def multipart_body(file_bytes: bytes, boundary="test-boundary"):
             "Content-Type: audio/wav\r\n\r\n").encode() + file_bytes + f"\r\n--{boundary}--\r\n".encode()
 
 
+def _bearer() -> bytes:
+    """The token the raw ASGI calls below must send: they bypass TestClient's cookie."""
+    from backend import api_token
+    from pathlib import Path
+    return f"Bearer {api_token.load_or_create(Path(os.environ['WHISPER_DATA_DIR']))}".encode()
+
+
 def asgi_upload(app, body: bytes, *, content_length=True, chunk_size=65536):
     async def run():
         headers = [(b"host", b"127.0.0.1:8765"),
-                   (b"content-type", b"multipart/form-data; boundary=test-boundary")]
+                   (b"content-type", b"multipart/form-data; boundary=test-boundary"),
+                   (b"authorization", _bearer())]
         if content_length:
             headers.append((b"content-length", str(len(body)).encode()))
         chunks = [body[i:i + chunk_size] for i in range(0, len(body), chunk_size)] or [b""]
@@ -1264,7 +1273,7 @@ def test_language_set_matches_faster_whisper_and_covers_mlx_names():
 
 def asgi_json_post(app, path: str, body: bytes, *, content_length=True, chunk_size=65536):
     async def run():
-        headers = [(b"host", b"127.0.0.1:8765"), (b"content-type", b"application/json")]
+        headers = [(b"host", b"127.0.0.1:8765"), (b"content-type", b"application/json"), (b"authorization", _bearer())]
         if content_length:
             headers.append((b"content-length", str(len(body)).encode()))
         chunks = [body[i:i + chunk_size] for i in range(0, len(body), chunk_size)] or [b""]

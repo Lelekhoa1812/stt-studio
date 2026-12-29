@@ -4,7 +4,9 @@ import type { AiSupport } from '@/components/AiModes'
 import { BatchPanel } from '@/components/BatchPanel'
 import { ConfigPanel } from '@/components/ConfigPanel'
 import { HistoryPanel } from '@/components/HistoryPanel'
+import { ApiTokenPanel } from '@/components/ApiTokenPanel'
 import { Messages } from '@/components/Messages'
+import { TokenGate } from '@/components/TokenGate'
 import { ModelStorage } from '@/components/ModelStorage'
 import { DeleteProjectDialog, ProjectDialogs } from '@/components/ProjectDialogs'
 import { RerunDialog } from '@/components/RerunDialog'
@@ -19,6 +21,7 @@ import { KnownSpeakers } from '@/components/KnownSpeakers'
 import { VocabularyPanel } from '@/components/VocabularyPanel'
 import { WorkspaceDialogs } from '@/components/WorkspaceDialogs'
 import { api } from '@/lib/api'
+import { useApiLocked } from '@/lib/authGate'
 import { audioPath, prettyError, type Job } from '@/lib/jobs'
 import { modelChoice } from '@/lib/modelChoice'
 import { PROJECT_FILE_EXTENSION } from '@/lib/projectFile'
@@ -45,6 +48,7 @@ export default function App() {
   const importRef = useRef<HTMLInputElement>(null)
   // The hooks run their effects in the order they are called here.
   const messages = useMessages()
+  const apiLocked = useApiLocked()
   const docs = useDocuments()
   const options = useRunSettings(docs.setProjectDirty)
   const engine = useEngine(options, messages.setError)
@@ -111,6 +115,9 @@ export default function App() {
     ...(caps.initialPrompt ? { prompt: settings.prompt } : {}),
   }
 
+  // Until the token is pasted, nothing else is shown: every panel would only be refused.
+  if (apiLocked) return <TokenGate/>
+
   return <div className="app-shell">
     <Sidebar historyOpen={historyOpen} onView={history.showView} health={health} onReconnect={refresh}/>
     <main className="main-area">
@@ -160,6 +167,7 @@ export default function App() {
             <VocabularyPanel online={health !== 'offline'} termsUsed={Boolean(caps.initialPrompt)}/>
             <KnownSpeakers online={health !== 'offline'}/>
             <ModelStorage models={models} online={health !== 'offline'} busy={locked} onChanged={() => void refresh()}/>
+            <ApiTokenPanel online={health !== 'offline'}/>
           </section>
         </div>
         <div hidden={historyOpen}>

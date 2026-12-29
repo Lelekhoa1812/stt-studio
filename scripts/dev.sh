@@ -66,7 +66,9 @@ trap stop_services EXIT INT TERM
 
 backend_ready=false
 for _attempt in {1..30}; do
-  if curl --fail --silent "http://127.0.0.1:$BACKEND_PORT/api/health" >/dev/null; then
+  # /api/session is open to every caller. 200 means the engine answers; 401 means it answers and wants the token.
+  status="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$BACKEND_PORT/api/session" || true)"
+  if [[ "$status" == 200 || "$status" == 401 ]]; then
     backend_ready=true
     break
   fi
@@ -79,6 +81,13 @@ done
 if [[ "$backend_ready" != true ]]; then
   printf 'The local backend did not become ready within 30 seconds.\n' >&2
   exit 1
+fi
+
+# The token is created with the data folder on first start. Printed here so the web app can be unlocked once.
+token_file="${WHISPER_DATA_DIR:-$ROOT_DIR/data}/api-token"
+if [[ -r "$token_file" ]]; then
+  printf '\nAPI token (paste it once into the web app, or set STT_STUDIO_TOKEN for scripts): %s\n' "$(tr -d '\n' < "$token_file")"
+  printf 'It is also in %s. Keep it private: it unlocks the local engine.\n' "$token_file"
 fi
 
 (

@@ -245,7 +245,8 @@ def test_audio_is_never_written_to_the_data_directory(monkeypatch, data_dir):
     _finish(client, job_id)
     names = {path.name for path in data_dir.iterdir()}
     assert "stt-studio.sqlite" in names
-    assert names <= {"stt-studio.sqlite", "stt-studio.sqlite-wal", "stt-studio.sqlite-shm"}
+    # The only other file is the owner-only API token, which holds no audio.
+    assert names <= {"stt-studio.sqlite", "stt-studio.sqlite-wal", "stt-studio.sqlite-shm", "api-token"}
     assert all(b"AUDIO-MARKER" not in path.read_bytes() for path in data_dir.iterdir())
 
 

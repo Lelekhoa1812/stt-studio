@@ -17,7 +17,16 @@ MODERN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
           "io.modelcontextprotocol/clientCapabilities": {}}
 
 
+def _api_auth() -> dict:
+    """The API token, as the CLI and the browser send it. These tests call the server directly."""
+    from pathlib import Path
+    from backend import api_token
+    return {"Authorization": f"Bearer {api_token.load_or_create(Path(os.environ['WHISPER_DATA_DIR']))}"}
+
+
 @pytest.fixture(autouse=True)
+
+
 def no_env_file(monkeypatch):
     monkeypatch.setattr(diarization, "_read_env_file", lambda name: None)
 
@@ -113,7 +122,7 @@ def test_mcp_transcribe_applies_saved_vocabulary_fixes(server, client, tmp_path)
     client.send("initialize", {"protocolVersion": "2025-11-25"})
     body = json.dumps({"replacements": [{"from": "hello", "to": "HELLO"}]}).encode()
     request = urllib.request.Request(f"{server}/api/vocabulary", data=body, method="PUT",
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", **_api_auth()})
     with urllib.request.urlopen(request) as reply:
         assert reply.status == 200
     video = _make_media(tmp_path / "talk.mp4", seconds=1)
@@ -133,7 +142,7 @@ def test_mcp_transcribe_hints_saved_vocabulary_terms(serve, tmp_path):  # noqa: 
         client.send("initialize", {"protocolVersion": "2025-11-25"})
         body = json.dumps({"terms": ["Kubernetes"]}).encode()
         request = urllib.request.Request(live.url + "/api/vocabulary", data=body, method="PUT",
-                                         headers={"Content-Type": "application/json"})
+                                         headers={"Content-Type": "application/json", **_api_auth()})
         with urllib.request.urlopen(request) as reply:
             assert reply.status == 200
         video = _make_media(tmp_path / "talk.mp4", seconds=1)

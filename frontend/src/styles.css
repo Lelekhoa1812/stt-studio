@@ -654,3 +654,10 @@ html { scroll-padding-bottom: 96px; }
 .folder-editor input { flex: 1 1 140px; min-width: 0; max-width: 260px; height: 36px; padding: 0 10px; border: 1px solid var(--control); border-radius: 7px; background: var(--inset); color: var(--text); font-size: 13px; }
 .folder-editor > p { flex-basis: 100%; margin: 0; }
 @media (max-width: 600px), (pointer: coarse) { .folder-editor input { height: 44px; } }
+
+/* Local API token: the gate blocks the app until the token is pasted, and the Settings panel shows it. */
+.token-gate { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 14px; background: var(--bg); }
+.token-card { width: min(440px, 100%); display: grid; gap: 12px; padding: 18px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.token-card h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 620; }
+.api-token-value { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.api-token-value code { overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }

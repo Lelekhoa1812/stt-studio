@@ -23,6 +23,9 @@ from backend import audio_timeline
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODEL_ID = "pyannote/speaker-diarization-3.1"
+# The Hugging Face commit the pipeline is loaded at. diarize_cli.py must load MODEL_ID@MODEL_REVISION
+# (a test checks both). Move it only after re-checking the model card and the license.
+MODEL_REVISION = "84fd25912480287da0247647c3d2b4853cb3ee5d"
 MODEL_LICENSE = "MIT"  # Read from the Hugging Face model card; re-check it before changing MODEL_ID.
 CLI_PATH = Path(__file__).with_name("diarize_cli.py")
 SAMPLE_RATE = 16000

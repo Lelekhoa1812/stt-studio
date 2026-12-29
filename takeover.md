@@ -7,8 +7,8 @@ The goal is **active and not complete**. Do not mark it complete until every ite
 ## 0. Before you start
 
 1. Run `git status` and `git log -3`. Expect a clean tree on `main`, with the commit that added this file on top.
-2. Run the gates from the repo root, one at a time, in the foreground (commands in `docs/TODO.md`). Expected: backend 933 passed / 20 skipped; Playwright 305 passed; tsc exit 0 for both configs; `vite build` exit 0; evaluation 21 OK; pyflakes 34 findings (all fixture re-exports).
-3. Ask the user the decisions in section 2 with `AskQuestion` before you write code for them.
+2. Run the gates from the repo root, one at a time, in the foreground (commands in `docs/TODO.md`). Expected: backend 949 passed / 20 skipped; Playwright 307 passed; tsc exit 0 for both configs; `vite build` exit 0; evaluation 21 OK; pyflakes 34 findings (all fixture re-exports).
+3. The four decisions in section 2 are answered (ADR 0067). Do not ask them again.
 4. Check services: `scripts/login-service.sh status` (port 8765), FreeRouter on 3301. Do not restart 8765 without a reason; it runs against the real `data/`.
 
 Rules that still apply: TDD (failing test first), ADR for each decision (`docs/adr/`, next number 0066), journal each loop stage (`.goal-loop/quality-2026-12-29-budget13.jsonl`, iteration 2 is due at Investigate), no attribution trailers on commits, never force-push, push to `origin/main` only once gates are green.
@@ -17,22 +17,22 @@ Rules that still apply: TDD (failing test first), ADR for each decision (`docs/a
 
 - **S0. Rotate the FreeRouter sign-in password and revoke the API key.** Both were printed in plain text in chat on 2026-12-29. The user rotates them in the FreeRouter dashboard, then puts the new key in `.env` as `FREEROUTER_API_KEY`. Done when: the user confirms; the old key returns 401 from `/v1/audio/transcriptions`. Never print either value again.
 
-## 2. Decisions the user must make first
+## 2. Decisions (answered 2026-12-29, recorded in ADR 0067)
 
-- **D1. Piece length for hosted speech.** The user chose "~3-minute compressed pieces". The build uses 100-second uncompressed WAV pieces, which fit the gateway's 4 MiB limit without ffmpeg (`backend/cloud_speech.py`, `PIECE_SECONDS = 100.0`). Options: keep 100 s WAV (what is built); move to ~3-minute compressed pieces (needs an ffmpeg encode step, and must still stay under 4 MiB, so it needs a check). Done when: ADR 0064 is updated or superseded with the choice.
-- **D2. Which folders the MCP server may read.** Needed for S2. Ask for the list of approved folders (or "none, refuse all but the watch folder").
-- **D3. Access token behaviour.** Needed for S1. Ask: token in `.env` (`STT_STUDIO_TOKEN`) shared by the web app, CLI and MCP, or a token shown once in Settings?
-- **D4. Pyannote community-1.** Needed for S3. It is gated on Hugging Face and recalibrating voice matching is needed. Ask whether to proceed now or defer after S3's torch and model-pin fixes.
+- **D1. Piece length for hosted speech: keep 100-second WAV pieces** (ADR 0064). The user had chosen "~3-minute compressed pieces" earlier, then confirmed the built behaviour. Revisit only if the gateway's size limit changes.
+- **D2. MCP folder access: no restriction** (`any_readable`). The MCP server may read any absolute path the user can read. This is an accepted risk, not a defect. See S2.
+- **D3. Access token: a token in the data folder, pasted once in the browser** (ADR 0066). The token is generated once, stored in `api-token` in the data folder (mode 0600), shown in the Settings panel, and read by the CLI and MCP server from `STT_STUDIO_TOKEN` or that file.
+- **D4. Pyannote community-1: deferred.** The current 3.1 pipeline is pinned now. The migration stays open in S3.
 
 ## 3. Open work, by priority
 
 ### P0: security (from `.goal-loop/reports/Local transcription app gaps.md`, still open in code)
 
-- **S1. No authentication on the local API.** Confirmed in code this pass: no access token in `backend/`, `scripts/` or `frontend/src`. The API rejects non-loopback peers and foreign Host headers (`backend/middleware.py`), but any local process, including another account on the Mac, can call it and download a full backup. A page on another localhost port also passes the origin check. Start: write a failing test in `backend/tests/test_api.py` that a request without the token is refused on `/api` and `/v1`. Work: per-install token (D3), used by the web app, `scripts/stt_cli.py` and `scripts/stt_mcp.py`. Done: failing test passes; the Playwright suite and the CLI tests still pass with the token.
-- **S2. MCP server can read any media file the user can read.** `scripts/stt_mcp.py` takes absolute paths and has no folder allowlist (grep found none). A recording with spoken instructions could steer an agent to move private content out. Start: failing test that a path outside the approved folders is refused. Work: allowlist (D2), keep the outbound-action advice in the README. Done: refusals tested; existing MCP tests pass after the allowlist is set in the test fixture.
-- **S3. Diarizer uses `pyannote/speaker-diarization-3.1` with no revision pin.** Model id: `backend/diarization.py:25` and `backend/diarize_cli.py:76`. Torch in the diarizer environment is 2.11.0 (fixes GHSA-63cw-57p8-fm3p; see `scripts/setup-diarizer.sh`), pyannote.audio is 3.4.0. The code loads the repository without pinning a revision. Start: pin the revision in both files and add a test that the pin is used. Work: decide D4. Done: pinned revision tested; `scripts/setup-diarizer.sh` reproduces the environment.
-- **S4. Voice fingerprints are stored unencrypted.** Mentioned in `backend/README.md`; no encryption in the code. Fingerprints are biometric and are off by default, excluded from backups and erasable. Start: state the plaintext storage in the UI where a user opts in, and in `SECURITY.md`. Done: copy reviewed in the browser (Playwright test added) and in `SECURITY.md`.
-- **S5. No FFmpeg or package version check at startup, and no resource limits.** Confirmed: no startup check found. The installed FFmpeg is 8.1.2, the patched version. Start: a test that startup logs the FFmpeg version and refuses below 8.1.2 (or warns; ask). Done: test passes.
+- **S1. No authentication on the local API. DONE in the working tree (2026-12-29, ADR 0066), not yet committed.** Every `/api` and `/v1` request now needs the token (Bearer header or the HttpOnly `stt_token` cookie), except `GET`/`POST /api/session`. Evidence: `backend/tests/test_api_token.py` (13 tests), the full backend suite (949 passed, 20 skipped), the Playwright suite (307 passed, including `frontend/tests/api-token.spec.ts`), and the CLI and MCP tests with the token. Known limits, recorded in ADR 0066: a local process running as the same user can read the token file; rotation is manual (delete `api-token` and restart). Open follow-up: the Settings panel sits in the "Vocabulary and models" column, because the app has no separate Settings page.
+- **S2. MCP server can read any media file the user can read. ACCEPTED RISK (D2, ADR 0067).** No folder allowlist, by the user's choice. Kept mitigations: transcripts are labelled untrusted for the agent (`scripts/stt_mcp.py`), the MCP server cannot delete, and the agent host must keep a human approval on outbound actions. Open: reconsider if the user later asks for an allowlist.
+- **S3. Diarizer model revision: PARTLY DONE.** The main pipeline is pinned to `84fd25912480287da0247647c3d2b4853cb3ee5d` in `backend/diarization.py` (`MODEL_REVISION`) and `backend/diarize_cli.py` (`CHECKPOINT`), tested by `backend/tests/test_diarizer_pin.py` (3 tests). Still open: the pipeline's config names `pyannote/segmentation-3.0` and `pyannote/wespeaker-voxceleb-resnet34-LM` with no revision, so those two sub-models float. Pinning them needs a patched config or a local copy. Still open (D4 deferred): the community-1 migration, which needs Hugging Face gating and voice-threshold recalibration. Torch in the diarizer environment is 2.11.0 (GHSA-63cw-57p8-fm3p fix); pyannote.audio is 3.4.0. Done when: `scripts/setup-diarizer.sh` reproduces the environment, and the sub-model pins are recorded.
+- **S4. Voice fingerprints are stored unencrypted. PARTLY DONE.** `SECURITY.md` states the plaintext storage and the token. Open: the UI copy at the opt-in point (the browser check with a Playwright test is not written yet).
+- **S5. No FFmpeg or package version check at startup, and no resource limits. OPEN.** Confirmed: no startup check found. The installed FFmpeg is 8.1.2, the patched version. Start: a test that startup logs the FFmpeg version and refuses below 8.1.2 (or warns; ask). Done: test passes.
 
 ### P1: quality (the goal's core)
 
@@ -67,7 +67,7 @@ Rules that still apply: TDD (failing test first), ADR for each decision (`docs/a
 
 ### Process
 
-- **L1. Refine-loop journal.** Iteration 1 is recorded through Revalidate with acceptance "fail", 3 open findings, signature "forecast-definition-audits-not-started". This pass is recorded as iteration 2 (see `handoff.md`). Next: iteration 3 starts at Investigate, from the top of this list.
+- **L1. Refine-loop journal.** Journal: `.goal-loop/quality-2026-12-29-budget13.jsonl`. Iteration 2 ended at Revalidate with acceptance "fail". Iteration 3 (the P0 security round) is recorded from Investigate through Revalidate; check `loop_state.py next` for the stage that is due. Next: uncommitted work is committed and pushed (section 0 rules), then the P0 list continues with S5, then R2.
 - **L2. Pending task from the earlier to-do list:** "Budget12 iteration 3: find next measurable quality gap". Superseded by this list; close it in the journal when you start.
 
 ## 4. Known facts and where they live

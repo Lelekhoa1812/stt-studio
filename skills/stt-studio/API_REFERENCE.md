@@ -4,13 +4,21 @@ Local HTTP API for STT Studio. Base URL `http://127.0.0.1:8765`. JSON in, JSON o
 media uploads (multipart) and exports (file download).
 
 The server accepts loopback clients only. Non-loopback peers, non-loopback `Host` headers, and
-mutating requests with a non-local `Origin` are rejected with `403`. There is no authentication;
-do not expose the port.
+mutating requests with a non-local `Origin` are rejected with `403`.
+
+Every `/api` and `/v1` request also needs the local API token, or it is refused with `401`. Send it
+as `Authorization: Bearer <token>`. The token is created once in the data folder as `api-token`
+(owner-only, mode 0600). Read it there, or from `STT_STUDIO_TOKEN`. Browsers paste it once through
+`POST /api/session` and then hold an HttpOnly cookie. Only `GET /api/session` and
+`POST /api/session` are open to callers without the token. Do not expose the port.
 
 ## Contents
 
 - [Start the server](#start-the-server)
 - [GET /api/health](#get-apihealth)
+- [GET /api/session](#get-apisession)
+- [POST /api/session](#post-apisession)
+- [GET /api/session/token](#get-apisessiontoken)
 - [GET /api/capabilities](#get-apicapabilities)
 - [GET /api/models](#get-apimodels)
 - [POST /api/models/load](#post-apimodelsload)
@@ -57,6 +65,34 @@ backend/.venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8765
 ```
 
 `active_jobs` counts queued and running jobs. `loaded_models` counts resident models.
+
+## GET /api/session
+
+Open to any local caller. Says whether the caller holds the token, so a client can ask before it sends work.
+
+```json
+{"authorised": true}
+```
+
+## POST /api/session
+
+Open. Pastes the token once. A wrong token gets `401` and no cookie. The right one gets `200` and
+an `HttpOnly`, `SameSite=Strict` cookie named `stt_token`, which the browser then sends on every request.
+
+```json
+{"token": "<api-token>"}
+```
+
+## GET /api/session/token
+
+Needs the token (header or cookie). Returns it for Settings, so it can be copied to another client.
+
+```json
+{"token": "<api-token>"}
+```
+
+To change the token, stop the engine, delete `api-token` in the data folder, and start again.
+Every browser and script then needs the new token.
 
 ## GET /api/capabilities
 

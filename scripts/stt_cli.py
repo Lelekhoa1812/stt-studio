@@ -46,6 +46,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
+from backend import api_token as token_store  # noqa: E402
 from backend import audio_timeline, exporters, folders, media_scan  # noqa: E402  (one formatter shared with the HTTP API)
 
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -88,6 +89,27 @@ class ServerUnreachable(CliError):
 
 def base_url() -> str:
     return os.environ.get("STT_STUDIO_URL", DEFAULT_URL).rstrip("/")
+
+
+TOKEN_FILE = token_store.TOKEN_FILE
+TOKEN_VARIABLE = "STT_STUDIO_TOKEN"
+
+
+def api_token() -> str:
+    """The local API token: STT_STUDIO_TOKEN if set, otherwise the owner-only file in the data folder."""
+    explicit = os.environ.get(TOKEN_VARIABLE, "").strip()
+    if explicit:
+        return explicit
+    data_dir = Path(os.environ.get("WHISPER_DATA_DIR") or (REPO_ROOT / "data")).expanduser().resolve()
+    path = data_dir / TOKEN_FILE
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if not token:
+        raise CliError(f"No API token found at {path}. Start STT Studio once (./scripts/start.sh), or set "
+                       f"{TOKEN_VARIABLE} to the token shown in Settings.")
+    return token
 
 
 def _require_loopback(url: str) -> None:
@@ -145,17 +167,17 @@ def call(method: str, path: str, *, params: dict[str, object] | None = None, fie
     url = base + path
     if params:
         url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = {"Authorization": f"Bearer {api_token()}"}
     body = None
     if files is not None:
         body, size, content_type = _multipart(fields or {}, files)
-        headers = {"Content-Type": content_type, "Content-Length": str(size)}
+        headers.update({"Content-Type": content_type, "Content-Length": str(size)})
     elif json_body is not None:
         raw = json.dumps({k: v for k, v in json_body.items() if keep_null or v is not None}).encode("utf-8")
         body = tempfile.TemporaryFile()
         body.write(raw)
         body.seek(0)
-        headers = {"Content-Type": "application/json", "Content-Length": str(len(raw))}
+        headers.update({"Content-Type": "application/json", "Content-Length": str(len(raw))})
     try:
         request = urllib.request.Request(url, data=body, method=method, headers=headers)
         with urllib.request.urlopen(request, timeout=timeout) as response:

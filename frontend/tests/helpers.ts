@@ -64,6 +64,9 @@ export async function mockHealthAndModels(page: Page) {
     throw new Error(`Unmocked API request: ${request}. Add a page.route mock for it in the spec.`)
   })
   await page.route('**/api/health', route => route.fulfill({ json: { status: 'ok', active_jobs: 0, loaded_models: 0 } }))
+  // The app asks once whether this browser holds the API token. Specs are authorised unless they say otherwise
+  // (api-token.spec.ts registers a refusing engine).
+  await page.route('**/api/session', route => route.fulfill({ json: { authorised: true } }))
   await page.route('**/api/models', route => route.fulfill({
     json: { default_model: 'small', compute_types: ['int8', 'float16', 'float32'], cached_models: [], loaded_models: [] },
   }))

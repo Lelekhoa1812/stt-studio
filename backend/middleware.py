@@ -8,12 +8,16 @@ from functools import partial
 
 from fastapi import HTTPException
 
+from backend import api_token
 from backend.history_routes import MAX_RESTORE_BYTES
 from backend.live_config import live
 from backend.openai_routes import TRANSCRIPTIONS_PATH, TRANSLATIONS_PATH, error_body
 from backend.transcript_import import MAX_IMPORT_BYTES
 
 
+API_PREFIXES = ("/api/", "/v1/")
+# Checked for the token by the routes themselves: the status check, and the paste that sets the cookie.
+OPEN_API_PATHS = frozenset({"/api/session"})
 MAX_JSON_BODY_BYTES = 1024 * 1024
 MAX_TRANSCRIPT_BODY_BYTES = 4 * 1024 * 1024
 # These carry a whole transcript, so they get the larger limit.
@@ -21,10 +25,22 @@ TRANSCRIPT_ROUTES = re.compile(r"POST /api/jobs/[^/]+/ai|PUT /api/jobs/[^/]+/seg
 
 
 class LocalAndBoundedUploadMiddleware:
-    """Enforce loopback access and cap request bodies before multipart parsing."""
+    """Enforce loopback access, the API token, and request body limits before multipart parsing."""
 
-    def __init__(self, app):
+    def __init__(self, app, api_token: str):
         self.app = app
+        self.api_token = api_token
+
+    def _authorised(self, headers: dict) -> bool:
+        """A Bearer header, or the HttpOnly cookie a browser gets after pasting the token once."""
+        authorization = headers.get(b"authorization", b"").decode("latin-1")
+        if authorization.lower().startswith("bearer ") and api_token.matches(authorization[7:].strip(), self.api_token):
+            return True
+        for part in headers.get(b"cookie", b"").decode("latin-1").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == api_token.COOKIE and api_token.matches(value, self.api_token):
+                return True
+        return False
 
     @staticmethod
     async def _reject(send, status: int, detail: str, openai: bool = False):
@@ -70,6 +86,12 @@ class LocalAndBoundedUploadMiddleware:
                 if origin_host not in {"localhost", "127.0.0.1", "::1"}:
                     await reject(403, "Mutations are only allowed from a local origin")
                     return
+
+        path = scope.get("path", "")
+        if path.startswith(API_PREFIXES) and path not in OPEN_API_PATHS and not self._authorised(headers):
+            await reject(401, "The API token is needed. Paste it into the web app once, or send it as a Bearer token "
+                              "(the CLI reads it from the data folder).")
+            return
 
         is_upload = (scope.get("method") == "POST" and scope.get("path") in {"/api/jobs", "/api/batches", "/api/probe", "/api/restore", "/api/live", "/api/import",
                                                                           TRANSCRIPTIONS_PATH, TRANSLATIONS_PATH}

@@ -23,6 +23,13 @@ pytestmark = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ff
                                 reason="ffmpeg and ffprobe are required")
 
 
+def _api_auth() -> dict:
+    """The API token, as the CLI and the browser send it. These tests call the server directly."""
+    from pathlib import Path
+    from backend import api_token
+    return {"Authorization": f"Bearer {api_token.load_or_create(Path(os.environ['WHISPER_DATA_DIR']))}"}
+
+
 def _load_watch():
     spec = importlib.util.spec_from_file_location("watch_folder", REPO / "scripts" / "watch_folder.py")
     module = importlib.util.module_from_spec(spec)
@@ -133,7 +140,8 @@ def _watcher(watch_dir, out_dir, *extra):
 def _get_json(live, path):
     import urllib.request
 
-    with urllib.request.urlopen(live.url + path, timeout=10) as response:
+    request = urllib.request.Request(live.url + path, headers=_api_auth())
+    with urllib.request.urlopen(request, timeout=10) as response:
         return json.loads(response.read())
 
 
@@ -171,7 +179,7 @@ def test_watch_folder_applies_saved_vocabulary_fixes(serve, tmp_path):
     live = serve()
     body = json.dumps({"replacements": [{"from": "hello", "to": "HELLO"}]}).encode()
     request = urllib.request.Request(live.url + "/api/vocabulary", data=body, method="PUT",
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", **_api_auth()})
     with urllib.request.urlopen(request) as reply:
         assert reply.status == 200
     watch_dir, out_dir = _folders(tmp_path)
@@ -188,7 +196,7 @@ def test_watch_folder_hints_saved_vocabulary_terms(serve, tmp_path):
     live = serve()
     body = json.dumps({"terms": ["Kubernetes"]}).encode()
     request = urllib.request.Request(live.url + "/api/vocabulary", data=body, method="PUT",
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", **_api_auth()})
     with urllib.request.urlopen(request) as reply:
         assert reply.status == 200
     watch_dir, out_dir = _folders(tmp_path)
