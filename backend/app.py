@@ -98,6 +98,7 @@ API_ENDPOINTS = (
     {"method": "GET", "path": "/api/jobs/{job_id}", "purpose": "Job state, progress and segments; ?wait=SECONDS long-polls until finished"},
     {"method": "DELETE", "path": "/api/jobs/{job_id}", "purpose": "Delete a finished job, its transcript and any kept audio (409 while queued or running)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/cancel", "purpose": "Cancel a queued or running job (partial text is kept)"},
+    {"method": "PUT", "path": "/api/ai/provider", "purpose": "Choose the AI provider for summaries, action items and translation: nvidia (NVIDIA NIM, default) or freerouter (needs FREEROUTER_API_KEY). Saved, so it survives a restart"},
     {"method": "POST", "path": "/api/jobs/{job_id}/ai", "purpose": "Summary or action items for a finished job via the selected AI provider (NVIDIA NIM by default); sends transcript text only (503 without a key). Modes summary, action_items, and the quote-checked summary_cited, action_items_cited and speaker_names (items carry a quote, start time and segment_id; unverifiable items are dropped and counted)"},
     {"method": "POST", "path": "/api/jobs/{job_id}/ai/cancel", "purpose": "Stop a running AI mode for this job and do not save its result"},
     {"method": "POST", "path": "/api/jobs/{job_id}/speaker-log", "purpose": "Suggest speaker names from a meeting bot speaking log, e.g. {\"events\": [{\"t\": 1.5, \"name\": \"Priya\", \"active\": true}]}; returns {\"suggestions\": {\"Speaker 1\": \"Priya\"}} and saves nothing"},

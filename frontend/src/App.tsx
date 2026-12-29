@@ -167,7 +167,7 @@ export default function App() {
             speakerSupport={effectiveSpeakerSupport} labelSpeakers={labelSpeakers} onLabelSpeakersChange={setLabelSpeakers}
             onRunningChange={run.setBatchRunning} mediaCaps={mediaCaps} maxBatchFiles={engine.maxBatchFiles}/>
         </div>
-        <footer className="app-footer"><span><ShieldCheck size={14}/> Your audio never leaves this Mac</span><button type="button" className="icon-button icon-only shortcuts-button" onClick={()=>setHelpOpen(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (press ?)"><Keyboard size={15}/></button><span>STT Studio</span></footer>
+        <footer className="app-footer"><span><ShieldCheck size={14}/> Audio stays on this Mac unless you pick a hosted model</span><button type="button" className="icon-button icon-only shortcuts-button" onClick={()=>setHelpOpen(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (press ?)"><Keyboard size={15}/></button><span>STT Studio</span></footer>
       </div>
     </main>
     <input ref={importRef} type="file" accept={PROJECT_FILE_EXTENSION} hidden aria-label="Project file to import"

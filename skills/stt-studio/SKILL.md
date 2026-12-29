@@ -7,8 +7,9 @@ description: Transcribe audio or video locally with STT Studio, producing TXT, S
 
 STT Studio is a local speech-to-text app for macOS. A FastAPI backend runs `faster-whisper`
 (or `mlx-audio` on Apple Silicon) and exposes an HTTP API on `http://127.0.0.1:8765`.
-Audio never leaves the machine. Transcript text leaves it only when the user asks for an AI summary,
-action items or a translation into another language; see
+Audio stays on the machine unless a job uses a hosted speech model (Fish Transcribe 2 Pro or ElevenLabs
+Scribe v2 through FreeRouter, which needs a key). Transcript text leaves it only when the user asks for an AI
+summary, action items or a translation into another language; see
 [AI summaries and action items](#ai-summaries-and-action-items-optional).
 
 ## Read this first: where the agent runs

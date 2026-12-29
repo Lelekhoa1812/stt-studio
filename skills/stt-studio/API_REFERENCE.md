@@ -22,6 +22,7 @@ do not expose the port.
 - [GET /api/jobs](#get-apijobs)
 - [GET /api/jobs/{job_id}](#get-apijobsjob_id)
 - [POST /api/jobs/{job_id}/cancel](#post-apijobsjob_idcancel)
+- [PUT /api/ai/provider](#put-apiai_provider)
 - [POST /api/jobs/{job_id}/ai](#post-apijobsjob_idai)
 - [POST /api/jobs/{job_id}/ai/cancel](#post-apijobsjob_idaicancel)
 - [POST /api/jobs/{job_id}/translation](#post-apijobsjob_idtranslation)
@@ -217,7 +218,7 @@ When `transcribable` is false, `reason` explains why:
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `file` | file | required | Audio or video; ffmpeg extracts the audio |
-| `model` | string | `small` | Preset or Hugging Face `owner/model` |
+| `model` | string | `small` | Preset, Hugging Face `owner/model`, or a hosted speech model: `fish/transcribe-2-pro` or `elevenlabs/scribe_v2` (sends the job's audio to FreeRouter; needs `FREEROUTER_API_KEY`; times are approximate, one per 100-second piece; refused for live captions) |
 | `runtime` | string | inferred | `faster-whisper` or `mlx-audio` |
 | `compute_type` | string | `int8` | `int8`, `int8_float16`, `float16`, `float32` |
 | `language` | string | auto | Code such as `en`; max 20 characters |
@@ -312,10 +313,19 @@ finished, `404` if unknown.
 
 The MLX runtime stops between Parakeet windows or Qwen3-ASR pieces, not inside one. Speaker-label audio preparation stops at once. The labeller stops within about a second.
 
+## PUT /api/ai/provider
+
+Chooses the provider for the AI modes and translation: `nvidia` (NVIDIA NIM, the default) or `freerouter`
+(FreeRouter's `fr-quality`, with `fr-fast` as a fallback; needs `FREEROUTER_API_KEY`). Request body:
+`{"provider": "freerouter"}`. The choice is saved and survives a restart. The response is the same
+`availability` object as `capabilities.ai`, so `available` and `reason` show whether the chosen provider can run.
+An unknown provider returns `422`. The AI modes still send transcript text only, to whichever provider is chosen.
+
 ## POST /api/jobs/{job_id}/ai
 
 Optional. Runs one AI mode on a finished transcript through NVIDIA NIM. This is the only endpoint
-that sends transcript text to a hosted service, and it runs only when called. Check
+that sends transcript text to a hosted service, and it runs only when called. (Jobs that name a hosted speech
+model send their audio to FreeRouter; see `POST /api/jobs`.) Check
 `GET /api/capabilities` → `ai` first: `available` is false, with a `reason`, when no key is set.
 
 Request body (JSON):

@@ -298,3 +298,17 @@ def test_job_segments_are_always_a_list_even_before_any_output():
     from backend import app as app_module
 
     assert app_module.Job(id="queued").as_dict()["segments"] == []
+
+
+def test_every_api_and_v1_route_is_documented_and_no_documented_route_is_missing(data_dir):
+    """The endpoint list is what /api/capabilities publishes, so it must match the routes the app serves."""
+    from backend import app as app_module
+    from backend.runtimes import ModelManager
+
+    api = app_module.create_app(ModelManager())
+    prefixes = ("/api", "/v1")
+    served = {(method, route.path) for route in api.routes if getattr(route, "methods", None)
+              for method in route.methods if method not in {"HEAD", "OPTIONS"} and route.path.startswith(prefixes)}
+    documented = {(item["method"], item["path"]) for item in app_module.API_ENDPOINTS if item["path"].startswith(prefixes)}
+    assert served == documented, {"served_not_documented": sorted(served - documented),
+                                  "documented_not_served": sorted(documented - served)}

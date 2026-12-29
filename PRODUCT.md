@@ -26,7 +26,7 @@ The runtime adapter boundary covers load, warmup, and normalized inference resul
 
 - A user can select an audio file through the file picker or drag one into the drop area; unsupported or empty files produce a clear, actionable error.
 - The UI displays whether the local backend is reachable and gives a recovery step when it is offline.
-- Audio is sent only to the loopback service. Transcript text is the one thing that can leave the machine: it goes to NVIDIA NIM only when the user selects an AI mode (Summary or Action items) or asks for a translation of a finished transcript, never audio, and only when an NVIDIA key is configured. First-run model downloads are disclosed as network activity and do not imply that the recording is uploaded.
+- Audio is sent only to the loopback service, except when a job names a hosted speech model (Fish Transcribe 2 Pro or ElevenLabs Scribe v2 through FreeRouter, with a FreeRouter key set); the model panel says so when one is selected. Transcript text is the other thing that can leave the machine: it goes to NVIDIA NIM only when the user selects an AI mode (Summary or Action items) or asks for a translation of a finished transcript, never audio, and only when an NVIDIA key is configured. First-run model downloads are disclosed as network activity and do not imply that the recording is uploaded.
 
 ### Model and transcription settings
 
