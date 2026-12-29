@@ -24,14 +24,14 @@ from urllib.parse import urlparse
 from backend.diarization import _read_env_file
 
 logger = logging.getLogger(__name__)
-MODEL_ID = "nvidia/nemotron-3-ultra-550b-a55b"
+MODEL_ID = "qwen/qwen4-35b-a3b"  # the default that answers every key; nemotron-3-ultra lists but returns 404
 ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
 MODES = ("summary", "action_items")
 # Grounded modes return JSON items that each cite transcript segments; a citation is kept only when its quote
 # appears verbatim in a cited segment. They are accepted by the API but not part of availability()["modes"].
 GROUNDED_MODES = ("summary_cited", "action_items_cited", "speaker_names")
 # Checked against the live /v1/models list and a real transcript on 2026-12-17; NIM retires models (HTTP 410) without notice.
-FALLBACK_MODEL_IDS = ("qwen/qwen4-35b-a3b", "nvidia/nemotron-3.5-lightning-30b-a3b")
+FALLBACK_MODEL_IDS = ("nvidia/nemotron-3.5-lightning-30b-a3b",)
 CHUNK_CHARS = 24_000
 # Measured live (2026-12-17, 217-segment Vietnamese/English meeting): without thinking, summaries paraphrased their quotes
 # and none verified; with thinking they cite faithfully but take about a minute. Tasks and names verify without it.
@@ -87,13 +87,20 @@ SYSTEM_PROMPTS = {
     "summary": (
         "You summarise a transcript. Use only the transcript and do not add facts from outside it. "
         "If the transcript does not contain what is needed, say so. "
+        "Refer to speakers by their labels as shown, for example 'Speaker 2'. Do not say that a speaker is a named person "
+        "unless someone in the transcript introduces themselves as that person: a name someone is addressed by does not "
+        "identify the speaker who replies. "
         "Reply with one overview sentence, then 5 to 8 bullet points that start with '- '."
     ),
     "action_items": (
         "You list the action items in a transcript. Use only the transcript and do not add facts from outside it. "
-        "For each action item give the owner, the task and the due date. Name an owner only if the transcript names "
-        "one, otherwise write 'Owner not named'. Give a due date only if the transcript states one, otherwise leave it out. "
-        "Use '- ' bullets. If the transcript contains no action items, or does not say enough to find them, say so."
+        "For each action item give the owner, the task and the due date. The owner is a person the transcript names for "
+        "the task, or the speaker label of the one who says they will do the task (for example 'Speaker 2 says they will "
+        "send it'), so use that label. A name someone is addressed by does not identify the speaker who replies: write "
+        "the label with the name as it was addressed, for example 'Speaker 3 (addressed as Sam)'. Otherwise write "
+        "'Owner not named'. Give a due date only if the transcript states one, otherwise leave it out. "
+        "Use '- ' bullets. If the transcript contains no action items, or does not say enough to find them, reply with one "
+        "sentence that says so, and nothing else."
     ),
 }
 
@@ -505,6 +512,8 @@ def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, s
             if last is not None and last.status in (401, 402, 403, 429):
                 raise NimRequestError(last.status, f"{provider.label} did not accept any configured key (last HTTP {last.status}). "
                                                    "Try again later, or check the keys in .env.")
+    if last is not None and time.monotonic() >= deadline:  # the last model used up the time: say so, not what it returned
+        raise NimRequestError(None, TOO_LONG)
     raise last or NimRequestError(None, f"{provider.label} did not return a usable reply")
 
 

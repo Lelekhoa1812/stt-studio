@@ -31,10 +31,23 @@ def test_speaker_name_is_proposed_only_for_the_self_introduction():
     assert [(i["label"], i["name"]) for i in out["items"]] == [("Speaker 1", "Priya")]
 
 
-def test_every_fallback_model_is_still_listed_by_nim():
+def test_every_model_in_the_chain_answers_a_chat_completion():
+    """A model that NIM lists can still be 404 for every account (the default was, in the chat audit), so each one must
+    answer a real completion. Listing alone is not enough."""
     import json
+    import urllib.error
     import urllib.request
-    request = urllib.request.Request("https://integrate.api.nvidia.com/v1/models",
-                                     headers={"Authorization": "Bearer " + nim.configured_keys()[0][1]})
-    listed = {m["id"] for m in json.load(urllib.request.urlopen(request, timeout=30))["data"]}
-    assert {nim.MODEL_ID, *nim.FALLBACK_MODEL_IDS} <= listed
+    failures = []
+    for model in (nim.MODEL_ID, *nim.FALLBACK_MODEL_IDS):
+        for _name, key in nim.configured_keys()[:1]:
+            body = json.dumps({"model": model, "messages": [{"role": "user", "content": "Say ok"}], "max_tokens": 5}).encode()
+            request = urllib.request.Request(nim.ENDPOINT, data=body, headers={"Authorization": "Bearer " + key,
+                                                                              "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    status = response.status
+            except urllib.error.HTTPError as exc:
+                status = exc.code
+            if status != 200:
+                failures.append(f"{model}: HTTP {status}")
+    assert not failures, "models that do not answer: " + "; ".join(failures)

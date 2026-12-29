@@ -5,7 +5,7 @@ const transcript = [
   { start: 0.25, end: 1.5, text: 'We agreed to ship the beta on Friday.' },
   { start: 2, end: 3, text: 'Priya will write the release notes.' },
 ]
-const model = 'nvidia/nemotron-3-ultra-550b-a55b'
+const model = 'qwen/qwen4-35b-a3b'
 const available = { available: true, model, modes: ['summary', 'action_items'], reason: null }
 const unavailableReason = 'AI modes need an NVIDIA NIM key. Add NVIDIA_NIM_API_KEY_1 to .env or the environment to turn them on.'
 const notice = 'Selecting a mode sends the transcript text, never the audio, to NVIDIA NIM.'

@@ -116,7 +116,7 @@ rather than hard-coding limits.
                            "mp4", "m4v", "mov", "mkv", "webm"],
   "accepts_any_ffmpeg_decodable_media": true,
   "diarization": {"available": true, "model": "pyannote/speaker-diarization-3.1", "license": "MIT", "reason": null},
-  "ai": {"available": false, "model": "nvidia/nemotron-3-ultra-550b-a55b", "modes": ["summary", "action_items"],
+  "ai": {"available": false, "model": "qwen/qwen4-35b-a3b", "modes": ["summary", "action_items"],
          "reason": "AI modes need an NVIDIA NIM key. Add NVIDIA_NIM_API_KEY_1 to .env or the environment to turn them on."},
   "export_formats": ["txt", "srt", "vtt", "json", "md", "docx"],
   "batch_export_formats": ["txt", "json"],
@@ -387,14 +387,14 @@ Request body (JSON):
 
 Only transcript text is sent: no timestamps, audio, file names or job ids. The prompt tells the model
 to use only the transcript and to say so when the transcript does not contain the answer. The model is
-`nvidia/nemotron-3-ultra-550b-a55b` (text, OpenAI-compatible chat completions), with two backup models on the same
+`qwen/qwen4-35b-a3b` (text, OpenAI-compatible chat completions), with one backup model on the same
 service. `model` in the response names the one that answered.
 
 Response `200`:
 
 ```json
 {"mode": "summary", "text": "Overview: the team agreed on a Friday beta.\n- Beta ships on Friday\n- ...",
- "model": "nvidia/nemotron-3-ultra-550b-a55b", "created_at": 1795146600.12,
+ "model": "qwen/qwen4-35b-a3b", "created_at": 1795146600.12,
  "usage": {"prompt_tokens": 23, "completion_tokens": 2, "total_tokens": 25}}
 ```
 

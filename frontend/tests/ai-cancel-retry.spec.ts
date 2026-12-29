@@ -5,7 +5,7 @@ const transcript = [
   { start: 0.25, end: 1.5, text: 'We agreed to ship the beta on Friday.' },
   { start: 2, end: 3, text: 'Priya will write the release notes.' },
 ]
-const model = 'nvidia/nemotron-3-ultra-550b-a55b'
+const model = 'qwen/qwen4-35b-a3b'
 const available = { available: true, model, modes: ['summary', 'action_items'], reason: null }
 const summary = { mode: 'summary', text: 'Overview: the team agreed on a Friday beta.', model, created_at: 1 }
 

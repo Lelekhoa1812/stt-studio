@@ -119,7 +119,7 @@ def test_summary_sends_only_transcript_text_and_stores_the_result(monkeypatch, k
     assert response.status_code == 200
     body = response.json()
     assert body["mode"] == "summary" and body["text"] == "Overview.\n- The beta ships on Friday."
-    assert body["model"] == "nvidia/nemotron-3-ultra-550b-a55b" and isinstance(body["created_at"], float)
+    assert body["model"] == "qwen/qwen4-35b-a3b" and isinstance(body["created_at"], float)
     key_used, messages = fake.calls[0]
     assert key_used == KEY_ONE
     user_message = messages[-1]["content"]
@@ -221,7 +221,7 @@ def test_a_refusal_another_key_cannot_fix_moves_to_the_fallback_models(monkeypat
     response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary"})
     assert response.status_code == 502
     assert "HTTP 400" in response.json()["detail"]
-    assert [key for key, _ in fake.calls] == [KEY_ONE] * 3  # each model once, never a second key
+    assert [key for key, _ in fake.calls] == [KEY_ONE] * len(nim.NVIDIA.models)  # each model once, never a second key
     _assert_no_secrets(response.text, caplog)
 
 
@@ -556,3 +556,34 @@ def test_a_cited_summary_keeps_the_token_counts_nim_returned(monkeypatch, keys):
     response = client.post(f"/api/jobs/{job_id}/ai", json={"mode": "summary_cited"})
     assert response.status_code == 200
     assert response.json()["usage"] == {"prompt_tokens": 40, "completion_tokens": 8, "total_tokens": 48}
+
+
+def test_plain_action_items_name_the_speaker_who_takes_a_task():
+    """A speaker label is the owner when that speaker says they will do it: the plain mode must say so, as the cited mode
+    does. Found by the chat audit (evaluation/chat_audit.py), where 'Owner not named' was written for a stated commitment."""
+    prompt = nim.SYSTEM_PROMPTS["action_items"]
+    assert "says they will do" in prompt
+    assert "use that label" in prompt
+    assert "Owner not named" in prompt
+
+
+def test_plain_summary_does_not_turn_an_addressed_name_into_a_speaker_identity():
+    """Found by the chat audit: 'Speaker 2 is addressed as Sam' was written when nobody introduced themselves."""
+    prompt = nim.SYSTEM_PROMPTS["summary"]
+    assert "by their labels" in prompt
+    assert "introduces themselves" in prompt
+
+
+def test_plain_action_items_do_not_turn_an_addressed_name_into_a_speaker_identity():
+    """Found by the chat audit: 'Owner: Sam (Speaker 2)' asserted an identity nobody gave. The owner is the speaker label,
+    with the name as it was addressed."""
+    prompt = nim.SYSTEM_PROMPTS["action_items"]
+    assert "addressed as" in prompt
+    assert "does not identify the speaker who replies" in prompt
+
+
+def test_plain_action_items_answer_in_one_sentence_when_there_are_none():
+    """Found by the chat audit: 'No action items found' followed by bullets about spending. A nothing-to-report answer is
+    one sentence and nothing else."""
+    assert "one sentence" in nim.SYSTEM_PROMPTS["action_items"]
+    assert "nothing else" in nim.SYSTEM_PROMPTS["action_items"]

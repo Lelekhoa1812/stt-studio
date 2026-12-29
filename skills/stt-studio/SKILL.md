@@ -363,7 +363,7 @@ Use `--diarize` (CLI) or `diarize=true` (API) only when the user wants to know w
 ## AI summaries and action items (optional)
 
 `POST /api/jobs/{id}/ai` with `{"mode": "summary"}` or `{"mode": "action_items"}` asks NVIDIA NIM
-(`nvidia/nemotron-3-ultra-550b-a55b`) to summarise a finished transcript or list its action items.
+(`qwen/qwen4-35b-a3b`) to summarise a finished transcript or list its action items.
 The result is stored on the job as `ai_results`. It is the only call in this skill that sends
 transcript text to a hosted service, apart from translation into another language
 (`translate`, `POST /api/jobs/{id}/translation`). A running translation can be stopped with

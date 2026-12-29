@@ -38,7 +38,7 @@ export const defaultCapabilities = {
   },
   ai: {
     available: false,
-    model: 'nvidia/nemotron-3-ultra-550b-a55b',
+    model: 'qwen/qwen4-35b-a3b',
     modes: ['summary', 'action_items'],
     reason: 'AI modes need an NVIDIA NIM key. Add NVIDIA_NIM_API_KEY_1 to .env or the environment to turn them on.',
   },

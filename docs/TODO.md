@@ -16,6 +16,7 @@ owns the next step. An item moves to Done only when the evidence named in its li
 | Dead imports removed from `backend/app.py`; tests import moved names from their source modules; unused `app_module` imports removed from the test files | `pyflakes backend/app.py` clean; full backend suite 933 passed, 20 skipped |
 | Hosted speech test file: imports at the top, no `noqa` mid-file imports, docstring no longer asserts an unverified cause | `backend/tests/test_freerouter_speech.py` (12 passed; pyflakes clean) |
 | Fingerprint wording and logs: opt-in copy says "stored on this Mac without encryption"; log guard test keeps vector values out of the log | `frontend/tests/known-speakers.spec.ts`, `backend/tests/test_known_speakers.py` (log guard) |
+| AI modes audited on six synthetic transcripts and translation (ADR 0070): default NIM model is one that answers every key; a timed-out two-model chain reports 'took too long'; plain prompts follow the cited owner and identity rules | `evaluation/tests/test_chat_audit.py` (21 tests), `backend/tests/test_ai_modes.py`, `backend/tests/test_grounded_live.py` (opt-in, all 3 pass), `docs/reports/chat-audit-2026-12-29.md` (0 flags) |
 | Local API token on `/api` and `/v1` (ADR 0066): token in `api-token` (0600), Bearer or HttpOnly cookie, paste-once in the browser, shown in Settings; CLI and MCP read it | `backend/tests/test_api_token.py` (13 tests), `frontend/tests/api-token.spec.ts` (2 tests) |
 | Diarizer pinned to `pyannote/speaker-diarization-3.1@84fd25912480287da0247647c3d2b4853cb3ee5d`, with the segmentation and embedding sub-models pinned in a vendored config (ADR 0067, ADR 0069) | `backend/tests/test_diarizer_pin.py` (8 tests); real load and real diarization on this Mac give the old output |
 | Startup refuses an FFmpeg below 8.1.2 (or missing or unreadable), and refuses when installed packages differ from `backend/requirements.lock` (ADR 0068) | `backend/tests/test_ffmpeg_check.py` (12 tests), `backend/tests/test_dependency_lock.py` (8 tests); real start with a fake 8.1.1 `ffmpeg` exits with the message |
@@ -40,7 +41,7 @@ owns the next step. An item moves to Done only when the evidence named in its li
 
 Run every command from the repository root unless noted. Run the backend suite alone, not in a background chain.
 
-- Backend: `backend/.venv/bin/python -m pytest -q` (969 passed, 20 skipped)
+- Backend: `backend/.venv/bin/python -m pytest -q` (958 passed, 20 skipped, 978 collected on 2026-12-29)
 - Lint: `PYTHONPATH=/tmp/pyflakes-lib python3 -m pyflakes backend/*.py backend/tests/*.py scripts/*.py $(git ls-files 'evaluation/*.py')` (34 findings left: all pytest fixture re-exports, a deliberate idiom; `# noqa` does not silence pyflakes)
 - Frontend typecheck: `cd frontend && ./node_modules/.bin/tsc --noEmit -p .` and `./node_modules/.bin/tsc -p tsconfig.tests.json --noEmit`
 - Frontend build: `cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build`
