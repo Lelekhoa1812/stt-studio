@@ -1,5 +1,4 @@
 """Local FastAPI wrapper around faster-whisper."""
-from __future__ import annotations
 
 import asyncio
 import logging
@@ -32,34 +31,23 @@ from backend.assist_routes import AssistDeps, register_assist_routes
 from backend.job_store import REPO_ROOT
 from backend.audio_store import AudioStore
 from backend.worker import SerialWorker
-from backend.job_store import (DEFAULT_BEAM_SIZE, DEFAULT_MODEL, INTERRUPTED_MESSAGE, TERMINAL_STATUSES, Job,  # noqa: F401
-                               JobCancelled, JobControl, JobStore, StorageError, _data_dir, _data_dir_label,
-                               _file_size)
-from backend.model_catalog import (MODEL_CATALOG_PATH, RUNTIME_CAPABILITIES, MLX_LANGUAGE_NAMES, MLX_LANGUAGE_CODES,  # noqa: F401
-                                   model_capabilities, accepts_prompt, _MODEL_SIZES, _load_model_catalog, MODEL_CATALOG,
-                                   MODEL_CATALOG_BY_ID, MODEL_ALIASES, KNOWN_MODELS, COMPUTE_TYPES,
-                                   WHISPER_LANGUAGE_CODES, _model_is_cached, _cache_folder, _shared_blobs,
-                                   _folder_bytes, _remove_model_folder)
-from backend.media import (_MEDIA_PROTOCOL_WHITELIST, _FFPROBE_STDOUT_LIMIT, _PCM_RATE, _PCM_BYTES,  # noqa: F401
-                           _require_decode_space, _pcm_directory, _terminate_ffmpeg_group, DecodeFailed, _decode,
-                           _read_log, _run_ffmpeg, _bounded_decode_command, _part_decode_command, NoSamples, _map_pcm,
-                           _SILENCE_STDERR_CAP, _parse_silence_midpoints, _accumulate_silence_stderr,
+from backend.job_store import (DEFAULT_MODEL, INTERRUPTED_MESSAGE, TERMINAL_STATUSES, Job, JobCancelled, JobControl,
+                               JobStore, StorageError, _data_dir, _data_dir_label)
+from backend.model_catalog import (RUNTIME_CAPABILITIES, MLX_LANGUAGE_NAMES, model_capabilities, accepts_prompt,
+                                   MODEL_CATALOG, MODEL_CATALOG_BY_ID, COMPUTE_TYPES, WHISPER_LANGUAGE_CODES,
+                                   _model_is_cached, _cache_folder, _folder_bytes, _remove_model_folder)
+from backend.media import (_FFPROBE_STDOUT_LIMIT, _decode, _run_ffmpeg, _bounded_decode_command, _part_decode_command,
                            _read_available_silence_stderr, _silence_midpoints, _find_cut_points, _part_spans,
-                           _read_pipe_bytes, _stop_ffprobe, _run_ffprobe, _packet_duration, _probe_audio_duration,
-                           _ffprobe_media)
-from backend.runtimes import (_model_factory, _note_transcribed_part, _TimelineControl, InferenceAdapter,  # noqa: F401
-                              FasterWhisperAdapter, _mlx_audio_available, _mlx_snapshot, _mlx_loader, _mlx_to_array,
-                              _mlx_rows, _MlxInstance, MlxAudioAdapter, _default_adapters, ModelBusy, _with_offset,
-                              _take_language, _chunk_meta, ModelManager, _release_accelerator_cache)
-from backend.request_checks import (LIVE_CAPTION_BUSY, MAX_INITIAL_PROMPT_CHARS, _download_error, _public_error,  # noqa: F401
-                                    _require_audio, _normalize_language, _require_model_language, _normalize_task,
-                                    _check_initial_prompt, AcceptedControls, _accept_controls, _require_diarization,
-                                    _run_diarization, _spoken_language, _validate_model_settings, live_caption_running)
-from backend.uploads import (_PLAYLIST_STARTS, _is_playlist, _store_upload, _LIVE_UPLOADS, _LIVE_UPLOADS_LOCK,  # noqa: F401
-                             _track_upload, _untrack_upload, _descriptor_path, _process_has_open, _owner_is_gone,
+                           _probe_audio_duration, _ffprobe_media)
+from backend.runtimes import (FasterWhisperAdapter, _mlx_rows, _MlxInstance, MlxAudioAdapter, _default_adapters,
+                              ModelBusy, ModelManager, _release_accelerator_cache)
+from backend.request_checks import (LIVE_CAPTION_BUSY, MAX_INITIAL_PROMPT_CHARS, _public_error, _require_audio,
+                                    _normalize_language, _require_model_language, _normalize_task,
+                                    _check_initial_prompt, _accept_controls, _require_diarization, _run_diarization,
+                                    _spoken_language, _validate_model_settings, live_caption_running)
+from backend.uploads import (_store_upload, _LIVE_UPLOADS, _LIVE_UPLOADS_LOCK, _track_upload, _untrack_upload,
                              _sweep_stale_temp_files)
-from backend.middleware import (MAX_JSON_BODY_BYTES, MAX_TRANSCRIPT_BODY_BYTES, TRANSCRIPT_ROUTES,  # noqa: F401
-                                LocalAndBoundedUploadMiddleware)
+from backend.middleware import LocalAndBoundedUploadMiddleware
 from backend.transcription_routes import TranscriptionDeps, register_transcription_routes  # noqa: F401
 from backend.model_routes import ModelDeps, register_model_routes  # noqa: F401
 from backend.batch_routes import BatchDeps, register_batch_routes  # noqa: F401
