@@ -27,8 +27,13 @@ for every entry, and the model cache, downloads and the detail panel all assume 
   three approximate pieces). Two Playwright tests cover the detail panel and the existing size notice.
 - The existing expectations of the runtime list, the default adapter set and the cache listing were
   updated to include the hosted runtime or exclude hosted rows.
-- Language is not offered for hosted models yet. The gateway's language parameter is forwarded but
-  unverified, so the UI does not promise it.
+- Language is not offered for hosted models. Checked live on 2026-12-29 with an English clip:
+  ElevenLabs Scribe v2 honours the `language` field (it reports `de` when asked for `de`) and rejects an
+  unknown code such as `xx` with HTTP 400. Fish Transcribe 2 Pro ignores the field (it reports `en` for a
+  `de` request and accepts `xx`). The picker therefore keeps auto-detect for both models.
+- Timestamps are coarse: the gateway returns plain text only (its API contract says so), so each hosted
+  row is one 100-second piece with approximate times.
+- Both models are paid through FreeRouter's account credit (gateway contract, `docs/API_CONTRACTS.md`).
 - The OpenAI-compatible routes (`/v1/models`, `/v1/audio/transcriptions`) offer a hosted model once a
   FreeRouter key is set, because it can run without a download. Without a key it is not offered.
 - Live captions refuse hosted models with 422, because a caption repeats every few seconds and would
