@@ -425,6 +425,34 @@ def test_cli_transcribe_applies_saved_vocabulary_fixes(server, tmp_path, capsys)
     assert record["text"] == "HELLO"
 
 
+def test_cli_transcribe_hints_saved_vocabulary_terms(monkeypatch, tmp_path, capsys):
+    fake = FakeModel()
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    api = create_app(ModelManager(lambda model, compute_type: fake))
+    instance = uvicorn.Server(uvicorn.Config(api, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=instance.run, daemon=True)
+    thread.start()
+    for _ in range(200):
+        if instance.started:
+            break
+        time.sleep(0.05)
+    monkeypatch.setenv("STT_STUDIO_URL", f"http://127.0.0.1:{port}")
+    try:
+        assert cli.main(["vocabulary", "add-term", "Kubernetes"]) == 0
+        capsys.readouterr()
+        clip = _make_media(tmp_path / "clip.mp4", seconds=1)
+        assert cli.main(["transcribe", str(clip), "--json"]) == 0
+        job_calls = [kwargs for _, kwargs in fake.calls if "initial_prompt" in kwargs]
+        assert job_calls
+        assert all("Kubernetes" in (call.get("initial_prompt") or "") for call in job_calls)
+    finally:
+        instance.should_exit = True
+        thread.join(timeout=5)
+
+
 def test_two_destinations_are_a_usage_error_not_a_silent_choice(tmp_path, capsys):
     clip = tmp_path / "clip.wav"
     clip.write_bytes(b"x")
