@@ -10,6 +10,7 @@ import pytest
 
 from backend import diarization
 from test_stt_cli import REPO, _make_media, server  # noqa: F401  (server is a fixture)
+from test_watch_folder import serve  # noqa: F401  (serve starts an engine and keeps FakeModel)
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is required")
 MODERN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -123,6 +124,30 @@ def test_mcp_transcribe_applies_saved_vocabulary_fixes(server, client, tmp_path)
     assert status["status"] == "completed"
     read = client.tool("get_transcript", job_id=job_id)[1]
     assert read["text"] == "[0:00:00] HELLO"
+
+
+def test_mcp_transcribe_hints_saved_vocabulary_terms(serve, tmp_path):  # noqa: F811
+    live = serve()
+    client = Client()
+    try:
+        client.send("initialize", {"protocolVersion": "2025-11-25"})
+        body = json.dumps({"terms": ["Kubernetes"]}).encode()
+        request = urllib.request.Request(live.url + "/api/vocabulary", data=body, method="PUT",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request) as reply:
+            assert reply.status == 200
+        video = _make_media(tmp_path / "talk.mp4", seconds=1)
+        failed, queued = client.tool("transcribe_file", path=str(video))
+        assert not failed, queued
+        status = client.tool("get_job_status", job_id=queued["id"], wait_seconds=30)[1]
+        assert status["status"] == "completed"
+        job_calls = [kwargs for _, kwargs in live.model.calls if "initial_prompt" in kwargs]
+        assert job_calls
+        assert all("Kubernetes" in (call.get("initial_prompt") or "") for call in job_calls)
+    finally:
+        if client.process.poll() is None:
+            client.process.kill()
+            client.process.wait()
 
 
 @pytest.mark.parametrize("name,arguments", [
