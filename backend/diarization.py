@@ -27,6 +27,14 @@ MODEL_ID = "pyannote/speaker-diarization-3.1"
 # (a test checks both). Move it only after re-checking the model card and the license.
 MODEL_REVISION = "84fd25912480287da0247647c3d2b4853cb3ee5d"
 MODEL_LICENSE = "MIT"  # Read from the Hugging Face model card; re-check it before changing MODEL_ID.
+# The pipeline config is vendored as backend/diarizer_pipeline.yaml: the upstream file at MODEL_REVISION with the two
+# sub-models pinned below. Removing those suffixes must give back the upstream file (sha256 below).
+PIPELINE_CONFIG_NAME = "diarizer_pipeline.yaml"
+UPSTREAM_CONFIG_SHA256 = "04ad9cd59a93c3a7c754200ecc9e1c4ba87bf1657ef8a4debf7555e711daeeda"
+SUB_MODEL_REVISIONS = {
+    "pyannote/segmentation-3.0": "e66f3d3b9eb0873085418a7b813d3b369bf160bb",
+    "pyannote/wespeaker-voxceleb-resnet34-LM": "837717ddb9ff5507820346191109dc79c958d614",
+}
 CLI_PATH = Path(__file__).with_name("diarize_cli.py")
 SAMPLE_RATE = 16000
 

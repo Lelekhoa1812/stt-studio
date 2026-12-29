@@ -20,10 +20,10 @@ import warnings
 import wave
 from collections import namedtuple
 
-# Model and the Hugging Face revision it is loaded at. Must equal diarization.MODEL_ID@MODEL_REVISION (tested).
-# The pipeline's own config still names its segmentation and embedding models without a revision, so those two
-# are not pinned yet (see takeover.md).
-CHECKPOINT = "pyannote/speaker-diarization-3.1@84fd25912480287da0247647c3d2b4853cb3ee5d"
+# The vendored pipeline config (diarization.PIPELINE_CONFIG_NAME, next to this file). It names the pipeline's
+# segmentation and embedding models at pinned revisions, so nothing here loads a moving hub name (tested).
+PIPELINE_CONFIG = "diarizer_pipeline.yaml"
+PIPELINE_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), PIPELINE_CONFIG)
 
 
 def _exit_when_orphaned(parent_pid: int, poll_seconds: float = 1.0) -> threading.Event:
@@ -78,7 +78,7 @@ def load(token: str):
 
     # Keep torch.load's weights-only safety; allow only the classes pyannote checkpoints contain.
     torch.serialization.add_safe_globals([torch.torch_version.TorchVersion, Specifications, Problem, Resolution])
-    pipeline = Pipeline.from_pretrained(CHECKPOINT, use_auth_token=token)
+    pipeline = Pipeline.from_pretrained(PIPELINE_CONFIG_PATH, use_auth_token=token)
     if pipeline is None:
         # Named so the backend can recognise a gated-model refusal and explain the fix.
         raise RuntimeError("gated model access was refused; the token lacks the model terms")

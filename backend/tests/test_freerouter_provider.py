@@ -51,6 +51,9 @@ def test_nvidia_stays_the_default_provider(monkeypatch):
 
 def test_each_provider_reads_only_its_own_key_variables(monkeypatch):
     monkeypatch.setattr(nim, "_read_env_file", lambda name: "")  # keep the project's real .env out of this test
+    # Clear every key variable first, so keys exported in the developer's shell cannot leak into the test.
+    for name in nim.NVIDIA.key_variables + nim.FREEROUTER.key_variables:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("FREEROUTER_API_KEY", "sk-fr-env")
     monkeypatch.setenv("NVIDIA_NIM_API_KEY_1", "nv-env")
 
