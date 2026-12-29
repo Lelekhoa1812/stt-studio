@@ -1,5 +1,5 @@
 import { Copy, HardDrive, LoaderCircle, RefreshCw, Trash2, X } from 'lucide-react'
-import { AiModes, type AiSupport } from '@/components/AiModes'
+import { AiModes, type AiProvider, type AiProviderId, type AiSupport } from '@/components/AiModes'
 import { AudioPlayer } from '@/components/AudioPlayer'
 import { ExportMenu } from '@/components/ExportMenu'
 import { FolderEditor } from '@/components/Folders'
@@ -32,6 +32,7 @@ const baseLanguage = (code: string) => code.toLowerCase().split(/[-_]/)[0]
 
 type Props = {
   docs: Documents; messages: ReturnType<typeof useMessages>; control: RunControl; history: History; ai: Ai; aiSupport: AiSupport
+  aiProvider: AiProvider; onAiProvider: (id: AiProviderId) => void
   search: TranscriptSearch; player: ReturnType<typeof usePlayer>; savedPlayer: ReturnType<typeof usePlayer>; selectedId: string | null
   workspaceFilename?: string; isProcessing: boolean; locked: boolean; hasFile: boolean; defaultLanguage: string; hintedLanguage: boolean
   thenFocus: (from: Element, to: string) => void
@@ -113,11 +114,11 @@ export function TranscriptPanel(props: Props) {
         <button type="button" className="button-secondary" onClick={()=>void cancelViewed()} disabled={Boolean(viewed.cancel_requested)}><X size={13}/> Cancel transcription</button>
       </div>
     </div>}
-    {(!historyOpen||viewed)&&<AiModes support={props.aiSupport} ready={ai.ready} empty={ai.empty} mode={ai.mode} result={ai.result} stale={ai.stale} pending={ai.pending}
+    {(!historyOpen||viewed)&&<AiModes support={props.aiSupport} provider={props.aiProvider} onProvider={props.onAiProvider} ready={ai.ready} empty={ai.empty} mode={ai.mode} result={ai.result} stale={ai.stale} pending={ai.pending}
       error={ai.error} saved={shownJob?.ai_results?.filter(item=>item.mode!=='translation').map(item=>item.mode)} onSelect={ai.select} onRun={ai.run} onCancel={ai.cancel} onCopy={ai.copy}
       onSeek={player.src?player.playAt:undefined} onUseName={ai.useSuggestedName} namedLabels={panelNames}/>}
     {ai.ready&&shownJob&&<Translation key={`translation-${shownJob.id}`} job={shownJob} rows={panelSegments} names={panelNames} languages={props.translationLanguages}
-      support={props.aiSupport} filename={panelFilename} docs={docs} beforeSend={history.beforeRead}/>}
+      support={props.aiSupport} filename={panelFilename} docs={docs} beforeSend={history.beforeRead} providerLabel={props.aiProvider.label}/>}
     {!panelRunning&&(diarizationReport?.status==='failed'||(diarizationReport?.status==='completed'&&diarizationReport.reason))&&<div className="speaker-failure">
       <strong>Speaker labels could not be produced.</strong><span>{diarizationReport.reason || 'No reason was given.'}</span><span>The transcript is still usable.</span>
     </div>}

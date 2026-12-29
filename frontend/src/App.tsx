@@ -151,7 +151,7 @@ export default function App() {
             activeTags={viewed?.tags as string[] | undefined} activeFolder={viewed?.folder as string | null | undefined}
             onFiled={(id, folder) => docs.updateJob(id, prev => ({ ...prev, folder }))} followed={followed} reloadKey={reloadKey} onRecordingsDeleted={recheckAudio}
             messages={alerts} onOpen={history.openHistoryJob} onDeleted={history.forgetDeletedJob}/>}
-          <TranscriptPanel docs={docs} messages={messages} control={control} history={history} ai={ai} aiSupport={effectiveAiSupport} search={search}
+          <TranscriptPanel docs={docs} messages={messages} control={control} history={history} ai={ai} aiSupport={effectiveAiSupport} aiProvider={engine.aiProvider} onAiProvider={engine.changeAiProvider} search={search}
             player={player} savedPlayer={savedPlayer} selectedId={selection.activeSegmentId} workspaceFilename={workspaceFilename}
             isProcessing={isProcessing} locked={locked} hasFile={Boolean(file)} defaultLanguage={options.defaultLanguage}
             hintedLanguage={caps.languageHint !== 'auto'} translationLanguages={engine.translationLanguages} thenFocus={thenFocus} onRerun={()=>setRerunOpen(true)}/>

@@ -8,7 +8,10 @@ export type AiItem = { statement?: string; task?: string; owner?: string | null;
 export type AiUsage = { prompt_tokens: number; completion_tokens: number; total_tokens: number }
 export type AiResult = { mode: string; text: string; model?: string; created_at?: number; items?: AiItem[]; dropped?: number; windows_failed?: number; source_digest?: string; usage?: AiUsage }
 export type AiSupport = { checked: boolean; available: boolean; reason: string | null }
+export type AiProviderId = 'nvidia' | 'freerouter'
+export type AiProvider = { id: AiProviderId; label: string }
 
+const PROVIDERS: Array<[AiProviderId, string]> = [['nvidia', 'NVIDIA NIM'], ['freerouter', 'FreeRouter']]
 const OPTIONS: Array<[AiMode, string]> = [['off', 'Off'], ['summary', 'Summary'], ['action_items', 'Action items'], ['summary_cited', 'Recap + quotes'], ['action_items_cited', 'Tasks + quotes'], ['speaker_names', 'Suggest names']]
 const TITLES: Record<Exclude<AiMode, 'off'>, string> = { summary: 'Summary', action_items: 'Action items', summary_cited: 'Recap with quotes', action_items_cited: 'Tasks with quotes', speaker_names: 'Suggested names' }
 const cx = (...xs: Array<string | false | undefined | null>) => xs.filter(Boolean).join(' ')
@@ -33,33 +36,40 @@ type Props = {
   onSeek?: (seconds: number) => void
   onUseName?: (label: string, name: string) => void
   namedLabels?: Record<string, string>
+  // Where the transcript text goes. Without onProvider the switch is not shown.
+  provider?: AiProvider
+  onProvider?: (id: AiProviderId) => void
 }
 
 const validStart = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 86400 * 7
 const tokenCount = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0
-export const usageLine = (usage: unknown) => {
+export const usageLine = (usage: unknown, label = 'NVIDIA NIM') => {
   if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
   const counts = usage as Record<string, unknown>
   if (!tokenCount(counts.prompt_tokens) || !tokenCount(counts.completion_tokens) || !tokenCount(counts.total_tokens)) return null
-  return `NVIDIA NIM used ${counts.prompt_tokens} prompt tokens and ${counts.completion_tokens} completion tokens (${counts.total_tokens} total).`
+  return `${label} used ${counts.prompt_tokens} prompt tokens and ${counts.completion_tokens} completion tokens (${counts.total_tokens} total).`
 }
 const shortName = (name: string) => name.length > 40 ? `${name.slice(0, 40)}…` : name
 // A reply from the server is data: keep only items that are objects, and show a bad shape as plain text.
 const safeItems = (items: unknown): AiItem[] | undefined => Array.isArray(items) ? items.filter((item): item is AiItem => Boolean(item) && typeof item === 'object' && !Array.isArray(item)) : undefined
 
-function AiModesPanel({ support, ready, empty, mode, result, stale, pending, error, saved, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels }: Props) {
+function AiModesPanel({ support, ready, empty, mode, result, stale, pending, error, saved, onSelect, onRun, onCopy, onCancel, onSeek, onUseName, namedLabels, provider, onProvider }: Props) {
   const cancel = () => { onCancel?.(); onSelect('off') }
   const elapsed = useElapsed(mode !== 'off' && pending)
-  const tokens = usageLine(result?.usage)
+  const providerName = provider?.label ?? 'NVIDIA NIM'
+  const tokens = usageLine(result?.usage, providerName)
   const enabled = ready && support.available
   const usable = (value: AiMode) => enabled || (ready && (value === 'off' || Boolean(saved?.includes(value))))
   const hint = !support.checked ? 'Checking AI mode support…' : !support.available ? support.reason : !ready ? (empty ? 'AI modes need transcript text.' : 'AI modes are available once the transcript is complete.') : null
   return <div className="ai-modes">
     <div className="ai-modes-bar">
+      {onProvider && <div className="ai-provider" role="radiogroup" aria-label="AI provider">
+        {PROVIDERS.map(([id, label]) => <button key={id} type="button" role="radio" aria-checked={provider?.id === id} className={cx('ai-option', provider?.id === id && 'is-selected')} onClick={() => onProvider(id)}>{label}</button>)}
+      </div>}
       <div className="ai-switcher" role="radiogroup" aria-label="AI mode">
         {OPTIONS.map(([value, label]) => <button key={value} type="button" role="radio" aria-checked={mode === value} disabled={!usable(value)} className={cx('ai-option', mode === value && 'is-selected')} title={saved?.includes(value) ? 'Saved result' : undefined} onClick={() => onSelect(value)}>{label}{saved?.includes(value) && <span className="ai-saved-dot"/>}</button>)}
       </div>
-      <p className="ai-notice">Selecting a mode sends the transcript text, never the audio, to NVIDIA NIM. A dot marks a saved result, which opens without sending anything.</p>
+      <p className="ai-notice">Selecting a mode sends the transcript text, never the audio, to {providerName}. A dot marks a saved result, which opens without sending anything.</p>
     </div>
     {hint && <p className="ai-hint">{hint}</p>}
     {mode !== 'off' && (pending
@@ -91,7 +101,7 @@ function AiModesPanel({ support, ready, empty, mode, result, stale, pending, err
                 : <div className="ai-text" dir="auto">{result.text}</div>}
               {Boolean(result.windows_failed) && <small>{result.windows_failed === 1 ? '1 transcript window could not be checked.' : `${result.windows_failed} transcript windows could not be checked.`}</small>}
               {tokens && <small>{tokens}</small>}
-              <small>Written by {result.model ?? 'NVIDIA NIM'}. {result.items ? 'Each quote was checked against the transcript.' : 'Check it against the transcript before you rely on it.'}</small>
+              <small>Written by {result.model ?? providerName}. {result.items ? 'Each quote was checked against the transcript.' : 'Check it against the transcript before you rely on it.'}</small>
             </section>
           : null)}
   </div>

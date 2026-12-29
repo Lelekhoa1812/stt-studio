@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AiSupport } from '@/components/AiModes'
+import type { AiProvider, AiProviderId, AiSupport } from '@/components/AiModes'
 import { type SpeakerSupport, UNKNOWN_SPEAKER_SUPPORT } from '@/components/SpeakerLabelOption'
-import { api } from '@/lib/api'
+import { api, sendJson } from '@/lib/api'
 import { prettyError, type EngineLimits } from '@/lib/jobs'
 import type { MediaCaps } from '@/lib/mediaAccept'
 import { customModel, modelList, presets, REPOSITORY_ID, type Model } from '@/lib/models'
@@ -34,6 +34,7 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
   const [translationLanguages, setTranslationLanguages] = useState<Record<string, string>>({})
   const [speakerSupport, setSpeakerSupport] = useState<SpeakerSupport>(UNKNOWN_SPEAKER_SUPPORT)
   const [aiSupport, setAiSupport] = useState<AiSupport>({ checked: false, available: false, reason: null })
+  const [aiProvider, setAiProvider] = useState<AiProvider>({ id: 'nvidia', label: 'NVIDIA NIM' })
 
   const defaultPicked = useRef(false)
 
@@ -68,6 +69,7 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
       setSpeakerSupport({ checked: true, available: Boolean(speakers?.available),
         reason: speakers?.reason || (speakers?.available ? null : 'Speaker labels are not available on this server.') })
       setAiSupport({ checked: true, available: Boolean(ai?.available), reason: ai?.reason || (ai?.available ? null : 'AI modes are not available on this server.') })
+      if (ai?.provider === 'nvidia' || ai?.provider === 'freerouter') setAiProvider({ id: ai.provider, label: String(ai.label || 'NVIDIA NIM') })
       setMediaCaps({ accepted_extensions: data.accepted_extensions, accepts_any_ffmpeg_decodable_media: data.accepts_any_ffmpeg_decodable_media })
       if (data.translation_languages && typeof data.translation_languages === 'object') setTranslationLanguages(data.translation_languages)
       setEngineLimits(data.limits ?? null); if (Array.isArray(data.languages)) setLanguages(data.languages)
@@ -77,6 +79,11 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
     }
   }, [startModel])
   useEffect(() => { refresh(); const id = window.setInterval(refresh, 15000); return () => window.clearInterval(id) }, [refresh])
+  // Saves the switch on the engine, then reads capabilities back so the panels show what the engine now uses.
+  const changeAiProvider = useCallback(async (id: AiProviderId) => {
+    try { await api('/api/ai/provider', sendJson('PUT', { provider: id })); await refresh() }
+    catch (e) { setError(prettyError(e)) }
+  }, [refresh, setError])
   const beamMax = engineLimits?.beam_size?.[1] ?? 20
   useEffect(() => { setSettings(current => current.beam > beamMax ? { ...current, beam: beamMax } : current) }, [beamMax])
 
@@ -91,7 +98,7 @@ export function useEngine(options: RunOptions, setError: (message: string) => vo
     return true
   }
   return {
-    health, translationLanguages, models, modelsError, computeTypes, loadedModels, mediaCaps, languages, speakerSupport, aiSupport, refresh, rememberCustomModel, addCustomModel,
+    health, translationLanguages, models, modelsError, computeTypes, loadedModels, mediaCaps, languages, speakerSupport, aiSupport, aiProvider, changeAiProvider, refresh, rememberCustomModel, addCustomModel,
     beamMax, maxBatchFiles: engineLimits?.max_batch_files ?? 25,
     engineBusy: activeJobs !== null && engineLimits?.max_active_jobs !== undefined && activeJobs >= engineLimits.max_active_jobs,
   }

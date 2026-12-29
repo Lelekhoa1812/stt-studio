@@ -20,10 +20,11 @@ const lines = (items: unknown): Line[] => Array.isArray(items) ? items.flatMap(i
 type Props = {
   job: Job; rows: Segment[]; names: SpeakerNames; languages: Record<string, string>; support: AiSupport; filename?: string
   docs: Documents; beforeSend: () => Promise<void>
+  providerLabel?: string
 }
 
 /** A saved transcript in another language, made by NVIDIA NIM when asked. The transcript itself is not changed. */
-export function Translation({ job, rows, names, languages, support, filename, docs, beforeSend }: Props) {
+export function Translation({ job, rows, names, languages, support, filename, docs, beforeSend, providerLabel = 'NVIDIA NIM' }: Props) {
   const saved = (job.ai_results ?? []).filter(item => item.mode === 'translation') as Saved[]
   const kept = saved.filter(item => item.saved !== false)
   const codes = Object.keys(languages)
@@ -119,7 +120,7 @@ export function Translation({ job, rows, names, languages, support, filename, do
   return <details className="translation" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
     <summary><span><Languages size={14}/> Translate{kept.length ? ` · ${kept.length} saved` : ''}</span><ChevronDown size={14}/></summary>
     {open && <div className="translation-body">
-      <p className="field-hint" id="translation-notice">Translating sends the transcript text, never the audio, to NVIDIA NIM. Saved translations open without sending anything.</p>
+      <p className="field-hint" id="translation-notice">Translating sends the transcript text, never the audio, to {providerLabel}. Saved translations open without sending anything.</p>
       <div className="translation-bar">
         <span className="select-wrap"><select aria-label="Translation language" value={language} onChange={e => { setChoice(e.target.value); setNotice('') }}>
           <option value="">Choose a language…</option>
@@ -147,7 +148,7 @@ export function Translation({ job, rows, names, languages, support, filename, do
           {FORMATS.filter(([format]) => format === 'txt' || !untimed(rows)).map(([format, label]) => <button key={format} type="button" className="button-secondary" onClick={() => void download(format)} aria-label={`Download translation as ${label}`}><Download size={14}/> {label}</button>)}
         </div>
         {tokens && <p className="field-hint">{tokens}</p>}
-        <p className="field-hint">Written by {result.model ?? 'NVIDIA NIM'}. Check it before you rely on it.</p>
+        <p className="field-hint">Written by {result.model ?? providerLabel}. Check it before you rely on it.</p>
       </section>}
     </div>}
   </details>

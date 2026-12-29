@@ -243,3 +243,22 @@ test('does not flag a reopened result whose saved digest matches the transcript'
   await expect(page.getByText('Overview: the team agreed on a Friday beta.')).toBeVisible()
   await expect(page.getByText('The transcript has changed since this was written.')).toHaveCount(0)
 })
+
+test('the AI provider switch saves FreeRouter and the panels name it', async ({ page }) => {
+  let current: Record<string, unknown> = { provider: 'nvidia', label: 'NVIDIA NIM' }
+  const saved: unknown[] = []
+  await page.route('**/api/capabilities', route => route.fulfill({ json: { service: 'stt-studio', ai: { ...available, ...current } } }))
+  await page.route('**/api/ai/provider', async route => {
+    saved.push(route.request().postDataJSON())
+    current = { provider: 'freerouter', label: 'FreeRouter' }
+    await route.fulfill({ json: { ...available, ...current } })
+  })
+  await mockJob(page)
+  await transcribe(page)
+
+  await expect(page.getByRole('radio', { name: 'NVIDIA NIM' })).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('radio', { name: 'FreeRouter' }).click()
+  await expect.poll(() => saved).toEqual([{ provider: 'freerouter' }])
+  await expect(page.getByRole('radio', { name: 'FreeRouter' })).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByText('never the audio, to FreeRouter.')).toBeVisible()
+})
