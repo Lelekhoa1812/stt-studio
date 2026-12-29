@@ -19,7 +19,7 @@ owns the next step. An item moves to Done only when the evidence named in its li
 | --- | --- | --- | --- |
 | 1 | Rotate the sign-in password and revoke the FreeRouter key printed in chat on 2026-12-29 | Both were shown in plain text in the conversation | User: rotate in the FreeRouter dashboard, then set the new key in `.env` |
 | 2 | Hosted-job test flake: failed once in about 20 runs, not reproduced since | Unknown cause; the wait was raised from 5 s to 30 s as a mitigation, not a root-cause fix | Agent: rerun the loop and capture the assertion if it returns |
-| 3 | Forecasting purpose and architecture | The objective asks for an architecture that "supports forecasting purposes flexibly", but the app has no forecasting feature and the term is undefined | User: define what forecasting means here (e.g. speech-based forecasting of a transcript, or a different use) |
+| 3 | Forecasting purpose and architecture | Dropped by the user on 2026-12-29 ("not needed"). Removed from the goal's scope; no forecasting work is planned | None |
 | 4 | STT pipeline accuracy audit | Not started in this pass; the existing evaluation suite passes but has not been checked against new defects | Agent after item 4 is defined, or now with the evaluation suite as the scope |
 | 5 | API and chat audits | Not started in this pass | Agent |
 | 6 | Continuous-refine-loop journal (budget13) | Recorded through Revalidate (acceptance fail, 3 open findings); iteration 2 would start the broader audit | Agent, once item 3 is defined |
