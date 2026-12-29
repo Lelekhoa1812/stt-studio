@@ -54,6 +54,31 @@ RETRY_DELAY_SECONDS = 1.0
 MAX_RETRY_DELAY_SECONDS = 5.0
 KEY_VARIABLES = tuple(f"NVIDIA_NIM_API_KEY_{number}" for number in range(1, 10))
 NO_KEY_REASON = "AI modes need an NVIDIA NIM key. Add NVIDIA_NIM_API_KEY_1 to .env or the environment to turn them on."
+
+
+class Provider(NamedTuple):
+    """Where an AI request goes, which models answer in order, and the variables that hold its key.
+    An empty endpoint means NVIDIA's ENDPOINT, read at call time."""
+    name: str
+    endpoint: str
+    models: tuple[str, ...]
+    key_variables: tuple[str, ...]
+    no_key_reason: str
+    label: str  # how error messages name the service
+
+
+def _freerouter_endpoint() -> str:
+    """The local FreeRouter gateway, or the base URL set in the environment or .env."""
+    base = (os.environ.get("FREEROUTER_BASE_URL", "").strip() or _read_env_file("FREEROUTER_BASE_URL")
+            or "http://127.0.0.1:3301/v1")
+    return base.rstrip("/") + "/chat/completions"
+
+
+NVIDIA = Provider("nvidia", "", (MODEL_ID, *FALLBACK_MODEL_IDS), KEY_VARIABLES, NO_KEY_REASON, "NVIDIA NIM")
+# Routing aliases on the gateway: fr-quality answers first, fr-fast takes over when it cannot.
+FREEROUTER = Provider("freerouter", _freerouter_endpoint(), ("fr-quality", "fr-fast"), ("FREEROUTER_API_KEY",),
+                      "AI modes need a FreeRouter key. Add FREEROUTER_API_KEY to .env or the environment to use it.",
+                      "FreeRouter")
 SYSTEM_PROMPTS = {
     "summary": (
         "You summarise a transcript. Use only the transcript and do not add facts from outside it. "
@@ -106,10 +131,10 @@ def _cool(name: str, exc: "NimRequestError") -> None:
     _COOLDOWN[name] = time.monotonic() + seconds
 
 
-def configured_keys() -> list[tuple[str, str]]:
+def configured_keys(provider: Provider = NVIDIA) -> list[tuple[str, str]]:
     """(variable name, key) pairs in order. A value in the environment takes precedence over .env."""
     keys = []
-    for name in KEY_VARIABLES:
+    for name in provider.key_variables:
         value = os.environ.get(name, "").strip() or _read_env_file(name) or ""
         if value:
             keys.append((name, value))
@@ -287,16 +312,19 @@ def _open_chat(request: urllib.request.Request, timeout: float, cancelled: Calla
 
 
 def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = None, thinking: bool = True,
-              timeout: float = TIMEOUT_SECONDS, cancelled: Callable[[], bool] | None = None) -> str:
+              timeout: float = TIMEOUT_SECONDS, cancelled: Callable[[], bool] | None = None,
+              endpoint: str | None = None) -> str:
     """One chat completion request. The only function that touches the network, so tests replace it."""
     if cancelled and cancelled():
         raise NimCancelled
+    url = endpoint or ENDPOINT
+    label = "NVIDIA NIM" if url == ENDPOINT else "FreeRouter"
     payload: dict[str, Any] = {"model": model or MODEL_ID, "messages": messages, "temperature": 0.2,
                                "max_tokens": 4096, "stream": False}
-    if not thinking:
-        payload["chat_template_kwargs"] = {"enable_thinking": False}  # answers in seconds instead of a minute
+    if not thinking and url == ENDPOINT:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}  # NVIDIA only: answers in seconds instead of a minute
     body = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(ENDPOINT, data=body, method="POST", headers={
+    request = urllib.request.Request(url, data=body, method="POST", headers={
         "Authorization": f"Bearer {api_key}", "Accept": "application/json", "Content-Type": "application/json"})
     watch = _AbortWatch(cancelled)
     try:
@@ -319,7 +347,7 @@ def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = 
         raise
     except urllib.error.HTTPError as exc:
         try:
-            raise NimRequestError(exc.code, f"NVIDIA NIM refused the request (HTTP {exc.code})",
+            raise NimRequestError(exc.code, f"{label} refused the request (HTTP {exc.code})",
                                   retry_after=_retry_after(exc.headers)) from None
         finally:
             exc.close()
@@ -327,21 +355,21 @@ def send_chat(api_key: str, messages: list[dict[str, str]], model: str | None = 
         if cancelled and cancelled():
             raise NimCancelled from None
         if isinstance(exc, http.client.HTTPException):
-            raise NimRequestError(None, "The connection to NVIDIA NIM broke off during its answer. Try again.", model_fault=True) from None
+            raise NimRequestError(None, f"The connection to {label} broke off during its answer. Try again.", model_fault=True) from None
         if isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
-            raise NimRequestError(None, "NVIDIA NIM took too long to answer. Try again later.", model_fault=True) from None
-        raise NimRequestError(None, "Could not reach NVIDIA NIM. Check the connection and try again.") from None
+            raise NimRequestError(None, f"{label} took too long to answer. Try again later.", model_fault=True) from None
+        raise NimRequestError(None, f"Could not reach {label}. Check the connection and try again.") from None
     finally:
         watch.stop()
     if len(raw) > MAX_RESPONSE_BYTES:
-        raise NimRequestError(None, "NVIDIA NIM returned an unexpectedly large response")
+        raise NimRequestError(None, f"{label} returned an unexpectedly large response")
     try:
         payload = json.loads(raw)
         content = payload["choices"][0]["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError):
-        raise NimRequestError(None, "NVIDIA NIM returned a response that could not be read", model_fault=True) from None
+        raise NimRequestError(None, f"{label} returned a response that could not be read", model_fault=True) from None
     if not isinstance(content, str) or not content.strip():
-        raise NimRequestError(None, "NVIDIA NIM returned an empty response", model_fault=True)
+        raise NimRequestError(None, f"{label} returned an empty response", model_fault=True)
     _CHAT_USAGE.counts = _usage_counts(payload.get("usage") if isinstance(payload, dict) else None)
     return content.strip()
 
@@ -416,7 +444,7 @@ class Reply(NamedTuple):
 def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, str]], *, deadline: float,
               thinking: bool = True, check: Callable[[str], Any] | None = None,
               sleep: Callable[[float], None] | None = None,
-              cancelled: Callable[[], bool] | None = None) -> Reply:
+              cancelled: Callable[[], bool] | None = None, provider: Provider = NVIDIA) -> Reply:
     """One answer, trying each model in turn and each key within a model.
 
     A bad answer, a slow model or a retired model moves to the next model. Throttling, a refused key and other server
@@ -425,10 +453,10 @@ def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, s
     `check` raises NimRequestError(model_fault=True) for an answer that cannot be used.
     """
     if not keys:
-        raise NimRequestError(None, NO_KEY_REASON)
+        raise NimRequestError(None, provider.no_key_reason)
     pause = sleep or time.sleep
     last: NimRequestError | None = None
-    for model in (MODEL_ID, *FALLBACK_MODEL_IDS):
+    for model in provider.models:
         ordered = _ordered(keys)
         for position, (name, key) in enumerate(ordered):
             remaining = deadline - time.monotonic()
@@ -439,7 +467,7 @@ def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, s
             try:
                 _CHAT_USAGE.counts = None
                 text = send_chat(key, messages, model=model, thinking=thinking, timeout=min(TIMEOUT_SECONDS, remaining),
-                                 cancelled=cancelled)
+                                 cancelled=cancelled, endpoint=provider.endpoint or ENDPOINT)
                 if check is not None:
                     check(text)
                 logger.info("AI mode %s completed with %s using %s", mode, model, name)
@@ -455,23 +483,23 @@ def _complete(mode: str, messages: list[dict[str, str]], keys: list[tuple[str, s
                 logger.warning("AI mode %s: %s with %s failed (HTTP %s)", mode, model, name, exc.status)
                 if not model_failed:
                     _cool(name, exc)
-                more_to_try = position + 1 < len(ordered) or (model_failed and model != FALLBACK_MODEL_IDS[-1])
+                more_to_try = position + 1 < len(ordered) or (model_failed and model != provider.models[-1])
                 if more_to_try and _backs_off(exc.status):
                     pause(_backoff_delay(exc))
                 if model_failed:
                     break
         else:
             if last is not None and last.status in (401, 402, 403, 429):
-                raise NimRequestError(last.status, f"NVIDIA NIM did not accept any configured key (last HTTP {last.status}). "
+                raise NimRequestError(last.status, f"{provider.label} did not accept any configured key (last HTTP {last.status}). "
                                                    "Try again later, or check the keys in .env.")
-    raise last or NimRequestError(None, "NVIDIA NIM did not return a usable reply")
+    raise last or NimRequestError(None, f"{provider.label} did not return a usable reply")
 
 
 def generate(mode: str, transcript: str, keys: list[tuple[str, str]],
              sleep: Callable[[float], None] | None = None,
-             cancelled: Callable[[], bool] | None = None) -> Reply:
+             cancelled: Callable[[], bool] | None = None, provider: Provider = NVIDIA) -> Reply:
     """Plain text for a mode, and the model that wrote it. Stops after PLAIN_DEADLINE_SECONDS."""
-    return _complete(mode, build_messages(mode, transcript), keys, sleep=sleep,
+    return _complete(mode, build_messages(mode, transcript), keys, sleep=sleep, provider=provider,
                      deadline=time.monotonic() + PLAIN_DEADLINE_SECONDS, cancelled=cancelled)
 
 
@@ -489,7 +517,7 @@ _NUMBERED = re.compile(r"^\s*<<(\d+)>>[ \t]*(.*)$", re.MULTILINE)
 def _numbered_reply(text: str, count: int) -> list[str]:
     found = {int(number): line.strip() for number, line in _NUMBERED.findall(text)}
     if any(not found.get(number) for number in range(1, count + 1)):
-        raise NimRequestError(None, "NVIDIA NIM did not translate every line. Try again.", model_fault=True)
+        raise NimRequestError(None, "The model did not translate every line. Try again.", model_fault=True)
     return [found[number] for number in range(1, count + 1)]
 
 
@@ -527,12 +555,13 @@ def _check_translation(sources: list[str], text: str, language: str, same_langua
     untouched = [_norm(source) == _norm(reply) for source, reply in pairs
                  if not same_language and _is_prose(source, 3) and not _already_in(source, language)]
     if sum(not script.search(reply) for reply in foreign) * 2 > len(foreign) or sum(untouched) * 2 > len(untouched):
-        raise NimRequestError(None, f"NVIDIA NIM did not translate the text into {language}. Try again.", model_fault=True)
+        raise NimRequestError(None, f"The model did not translate the text into {language}. Try again.", model_fault=True)
 
 
 def translate(lines: list[str], language: str, keys: list[tuple[str, str]],
               sleep: Callable[[float], None] | None = None, source: str | None = None,
-              cancelled: Callable[[], bool] | None = None) -> tuple[list[str], str, dict[str, int] | None]:
+              cancelled: Callable[[], bool] | None = None,
+              provider: Provider = NVIDIA) -> tuple[list[str], str, dict[str, int] | None]:
     """Each line in `language`, in order, and the model that did it. Fails as a whole rather than leaving gaps.
     `source` is the language the lines are in, when known."""
     batches: list[list[str]] = [[]]
@@ -545,7 +574,7 @@ def translate(lines: list[str], language: str, keys: list[tuple[str, str]],
         size += len(line)
     deadline = time.monotonic() + TRANSLATION_DEADLINE_SECONDS
     result: list[str] = []
-    model = MODEL_ID
+    model = provider.models[0]
     usage: dict[str, int] | None = None
     for batch in batches:
         messages = [{"role": "system", "content": TRANSLATION_PROMPT.format(language=language)},
@@ -554,7 +583,7 @@ def translate(lines: list[str], language: str, keys: list[tuple[str, str]],
             raise NimCancelled
         reply = _complete("translation", messages, keys, deadline=deadline, thinking=False, sleep=sleep,
                           check=lambda text, batch=batch: _check_translation(batch, text, language, source == language),
-                          cancelled=cancelled)
+                          cancelled=cancelled, provider=provider)
         result += _numbered_reply(reply.text, len(batch))
         model = reply.model
         usage = _add_usage(usage, reply.usage)
@@ -609,7 +638,7 @@ def parse_items(raw: str) -> list[dict[str, Any]]:
         if isinstance(data, dict) and isinstance(data.get("items"), list):
             return [item for item in data["items"] if isinstance(item, dict)]
         position = text.find("{", position + 1)
-    raise NimRequestError(None, "NVIDIA NIM returned a reply that was not structured", model_fault=True)
+    raise NimRequestError(None, "The model returned a reply that was not structured", model_fault=True)
 
 
 MAX_CITED_IDS = 40
@@ -765,12 +794,12 @@ def _windows(lines: list[str]) -> list[str]:
 
 
 def _ask(mode: str, window: str, keys: list[tuple[str, str]], sleep: Callable[[float], None] | None,
-         deadline: float, cancelled: Callable[[], bool] | None = None) -> Reply:
+         deadline: float, cancelled: Callable[[], bool] | None = None, provider: Provider = NVIDIA) -> Reply:
     """One window of a grounded mode. A reply that is not structured counts as the model's fault."""
     messages = [{"role": "system", "content": GROUNDED_PROMPTS[mode]},
                 {"role": "user", "content": f"Transcript:\n\"\"\"\n{_fence_safe(window)}\n\"\"\""}]
     return _complete(mode, messages, keys, deadline=deadline, thinking=mode in THINKING_MODES, check=parse_items,
-                     sleep=sleep, cancelled=cancelled)
+                     sleep=sleep, cancelled=cancelled, provider=provider)
 
 
 def _numbered_lines(rows: list[tuple[int, dict[str, Any]]]) -> list[str]:
@@ -785,7 +814,7 @@ def window_count(segments: list[dict[str, Any]]) -> int:
 
 def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tuple[str, str]],
                       sleep: Callable[[float], None] | None = None,
-                      cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
+                      cancelled: Callable[[], bool] | None = None, provider: Provider = NVIDIA) -> dict[str, Any]:
     """Structured items with verified citations. Long transcripts are split into windows of about 24k characters.
 
     Returns {"items", "dropped" (unverifiable items), "windows", "windows_failed", "model" (every model that answered)}. A window that fails after another
@@ -794,7 +823,7 @@ def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tupl
     if mode not in GROUNDED_PROMPTS:
         raise ValueError(f"Unknown AI mode: {mode}")
     if not keys:
-        raise NimRequestError(None, NO_KEY_REASON)
+        raise NimRequestError(None, provider.no_key_reason)
     rows, _ = cited_transcript(segments)
     windows = _windows(_numbered_lines(rows))
     if len(windows) > MAX_WINDOWS:
@@ -808,7 +837,7 @@ def generate_grounded(mode: str, segments: list[dict[str, Any]], keys: list[tupl
         if cancelled and cancelled():
             raise NimCancelled
         try:
-            reply = _ask(mode, window, keys, sleep, deadline, cancelled)
+            reply = _ask(mode, window, keys, sleep, deadline, cancelled, provider)
             items = parse_items(reply.text)
         except NimRequestError as exc:
             failed += 1

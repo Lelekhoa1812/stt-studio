@@ -1,0 +1,73 @@
+"""FreeRouter as an opt-in AI provider: its own key, its own gateway endpoint, and fr-quality with fr-fast as fallback."""
+import pytest
+
+from backend import nim
+
+
+def test_freerouter_answers_through_its_gateway_with_fr_quality(monkeypatch):
+    seen = []
+
+    def fake(key, messages, model=None, endpoint=nim.ENDPOINT, **kw):
+        seen.append((endpoint, model, key))
+        return "Overview."
+
+    monkeypatch.setattr(nim, "send_chat", fake)
+    keys = [("FREEROUTER_API_KEY", "sk-fr-test")]
+    reply = nim.generate("summary", "Priya: hi", keys, provider=nim.FREEROUTER, sleep=lambda _: None)
+
+    assert reply.text == "Overview." and reply.model == "fr-quality"
+    assert seen == [(nim.FREEROUTER.endpoint, "fr-quality", "sk-fr-test")]
+
+
+def test_freerouter_falls_back_to_fr_fast_when_fr_quality_cannot_answer(monkeypatch):
+    seen = []
+
+    def fake(key, messages, model=None, endpoint=nim.ENDPOINT, **kw):
+        seen.append(model)
+        if model == "fr-quality":
+            raise nim.NimRequestError(503, "no capacity")
+        return "Overview."
+
+    monkeypatch.setattr(nim, "send_chat", fake)
+    reply = nim.generate("summary", "Priya: hi", [("FREEROUTER_API_KEY", "sk-fr-test")],
+                         provider=nim.FREEROUTER, sleep=lambda _: None)
+
+    assert reply.model == "fr-fast"
+    assert seen == ["fr-quality", "fr-fast"]
+
+
+def test_nvidia_stays_the_default_provider(monkeypatch):
+    seen = []
+
+    def fake(key, messages, model=None, endpoint=nim.ENDPOINT, **kw):
+        seen.append((endpoint, model))
+        return "Overview."
+
+    monkeypatch.setattr(nim, "send_chat", fake)
+    nim.generate("summary", "Priya: hi", [("NVIDIA_NIM_API_KEY_1", "nv-key")], sleep=lambda _: None)
+
+    assert seen == [(nim.ENDPOINT, nim.MODEL_ID)]
+
+
+def test_each_provider_reads_only_its_own_key_variables(monkeypatch):
+    monkeypatch.setattr(nim, "_read_env_file", lambda name: "")  # keep the project's real .env out of this test
+    monkeypatch.setenv("FREEROUTER_API_KEY", "sk-fr-env")
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY_1", "nv-env")
+
+    assert nim.configured_keys(nim.FREEROUTER) == [("FREEROUTER_API_KEY", "sk-fr-env")]
+    assert nim.configured_keys(nim.NVIDIA) == [("NVIDIA_NIM_API_KEY_1", "nv-env")]
+
+
+def test_freerouter_without_a_key_says_so_and_does_not_call_the_network(monkeypatch):
+    monkeypatch.delenv("FREEROUTER_API_KEY", raising=False)
+    monkeypatch.setattr(nim, "_read_env_file", lambda name: "")
+    monkeypatch.setattr(nim, "send_chat", lambda *a, **k: pytest.fail("must not call the gateway without a key"))
+
+    with pytest.raises(nim.NimRequestError) as info:
+        nim.generate("summary", "t", nim.configured_keys(nim.FREEROUTER), provider=nim.FREEROUTER, sleep=lambda _: None)
+    assert "FREEROUTER_API_KEY" in str(info.value)
+
+
+def test_freerouter_endpoint_comes_from_the_gateway_base_url(monkeypatch):
+    monkeypatch.setenv("FREEROUTER_BASE_URL", "http://127.0.0.1:3399/v1/")
+    assert nim._freerouter_endpoint() == "http://127.0.0.1:3399/v1/chat/completions"
