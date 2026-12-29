@@ -119,9 +119,10 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
                                      f"{nim.MAX_TRANSCRIPT_CHARS:,} characters")
         if grounded and nim.window_count(rows) > nim.MAX_WINDOWS:
             raise HTTPException(422, "The transcript is too long for this mode; use Summary or Action items instead")
-        keys = nim.configured_keys()
+        provider = nim.selected_provider(api.state.store)
+        keys = nim.configured_keys(provider)
         if not keys:
-            raise HTTPException(503, nim.NO_KEY_REASON)
+            raise HTTPException(503, provider.no_key_reason)
         flight = (job_id, request.mode)
         with api.state.jobs_lock:
             if flight in api.state.ai_in_flight:
@@ -131,14 +132,14 @@ def register_job_routes(api: FastAPI, find_job: Callable[[str], Any]) -> None:
         try:
             stopped = lambda: flight in api.state.ai_cancelled
             if grounded:
-                found = nim.generate_grounded(request.mode, rows, keys, cancelled=stopped)
+                found = nim.generate_grounded(request.mode, rows, keys, cancelled=stopped, provider=provider)
                 model = found["model"]
                 text = "\n".join(
                     "- " + (f"{item['label']} is {item['name']}" if request.mode == "speaker_names"
                             else item.get("statement") or item.get("task") or "")
                     for item in found["items"]) or "Nothing could be confirmed from the transcript."
             else:
-                reply = nim.generate(request.mode, transcript, keys, cancelled=stopped)
+                reply = nim.generate(request.mode, transcript, keys, cancelled=stopped, provider=provider)
                 text, model = reply.text, reply.model
         except nim.NimCancelled:
             raise HTTPException(409, "This AI mode was cancelled") from None

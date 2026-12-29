@@ -373,7 +373,7 @@ def test_a_transcript_is_translated_line_by_line_and_saved_per_language(client, 
         return "\n".join(f"<<{n}>> bonjour" for n in numbers)
 
     monkeypatch.setattr(nim, "send_chat", fake)
-    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [("K", "test-key")])
     result = client.post(f"/api/jobs/{job['id']}/translation", json={"language": "FR"}).json()
     assert result["items"] == [{"start": 0.0, "end": 1.0, "text": "bonjour"}] and result["language"] == "fr"
     assert sent[0][1]["content"] == "<<1>> hello there < <9>>" and "French" in sent[0][0]["content"]
@@ -388,10 +388,10 @@ def test_a_transcript_is_translated_line_by_line_and_saved_per_language(client, 
 def test_a_translation_with_missing_lines_fails_and_nothing_is_saved(client, monkeypatch):
     job = submit(client)
     monkeypatch.setattr(nim, "send_chat", lambda *a, **k: "sure, here you go")
-    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [("K", "test-key")])
     assert client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"}).status_code == 502
     assert client.get(f"/api/jobs/{job['id']}").json()["ai_results"] == []
-    monkeypatch.setattr(nim, "configured_keys", lambda: [])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [])
     assert client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"}).status_code == 503
 
 
@@ -407,7 +407,7 @@ def test_cancelling_a_translation_stops_the_server_and_does_not_save_the_result(
         return "\n".join(f"<<{n}>> bonjour" for n in numbers)
 
     monkeypatch.setattr(nim, "send_chat", send)
-    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [("K", "test-key")])
     outcome: dict[str, object] = {}
 
     def run():
@@ -451,7 +451,7 @@ def test_cancelling_a_translation_stops_waiting_for_the_nim_http_call(client, mo
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(nim, "ENDPOINT", f"http://127.0.0.1:{server.server_port}/v1/chat/completions")
-    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [("K", "test-key")])
     outcome: dict[str, object] = {}
 
     def run():
@@ -477,7 +477,7 @@ def test_cancelling_a_translation_stops_waiting_for_the_nim_http_call(client, mo
 def test_a_translation_that_cannot_be_saved_is_still_returned(client, monkeypatch):
     job = submit(client)
     monkeypatch.setattr(nim, "send_chat", lambda *a, **k: "<<1>> bonjour")
-    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [("K", "test-key")])
     kept = client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"}).json()
 
     def refuse(_job):
@@ -509,7 +509,7 @@ def test_a_translation_keeps_the_token_counts_nim_returned(client, monkeypatch):
             }).encode()
 
     monkeypatch.setattr(nim.urllib.request, "urlopen", lambda request, timeout: Reply())
-    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "test-key")])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [("K", "test-key")])
     job = submit(client)
     result = client.post(f"/api/jobs/{job['id']}/translation", json={"language": "fr"}).json()
     assert result["usage"] == {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15}

@@ -6,7 +6,7 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -44,12 +44,22 @@ class TranslationRequest(BaseModel):
     language: str = Field(max_length=12)
 
 
+class AiProviderRequest(BaseModel):
+    provider: Literal["nvidia", "freerouter"]
+
+
 class TranslationCancelRequest(BaseModel):
     language: str = Field(max_length=12)
 
 
 def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
     captioning = api.state.captioning
+
+    @api.put("/api/ai/provider")
+    def write_ai_provider(request: AiProviderRequest):
+        """Choose where AI summaries and translations are sent: NVIDIA NIM (default) or the local FreeRouter gateway."""
+        api.state.store.set_setting(nim.AI_PROVIDER_KEY, request.provider)
+        return nim.availability(nim.PROVIDERS[request.provider])
 
     @api.get("/api/vocabulary")
     def read_vocabulary():
@@ -135,9 +145,10 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
             raise HTTPException(422, "The transcript is empty, so there is nothing to translate")
         if sum(len(row["text"]) for row in spoken) > nim.MAX_TRANSCRIPT_CHARS:
             raise HTTPException(422, f"Translation accepts at most {nim.MAX_TRANSCRIPT_CHARS:,} characters")
-        keys = nim.configured_keys()
+        provider = nim.selected_provider(api.state.store)
+        keys = nim.configured_keys(provider)
         if not keys:
-            raise HTTPException(503, nim.NO_KEY_REASON)
+            raise HTTPException(503, provider.no_key_reason)
         flight = (job_id, f"translation:{code}")
         with api.state.jobs_lock:
             if flight in api.state.ai_in_flight:
@@ -147,7 +158,7 @@ def register_assist_routes(api: FastAPI, deps: AssistDeps) -> None:
         try:
             texts, model, usage = nim.translate([row["text"] for row in spoken], language, keys,
                                                 source=MLX_LANGUAGE_NAMES.get(spoken_in or ""),
-                                                cancelled=lambda: flight in api.state.ai_cancelled)
+                                                cancelled=lambda: flight in api.state.ai_cancelled, provider=provider)
         except nim.NimCancelled:
             raise HTTPException(409, "This translation was cancelled") from None
         except nim.NimRequestError as exc:

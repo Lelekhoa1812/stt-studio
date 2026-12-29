@@ -141,9 +141,18 @@ def configured_keys(provider: Provider = NVIDIA) -> list[tuple[str, str]]:
     return keys
 
 
-def availability() -> dict[str, Any]:
-    reason = None if configured_keys() else NO_KEY_REASON
-    return {"available": reason is None, "model": MODEL_ID, "modes": list(MODES), "reason": reason}
+AI_PROVIDER_KEY = "ai_provider"  # the saved switch; NVIDIA NIM when unset or unknown
+PROVIDERS = {NVIDIA.name: NVIDIA, FREEROUTER.name: FREEROUTER}
+
+
+def selected_provider(store: Any) -> Provider:
+    return PROVIDERS.get(store.get_setting(AI_PROVIDER_KEY), NVIDIA)
+
+
+def availability(provider: Provider = NVIDIA) -> dict[str, Any]:
+    reason = None if configured_keys(provider) else provider.no_key_reason
+    return {"available": reason is None, "provider": provider.name, "label": provider.label,
+            "model": provider.models[0], "modes": list(MODES), "reason": reason}
 
 
 def transcript_text(segments: list[dict[str, Any]]) -> str:

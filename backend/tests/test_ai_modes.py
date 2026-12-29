@@ -190,13 +190,15 @@ def test_no_key_is_a_503_with_the_reason_and_capabilities_say_so(monkeypatch, no
     assert response.status_code == 503
     assert "NVIDIA_NIM_API_KEY_1" in response.json()["detail"]
     assert client.get("/api/capabilities").json()["ai"] == {
-        "available": False, "model": nim.MODEL_ID, "modes": ["summary", "action_items"], "reason": nim.NO_KEY_REASON}
+        "available": False, "provider": "nvidia", "label": "NVIDIA NIM", "model": nim.MODEL_ID,
+        "modes": ["summary", "action_items"], "reason": nim.NO_KEY_REASON}
     assert fake.calls == []
 
 
 def test_capabilities_report_ai_available_when_a_key_is_set(monkeypatch, keys):
     body = _api().get("/api/capabilities").json()
-    assert body["ai"] == {"available": True, "model": nim.MODEL_ID, "modes": ["summary", "action_items"], "reason": None}
+    assert body["ai"] == {"available": True, "provider": "nvidia", "label": "NVIDIA NIM", "model": nim.MODEL_ID,
+                          "modes": ["summary", "action_items"], "reason": None}
     assert KEY_ONE not in json.dumps(body) and KEY_TWO not in json.dumps(body)
 
 

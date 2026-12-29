@@ -166,7 +166,7 @@ def test_exports_and_ai_use_the_saved_speaker_names(data_dir, monkeypatch):
     assert raw.splitlines()[1] == "Speaker 2: The budget is ready"
 
     seen = []
-    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "x")])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [("K", "x")])
     monkeypatch.setattr(nim, "send_chat", lambda key, messages, **kw: seen.append(messages[1]["content"]) or "ok")
     client.post("/api/jobs/job-1/ai", json={"mode": "summary"})
     assert "Priya: The budget is ready" in seen[0]
@@ -316,7 +316,7 @@ def test_batch_lists_and_light_polls_never_read_transcripts(data_dir, monkeypatc
 def test_a_retired_model_falls_back_and_the_result_names_the_model_that_answered(monkeypatch, data_dir):
     client, _ = make()
     seed(client)
-    monkeypatch.setattr(nim, "configured_keys", lambda: [("K", "x")])
+    monkeypatch.setattr(nim, "configured_keys", lambda *a, **k: [("K", "x")])
 
     def send(key, messages, model=None, **kw):
         if model == nim.MODEL_ID:

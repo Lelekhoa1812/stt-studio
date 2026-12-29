@@ -71,3 +71,52 @@ def test_freerouter_without_a_key_says_so_and_does_not_call_the_network(monkeypa
 def test_freerouter_endpoint_comes_from_the_gateway_base_url(monkeypatch):
     monkeypatch.setenv("FREEROUTER_BASE_URL", "http://127.0.0.1:3399/v1/")
     assert nim._freerouter_endpoint() == "http://127.0.0.1:3399/v1/chat/completions"
+
+
+# The switch is a saved setting, so the choice survives a restart and every AI route follows it.
+from test_assist_features import client, submit  # noqa: E402,F401  (fixture and helper)
+
+
+def test_the_switch_defaults_to_nvidia_and_saving_freerouter_is_reported(client, monkeypatch):
+    monkeypatch.setattr(nim, "_read_env_file", lambda name: None)
+    monkeypatch.delenv("NVIDIA_NIM_API_KEY_1", raising=False)
+    monkeypatch.setenv("FREEROUTER_API_KEY", "sk-fr-test")
+    assert client.get("/api/capabilities").json()["ai"]["provider"] == "nvidia"
+
+    response = client.put("/api/ai/provider", json={"provider": "freerouter"})
+    assert response.status_code == 200 and response.json()["provider"] == "freerouter"
+    ai = client.get("/api/capabilities").json()["ai"]
+    assert ai["provider"] == "freerouter" and ai["model"] == "fr-quality" and ai["available"] is True
+
+
+def test_the_switch_refuses_an_unknown_provider(client):
+    assert client.put("/api/ai/provider", json={"provider": "elsewhere"}).status_code == 422
+
+
+def test_a_summary_uses_freerouter_when_it_is_selected(client, monkeypatch):
+    monkeypatch.setattr(nim, "_read_env_file", lambda name: None)
+    monkeypatch.setenv("FREEROUTER_API_KEY", "sk-fr-test")
+    client.put("/api/ai/provider", json={"provider": "freerouter"})
+    job = submit(client)
+    seen = []
+
+    def fake(key, messages, model=None, endpoint=None, **kw):
+        seen.append((endpoint, model, key))
+        return "Overview."
+
+    monkeypatch.setattr(nim, "send_chat", fake)
+    response = client.post(f"/api/jobs/{job['id']}/ai", json={"mode": "summary"})
+
+    assert response.status_code == 200, response.text
+    assert seen == [(nim.FREEROUTER.endpoint, "fr-quality", "sk-fr-test")]
+
+
+def test_a_summary_without_a_freerouter_key_says_so(client, monkeypatch):
+    monkeypatch.setattr(nim, "_read_env_file", lambda name: None)
+    monkeypatch.delenv("FREEROUTER_API_KEY", raising=False)
+    client.put("/api/ai/provider", json={"provider": "freerouter"})
+    job = submit(client)
+    response = client.post(f"/api/jobs/{job['id']}/ai", json={"mode": "summary"})
+
+    assert response.status_code == 503
+    assert "FREEROUTER_API_KEY" in response.json()["detail"]
