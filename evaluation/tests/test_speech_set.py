@@ -1,0 +1,118 @@
+"""The speech set: its clips are valid, and the report shows what each model got wrong, clip by clip."""
+import shutil
+import subprocess
+import unittest
+
+from evaluation.speech_set import CLIPS, clip_differences, render_report, score_model
+from evaluation.wer import tokenize
+
+
+def _english_voices() -> set[str]:
+    if shutil.which("say") is None:
+        return set()
+    listed = subprocess.run(["say", "-v", "?"], capture_output=True, text=True).stdout
+    return {line.split()[0] for line in listed.splitlines() if " en_" in line}
+
+
+class ClipSetTests(unittest.TestCase):
+    def test_every_clip_has_a_unique_id_and_enough_words_to_score(self):
+        ids = [clip["id"] for clip in CLIPS]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertGreaterEqual(len(CLIPS), 10)
+        for clip in CLIPS:
+            self.assertGreaterEqual(len(tokenize(clip["text"])), 20, clip["id"])
+
+    def test_the_set_covers_several_accents_and_fast_speech(self):
+        voices = {clip["voice"] for clip in CLIPS}
+        self.assertGreaterEqual(len(voices), 4)
+        self.assertTrue(any(clip["rate"] >= 260 for clip in CLIPS))
+
+    def test_every_voice_is_installed_on_this_mac(self):
+        installed = _english_voices()
+        if not installed:
+            self.skipTest("macOS say is not available")
+        self.assertLessEqual({clip["voice"] for clip in CLIPS}, installed)
+
+
+class ScoringTests(unittest.TestCase):
+    def test_a_correct_transcript_has_no_differences(self):
+        self.assertEqual(clip_differences("Send the budget by 9:30.", "send the budget by 9:30"), [])
+
+    def test_differences_name_the_words_that_were_wrong(self):
+        diffs = clip_differences("Linh sends the Q3 budget.", "Lin sends the Q3 budget.")
+        self.assertEqual(diffs, [("replace", "linh", "lin")])
+
+    def test_a_number_written_the_same_way_is_not_a_difference(self):
+        self.assertEqual(clip_differences("We spent 4,200 dollars.", "We spent 4200 dollars."), [])
+
+    def test_score_model_pools_the_words_of_every_clip(self):
+        results = {"a": {"reference": "one two three four", "hypothesis": "one two three four"},
+                   "b": {"reference": "five six seven eight", "hypothesis": "five six seven nine"}}
+        score = score_model(results)
+        self.assertEqual(score["errors"], 1)
+        self.assertEqual(score["reference_words"], 8)
+        self.assertAlmostEqual(score["wer"], 1 / 8)
+
+
+class ReportTests(unittest.TestCase):
+    def test_the_report_has_a_row_per_model_and_the_differences_per_clip(self):
+        per_model = {"small": {"clips": {"c1": {"reference": "a b c", "hypothesis": "a x c"}}}}
+        report = render_report(per_model, clip_titles={"c1": "Clip one"})
+        self.assertIn("| small |", report)
+        self.assertIn("Clip one", report)
+        self.assertIn("b -> x", report)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class FormatNormalizationTests(unittest.TestCase):
+    """Spoken number words and written digits are the same content: both sides are normalised before scoring."""
+
+    def test_spoken_numbers_become_digits(self):
+        from evaluation.speech_set import normalize_format
+        self.assertEqual(normalize_format("fifteen percent"), "15")
+        self.assertEqual(normalize_format("four thousand two hundred dollars"), "4200")
+        self.assertEqual(normalize_format("two hundred and forty milliseconds"), "240 milliseconds")
+        self.assertEqual(normalize_format("one point eight seconds"), "1.8 seconds")
+
+    def test_ordinal_suffixes_and_written_digits_match_the_digits(self):
+        from evaluation.speech_set import normalize_format
+        self.assertEqual(normalize_format("14th March"), "14 March")
+        self.assertEqual(normalize_format("$4,200 and 15%"), "4,200 and 15")
+
+    def test_a_word_that_is_not_a_number_is_left_alone(self):
+        from evaluation.speech_set import normalize_format
+        self.assertEqual(normalize_format("Mei Lin sends the roadmap"), "Mei Lin sends the roadmap")
+
+    def test_format_only_difference_scores_zero_after_normalisation(self):
+        from evaluation.speech_set import score_model
+        raw = score_model({"c": {"reference": "It is 240 milliseconds.", "hypothesis": "It is two hundred and forty milliseconds."}})
+        normal = score_model({"c": {"reference": "It is 240 milliseconds.", "hypothesis": "It is two hundred and forty milliseconds."}}, normalise=True)
+        self.assertGreater(raw["wer"], 0)
+        self.assertEqual(normal["wer"], 0)
+
+
+class ClipCacheTests(unittest.TestCase):
+    """A changed clip text, voice or rate must never reuse an old rendering."""
+
+    def test_the_rendered_file_name_changes_with_the_text(self):
+        from evaluation.speech_set import clip_file
+        from pathlib import Path
+        first = {"id": "c", "voice": "Daniel", "rate": 175, "text": "one two three"}
+        changed = {**first, "text": "one two four"}
+        self.assertNotEqual(clip_file(first, Path("/x")), clip_file(changed, Path("/x")))
+        self.assertEqual(clip_file(first, Path("/x")), clip_file(dict(first), Path("/x")))
+
+
+class DateAndCurrencyFormatTests(unittest.TestCase):
+    def test_a_currency_symbol_and_the_word_dollars_are_the_same(self):
+        from evaluation.speech_set import normalize_format
+        self.assertEqual(normalize_format("We spent $4,200."), normalize_format("We spent 4,200 dollars."))
+
+    def test_the_day_before_the_month_is_written_one_way(self):
+        from evaluation.speech_set import normalize_format
+        self.assertEqual(normalize_format("the 12th of May"), normalize_format("12 May"))
+        self.assertEqual(normalize_format("March 14"), normalize_format("14 March"))
+        self.assertEqual(normalize_format("the meeting on March 14"), "the meeting on 14 March")
