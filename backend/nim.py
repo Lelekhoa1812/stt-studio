@@ -67,11 +67,15 @@ class Provider(NamedTuple):
     label: str  # how error messages name the service
 
 
-def _freerouter_endpoint() -> str:
-    """The local FreeRouter gateway, or the base URL set in the environment or .env."""
+def freerouter_base() -> str:
+    """The FreeRouter gateway's /v1 base, from the environment or .env. Used for chat and speech."""
     base = (os.environ.get("FREEROUTER_BASE_URL", "").strip() or _read_env_file("FREEROUTER_BASE_URL")
             or "http://127.0.0.1:3301/v1")
-    return base.rstrip("/") + "/chat/completions"
+    return base.rstrip("/")
+
+
+def _freerouter_endpoint() -> str:
+    return freerouter_base() + "/chat/completions"
 
 
 NVIDIA = Provider("nvidia", "", (MODEL_ID, *FALLBACK_MODEL_IDS), KEY_VARIABLES, NO_KEY_REASON, "NVIDIA NIM")

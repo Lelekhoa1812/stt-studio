@@ -265,6 +265,9 @@ class _MlxInstance:
     uses_prompt: bool = False  # Qwen3-ASR accepts a vocabulary hint as its system prompt
 
 
+from backend.cloud_speech import CloudSpeechError, FreeRouterSpeechAdapter  # noqa: E402  (re-exported)
+
+
 class MlxAudioAdapter:
     """Optional Apple Silicon runtime for MLX-Audio speech models (Parakeet, Qwen3-ASR).
 
