@@ -65,7 +65,7 @@ def _fake_ffprobe(monkeypatch, streams, duration="12.5"):
         def kill(self):
             self.returncode = -9
 
-    monkeypatch.setattr(app_module.subprocess, "Popen", _Probe)
+    monkeypatch.setattr(subprocess, "Popen", _Probe)
 
 
 def _route_paths(api):

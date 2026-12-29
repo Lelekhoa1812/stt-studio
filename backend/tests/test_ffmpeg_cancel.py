@@ -7,7 +7,11 @@ import threading
 import time
 
 from backend import app as app_module
-from backend.app import JobCancelled, JobControl, _probe_audio_duration, _run_ffmpeg, _silence_midpoints
+from backend.app import JobCancelled
+from backend.job_store import JobControl
+from backend.media import _probe_audio_duration
+from backend.media import _run_ffmpeg
+from backend.media import _silence_midpoints
 
 
 class _HangingPopen:
@@ -52,7 +56,7 @@ class _SuccessPopen:
 
 def test_run_ffmpeg_terminates_when_control_is_cancelled(monkeypatch, tmp_path):
     _HangingPopen.instances.clear()
-    monkeypatch.setattr(app_module.subprocess, "Popen", _HangingPopen)
+    monkeypatch.setattr(subprocess, "Popen", _HangingPopen)
     killed = {"done": False}
 
     def killpg(pid, sig):
@@ -86,7 +90,7 @@ def test_run_ffmpeg_terminates_when_control_is_cancelled(monkeypatch, tmp_path):
 
 
 def test_run_ffmpeg_waits_for_success_when_not_cancelled(monkeypatch, tmp_path):
-    monkeypatch.setattr(app_module.subprocess, "Popen", _SuccessPopen)
+    monkeypatch.setattr(subprocess, "Popen", _SuccessPopen)
     path = tmp_path / "audio.wav"
     control = JobControl()
     _run_ffmpeg(["ffmpeg", "-i", str(path)], path, timeout=5.0, control=control)
@@ -138,7 +142,7 @@ class _SilenceFailPopen:
 
 def test_silence_midpoints_terminates_when_control_is_cancelled(monkeypatch, tmp_path):
     _HangingSilencePopen.instances.clear()
-    monkeypatch.setattr(app_module.subprocess, "Popen", _HangingSilencePopen)
+    monkeypatch.setattr(subprocess, "Popen", _HangingSilencePopen)
     killed = {"done": False}
 
     def killpg(pid, sig):
@@ -172,7 +176,7 @@ def test_silence_midpoints_terminates_when_control_is_cancelled(monkeypatch, tmp
 
 
 def test_silence_midpoints_parses_stderr_when_not_cancelled(monkeypatch, tmp_path):
-    monkeypatch.setattr(app_module.subprocess, "Popen", _SilenceSuccessPopen)
+    monkeypatch.setattr(subprocess, "Popen", _SilenceSuccessPopen)
     path = tmp_path / "long.wav"
     control = JobControl()
     pauses = _silence_midpoints(path, duration=120.0, control=control)
@@ -180,7 +184,7 @@ def test_silence_midpoints_parses_stderr_when_not_cancelled(monkeypatch, tmp_pat
 
 
 def test_silence_midpoints_returns_empty_on_scan_failure_with_control(monkeypatch, tmp_path):
-    monkeypatch.setattr(app_module.subprocess, "Popen", _SilenceFailPopen)
+    monkeypatch.setattr(subprocess, "Popen", _SilenceFailPopen)
     path = tmp_path / "long.wav"
     control = JobControl()
     assert _silence_midpoints(path, duration=120.0, control=control) == []
@@ -239,7 +243,7 @@ class _FfprobeSuccessPopen:
 
 def test_probe_audio_duration_terminates_when_control_is_cancelled(monkeypatch, tmp_path):
     _HangingFfprobePopen.instances.clear()
-    monkeypatch.setattr(app_module.subprocess, "Popen", _HangingFfprobePopen)
+    monkeypatch.setattr(subprocess, "Popen", _HangingFfprobePopen)
     control = JobControl()
     path = tmp_path / "audio.wav"
     error: list[BaseException] = []
@@ -264,7 +268,7 @@ def test_probe_audio_duration_terminates_when_control_is_cancelled(monkeypatch, 
 
 
 def test_probe_audio_duration_returns_duration_when_not_cancelled(monkeypatch, tmp_path):
-    monkeypatch.setattr(app_module.subprocess, "Popen", _FfprobeSuccessPopen)
+    monkeypatch.setattr(subprocess, "Popen", _FfprobeSuccessPopen)
     path = tmp_path / "audio.wav"
     control = JobControl()
     assert _probe_audio_duration(path, control=control) == 12.5
@@ -277,7 +281,7 @@ def test_run_ffmpeg_without_control_uses_blocking_run(monkeypatch, tmp_path):
         calls.append((command, kwargs))
         return None
 
-    monkeypatch.setattr(app_module.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     path = tmp_path / "audio.wav"
     _run_ffmpeg(["ffmpeg", "-i", str(path)], path, timeout=5.0, control=None)
     assert len(calls) == 1

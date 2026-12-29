@@ -16,6 +16,8 @@ from backend import app as app_module
 from backend import job_store
 from backend.app import ModelManager, create_app
 from test_api import FakeModel, PausingModel, _wait_for, mock_audio_tools
+from backend import runtimes as _runtimes
+import tempfile
 
 
 class WarmupFailsAdapter:
@@ -146,7 +148,7 @@ def test_accelerator_cache_failure_is_logged_at_debug_not_raised(monkeypatch, ca
     monkeypatch.setitem(sys.modules, "mlx", package)
     monkeypatch.setitem(sys.modules, "mlx.core", core)
     with caplog.at_level(logging.DEBUG, logger="backend.app"):
-        app_module._release_accelerator_cache()
+        _runtimes._release_accelerator_cache()
     assert any(record.levelno == logging.DEBUG and "MLX" in record.getMessage() for record in caplog.records)
 
 
@@ -256,7 +258,7 @@ def test_disk_full_during_upload_is_503_without_paths_and_removes_partial_file(m
         os.close(fd)
         return FullDisk()
 
-    monkeypatch.setattr(app_module.tempfile, "mkstemp", capture_mkstemp)
+    monkeypatch.setattr(tempfile, "mkstemp", capture_mkstemp)
     monkeypatch.setattr(app_module.os, "fdopen", full_disk_fdopen)
     client = TestClient(create_app(ModelManager(lambda *_: FakeModel())), base_url="http://127.0.0.1",
                         client=("127.0.0.1", 12345))
@@ -424,7 +426,7 @@ def test_startup_recovery_runs_when_the_server_starts_not_when_the_app_is_built(
 def test_stale_pcm_directories_are_removed_and_fresh_ones_stay(monkeypatch, tmp_path):
     import os
 
-    monkeypatch.setattr(app_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     old = tmp_path / "stt-pcm-old"
     fresh = tmp_path / "stt-pcm-fresh"
     held = tmp_path / "stt-pcm-held"
@@ -445,7 +447,7 @@ def test_stale_pcm_directories_are_removed_and_fresh_ones_stay(monkeypatch, tmp_
 
 
 def test_startup_sweep_removes_a_fresh_recording_whose_server_has_ended(monkeypatch, tmp_path):
-    monkeypatch.setattr(app_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     ended = subprocess.Popen([sys.executable, "-c", ""])
     ended.wait()
     orphan = tmp_path / f"whisper-upload-{ended.pid}-abc.wav"
@@ -474,7 +476,7 @@ def test_a_failed_database_upgrade_changes_nothing_and_lets_go_of_the_file(tmp_p
 def test_startup_sweep_spares_uploads_that_live_jobs_still_need(monkeypatch, tmp_path):
     import os
 
-    monkeypatch.setattr(app_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     stale = time.time() - 7200
     queued = tmp_path / "whisper-upload-queued.wav"
     orphan = tmp_path / "whisper-upload-orphan.wav"
@@ -511,7 +513,7 @@ def test_load_reports_the_device_the_adapter_runs_on(monkeypatch):
     monkeypatch.setenv("WHISPER_DEVICE", "cpu")
     manager = ModelManager(adapters={"fake-accelerated": _AcceleratedAdapter()})
     assert manager.load("model", "int8", "fake-accelerated")["device"] == "mps"
-    assert app_module.MlxAudioAdapter().device == "metal"
+    assert _runtimes.MlxAudioAdapter().device == "metal"
 
 
 def test_load_falls_back_to_the_configured_device_when_the_adapter_has_none(monkeypatch):

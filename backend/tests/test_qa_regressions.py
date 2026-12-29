@@ -17,6 +17,7 @@ from backend import audio_timeline, diarization, exporters
 from backend.tests.test_api import mock_audio_tools
 from backend.tests.test_transcript_features import Model, make, seed, upload, wait_done
 from scripts import stt_cli as cli
+from backend import job_store as _job_store, media as _media
 
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is not installed")
 
@@ -252,8 +253,8 @@ def _damage(path, share=0.06):
 
 
 def _decoded(path, tmp_path):
-    control, pcm = app_module.JobControl(), tmp_path / "out.f32"
-    app_module._decode(app_module._bounded_decode_command(path, pcm, 7200), path, pcm, 60, control, limit=7200)
+    control, pcm = _job_store.JobControl(), tmp_path / "out.f32"
+    _media._decode(_media._bounded_decode_command(path, pcm, 7200), path, pcm, 60, control, limit=7200)
     return np.fromfile(pcm, "f4"), control.audio_damaged
 
 
@@ -296,7 +297,7 @@ def test_a_recording_that_was_cut_off_says_so(tmp_path, name, stated_seconds):
 @pytest.mark.parametrize("options", [["a.aac"], ["a.mp3", "-q:a", "6", "-write_xing", "0"]])
 def test_a_file_without_a_length_is_read_to_its_end(tmp_path, options):
     path = _beeps(tmp_path / options[0], *options[1:])
-    assert abs(app_module._probe_audio_duration(path) - 60) < 0.5
+    assert abs(_media._probe_audio_duration(path) - 60) < 0.5
     assert abs(app_module._ffprobe_media(path)["duration_seconds"] - 60) < 0.5
     assert abs(cli.probe_local(path)["duration"] - 60) < 0.5
 
@@ -329,10 +330,10 @@ def test_a_queued_file_has_its_recording_on_disk_before_its_turn(monkeypatch, da
 
 
 def _in_parts(path, tmp_path, seconds, part=20):
-    pcm, sound, control = tmp_path / "part.f32", [], app_module.JobControl()
+    pcm, sound, control = tmp_path / "part.f32", [], _job_store.JobControl()
     for start in range(0, seconds, part):
         length = min(part, seconds - start)
-        app_module._decode(app_module._part_decode_command(path, pcm, start, length), path, pcm, 60, control,
+        _media._decode(_media._part_decode_command(path, pcm, start, length), path, pcm, 60, control,
                            start=start, limit=length)
         sound.append(np.fromfile(pcm, "f4"))
     return sound, control.audio_damaged
@@ -367,7 +368,7 @@ def _late_video(path, late, seconds=20):
 @pytest.mark.parametrize(("name", "late"), [("a.ts", 7), ("a.ts", 9), ("a.m2ts", 4), ("a.mpg", 4), ("a.mpg", 9), ("a.mkv", 7)])
 def test_a_video_whose_sound_starts_late_keeps_its_times(tmp_path, name, late):
     path = _late_video(tmp_path / name, late, seconds=30)  # the sound also ends after the picture
-    seconds = app_module._probe_audio_duration(path)
+    seconds = _media._probe_audio_duration(path)
     assert seconds == pytest.approx(30 + late, abs=0.3)
     assert cli.probe_local(path)["duration"] == pytest.approx(30 + late, abs=0.3)
     pcm, damaged = _decoded(path, tmp_path)
@@ -380,7 +381,7 @@ def test_a_video_whose_sound_starts_late_keeps_its_times(tmp_path, name, late):
     diarization._to_wav(path, wav)
     assert (wav.stat().st_size - 44) / 32000 == pytest.approx(len(pcm) / 16000, abs=0.05)
     # The silence before the sound is found where the decoded sound has it.
-    assert app_module._silence_midpoints(path, seconds)[0] == pytest.approx(late / 2, abs=0.2)
+    assert _media._silence_midpoints(path, seconds)[0] == pytest.approx(late / 2, abs=0.2)
 
 
 @needs_ffmpeg
@@ -452,10 +453,10 @@ def test_sound_that_begins_before_the_picture_is_kept_in_the_first_part(tmp_path
 
 @needs_ffmpeg
 def test_a_damaged_clock_cannot_stretch_a_part_over_the_next_one(monkeypatch, tmp_path):
-    path, control = _beeps(tmp_path / "a.wav"), app_module.JobControl()
+    path, control = _beeps(tmp_path / "a.wav"), _job_store.JobControl()
     pcm, chunk = tmp_path / "part.f32", tmp_path / "part.wav"
     monkeypatch.setattr(audio_timeline, "seek_args", lambda *_: ([], []))  # as if ffmpeg had ignored the limit
-    app_module._decode(app_module._part_decode_command(path, pcm, 0, 20), path, pcm, 60, control, limit=20)
+    _media._decode(_media._part_decode_command(path, pcm, 0, 20), path, pcm, 60, control, limit=20)
     cli.extract_chunk(path, 0.0, 20.0, chunk)
     assert pcm.stat().st_size == 20 * 16000 * 4
     with wave.open(str(chunk)) as sound:

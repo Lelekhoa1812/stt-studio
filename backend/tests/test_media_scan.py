@@ -15,6 +15,7 @@ from backend.job_store import JobControl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import stt_cli as cli  # noqa: E402
+from backend import media as _media
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
 CODECS = {"wav": [], "ogg": ["-c:a", "libopus"], "mp3": ["-c:a", "libmp3lame"], "ts": ["-c:a", "aac"], "m2ts": ["-c:a", "ac3"],
@@ -35,11 +36,11 @@ def _starts(samples):
 
 def _read(path, tmp_path, part=20.0):
     """The length, the tone times read in parts, and whether the engine and the command line call the file damaged."""
-    length, control, sound, hurt = app_module._probe_audio_duration(path), JobControl(), [], False
+    length, control, sound, hurt = _media._probe_audio_duration(path), JobControl(), [], False
     assert cli.probe_local(path)["duration"] == pytest.approx(length, abs=0.1)
     for start in np.arange(0, length, part):
         size, raw = float(min(part, length - start)), tmp_path / "part.f32"
-        app_module._decode(app_module._part_decode_command(path, raw, float(start), size), path, raw, 60, control,
+        _media._decode(_media._part_decode_command(path, raw, float(start), size), path, raw, 60, control,
                            start=float(start), limit=size)
         samples = np.fromfile(raw, "f4")
         sound.append(np.pad(samples, (0, max(0, round(size * 16000) - len(samples)))))

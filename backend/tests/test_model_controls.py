@@ -12,7 +12,10 @@ from fastapi.testclient import TestClient
 
 from backend import app as app_module
 from backend import job_store
-from backend.app import FasterWhisperAdapter, MlxAudioAdapter, ModelManager, create_app
+from backend.app import ModelManager, create_app
+from backend.runtimes import FasterWhisperAdapter
+from backend.runtimes import MlxAudioAdapter
+import subprocess
 
 
 def _readable_pipe(value, default: bytes = b""):
@@ -71,8 +74,8 @@ def _media_tools(monkeypatch, duration=1.0):
         def kill(self):
             self.returncode = -9
 
-    monkeypatch.setattr(app_module.subprocess, "run", run)
-    monkeypatch.setattr(app_module.subprocess, "Popen", _Probe)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", _Probe)
 
 
 def _wait_for(predicate, timeout=5.0):

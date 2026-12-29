@@ -17,11 +17,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 # Unused here, but tests patch these standard modules through backend.app.
-import importlib.util  # noqa: F401
-import platform  # noqa: F401
-import subprocess  # noqa: F401
-import sys  # noqa: F401
-import tempfile  # noqa: F401
 
 from backend import audio_timeline, diarization, exporters, instance_lock, nim, transcript_checks, vocabulary
 # The moved names are imported here so that callers and tests keep finding them on backend.app.
@@ -31,16 +26,13 @@ from backend.assist_routes import AssistDeps, register_assist_routes
 from backend.job_store import REPO_ROOT
 from backend.audio_store import AudioStore
 from backend.worker import SerialWorker
-from backend.job_store import (DEFAULT_MODEL, INTERRUPTED_MESSAGE, TERMINAL_STATUSES, Job, JobCancelled, JobControl,
-                               JobStore, StorageError, _data_dir, _data_dir_label)
-from backend.model_catalog import (RUNTIME_CAPABILITIES, MLX_LANGUAGE_NAMES, model_capabilities, accepts_prompt,
-                                   MODEL_CATALOG, MODEL_CATALOG_BY_ID, COMPUTE_TYPES, WHISPER_LANGUAGE_CODES,
-                                   _model_is_cached, _cache_folder, _folder_bytes, _remove_model_folder)
-from backend.media import (_FFPROBE_STDOUT_LIMIT, _decode, _run_ffmpeg, _bounded_decode_command, _part_decode_command,
-                           _read_available_silence_stderr, _silence_midpoints, _find_cut_points, _part_spans,
-                           _probe_audio_duration, _ffprobe_media)
-from backend.runtimes import (FasterWhisperAdapter, _mlx_rows, _MlxInstance, MlxAudioAdapter, _default_adapters,
-                              ModelBusy, ModelManager, _release_accelerator_cache)
+from backend.job_store import (DEFAULT_MODEL, INTERRUPTED_MESSAGE, TERMINAL_STATUSES, Job, JobCancelled, JobStore,
+                               StorageError, _data_dir, _data_dir_label)
+from backend.model_catalog import (MLX_LANGUAGE_NAMES, model_capabilities, accepts_prompt, MODEL_CATALOG,
+                                   MODEL_CATALOG_BY_ID, COMPUTE_TYPES, WHISPER_LANGUAGE_CODES, _model_is_cached,
+                                   _cache_folder, _folder_bytes, _remove_model_folder)
+from backend.media import _ffprobe_media
+from backend.runtimes import (ModelBusy, ModelManager)
 from backend.request_checks import (LIVE_CAPTION_BUSY, MAX_INITIAL_PROMPT_CHARS, _public_error, _require_audio,
                                     _normalize_language, _require_model_language, _normalize_task,
                                     _check_initial_prompt, _accept_controls, _require_diarization, _run_diarization,

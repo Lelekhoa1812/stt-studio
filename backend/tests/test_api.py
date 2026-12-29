@@ -11,6 +11,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import ModelManager, create_app
+from backend import media as _media, runtimes as _runtimes
+import importlib.util
+import platform
+import subprocess
+import sys
+import tempfile
 
 
 def _readable_pipe(value, default: bytes = b""):
@@ -85,8 +91,8 @@ def mock_audio_tools(monkeypatch, duration=1.0, decode_error=False, decoded_dura
         def kill(self):
             self.returncode = -9
 
-    monkeypatch.setattr(app_module.subprocess, "run", run)
-    monkeypatch.setattr(app_module.subprocess, "Popen", _Probe)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", _Probe)
     return calls
 
 
@@ -231,7 +237,7 @@ def test_ffprobe_helpers_reject_stdout_longer_than_one_mebibyte(monkeypatch, tmp
     from backend import app as app_module
 
     secret = tmp_path / "do-not-leak-this-path.wav"
-    huge = b"x" * (app_module._FFPROBE_STDOUT_LIMIT + 4096)
+    huge = b"x" * (_media._FFPROBE_STDOUT_LIMIT + 4096)
     opened: list[io.BytesIO] = []
 
     class _Stream(io.BytesIO):
@@ -263,15 +269,15 @@ def test_ffprobe_helpers_reject_stdout_longer_than_one_mebibyte(monkeypatch, tmp
         def kill(self):
             self.returncode = -9
 
-    monkeypatch.setattr(app_module.subprocess, "Popen", _Process)
-    for helper in (app_module._probe_audio_duration, app_module._ffprobe_media):
+    monkeypatch.setattr(subprocess, "Popen", _Process)
+    for helper in (_media._probe_audio_duration, app_module._ffprobe_media):
         with pytest.raises(RuntimeError) as caught:
             helper(secret)
         message = str(caught.value)
         assert message == "ffprobe output exceeded 1 MiB"
         assert str(secret) not in message
         assert secret.name not in message
-        assert opened[-1].read_total <= app_module._FFPROBE_STDOUT_LIMIT + 1
+        assert opened[-1].read_total <= _media._FFPROBE_STDOUT_LIMIT + 1
         assert opened[-1].read_total < len(huge)
 
 
@@ -395,14 +401,14 @@ def test_failed_job_reports_safe_error_and_removes_temporary_upload(monkeypatch)
     calls = mock_audio_tools(monkeypatch)
     from backend import app as app_module
     created = []
-    real_mkstemp = app_module.tempfile.mkstemp
+    real_mkstemp = tempfile.mkstemp
 
     def capture_mkstemp(*args, **kwargs):
         result = real_mkstemp(*args, **kwargs)
         created.append(Path(result[1]))
         return result
 
-    monkeypatch.setattr(app_module.tempfile, "mkstemp", capture_mkstemp)
+    monkeypatch.setattr(tempfile, "mkstemp", capture_mkstemp)
 
     class BrokenModel:
         def transcribe(self, *_args, **_kwargs):
@@ -640,8 +646,8 @@ def test_a_filled_decode_cap_continues_with_later_parts(monkeypatch):
         Path(command[-1]).write_bytes(b"\0" * (int(seconds * 16000) * 4))
         return SimpleNamespace(stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(app_module.subprocess, "run", run)
-    monkeypatch.setattr(app_module.subprocess, "Popen", _Probe)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", _Probe)
     model = FakeModel()
     client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
                         client=("127.0.0.1", 12345))
@@ -670,12 +676,12 @@ def test_cut_points_prefer_a_pause_and_stay_within_the_part_limit(monkeypatch, t
                   "silence_start: 10.4\nsilence_end: 11.0 | silence_duration: 0.6\n")
         return SimpleNamespace(returncode=0, stdout=b"", stderr=stderr.encode())
 
-    monkeypatch.setattr(app_module.subprocess, "run", run)
-    cuts = app_module._find_cut_points(tmp_path / "talk.wav", duration=25, chunk_seconds=10)
+    monkeypatch.setattr(subprocess, "run", run)
+    cuts = _media._find_cut_points(tmp_path / "talk.wav", duration=25, chunk_seconds=10)
     # 9.6 is the middle of the pause that ends on the boundary. 10.7 is past the 10 s limit, so it is not used.
     assert cuts[0] == pytest.approx(9.6)
     assert all(cut <= 10 or cut <= (cuts[index - 1] + 10 if index else 10) for index, cut in enumerate(cuts))
-    spans = app_module._part_spans(cuts, 25, 10)
+    spans = _media._part_spans(cuts, 25, 10)
     assert spans[0] == pytest.approx((0.0, 9.6))
     # Later parts may run up to two seconds past the unique cut so the boundary is heard twice.
     assert all(length <= 12 + 1e-6 for _start, length in spans)
@@ -811,8 +817,8 @@ def test_later_tail_parts_start_before_the_previous_cut(monkeypatch):
         Path(command[-1]).write_bytes(b"\0" * (int(seconds * 16000) * 4))
         return SimpleNamespace(stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(app_module.subprocess, "run", run)
-    monkeypatch.setattr(app_module.subprocess, "Popen", _Probe)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", _Probe)
     model = FakeModel()
     client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
                         client=("127.0.0.1", 12345))
@@ -907,7 +913,7 @@ class FakeMlxModel:
 def _fake_mlx_adapter(model):
     from backend import app as app_module
 
-    return app_module.MlxAudioAdapter(snapshot=lambda repo: f"/cache/{repo}",
+    return _runtimes.MlxAudioAdapter(snapshot=lambda repo: f"/cache/{repo}",
                                       loader=lambda path: model,
                                       to_array=lambda audio: ("array", len(audio)))
 
@@ -939,7 +945,7 @@ def test_mlx_adapter_maps_language_codes_for_name_based_models():
     adapter = _fake_mlx_adapter(model)
     from backend import app as app_module
 
-    instance = app_module._MlxInstance(repository="mlx-community/Qwen3-ASR-0.6B-8bit", model=model,
+    instance = _runtimes._MlxInstance(repository="mlx-community/Qwen3-ASR-0.6B-8bit", model=model,
                                        language_hint="names")
     rows, meta = adapter.transcribe(instance, np.zeros(16000, dtype=np.float32), language="fr",
                                     beam_size=1, vad_filter=False, initial_prompt=None)
@@ -954,7 +960,7 @@ def test_mlx_adapter_rejects_language_the_model_does_not_support():
     from backend import app as app_module
 
     model = FakeMlxModel(support_languages=["English"])
-    instance = app_module._MlxInstance(repository="x/y", model=model, language_hint="names")
+    instance = _runtimes._MlxInstance(repository="x/y", model=model, language_hint="names")
     with pytest.raises(ValueError, match="not supported"):
         _fake_mlx_adapter(model).transcribe(instance, np.zeros(16000, dtype=np.float32), language="ja",
                                             beam_size=1, vad_filter=False, initial_prompt=None)
@@ -963,9 +969,9 @@ def test_mlx_adapter_rejects_language_the_model_does_not_support():
 def test_mlx_segments_fall_back_to_plain_text_and_empty_output():
     from backend import app as app_module
 
-    assert app_module._mlx_rows(SimpleNamespace(text=" plain ", segments=None, sentences=None), 3.0) == [
+    assert _runtimes._mlx_rows(SimpleNamespace(text=" plain ", segments=None, sentences=None), 3.0) == [
         {"start": 0.0, "end": 3.0, "text": "plain", "avg_logprob": None, "no_speech_prob": None}]
-    assert app_module._mlx_rows(SimpleNamespace(text="  ", segments=None, sentences=None), 3.0) == []
+    assert _runtimes._mlx_rows(SimpleNamespace(text="  ", segments=None, sentences=None), 3.0) == []
 
 
 def test_compute_type_is_normalized_for_mlx_and_validated_for_faster_whisper(monkeypatch):
@@ -986,7 +992,7 @@ def test_models_endpoint_reports_runtime_capabilities_and_hides_candidates(monke
     from backend import app as app_module
 
     client = TestClient(create_app(ModelManager(lambda *_: FakeModel(), adapters={
-        "faster-whisper": app_module.FasterWhisperAdapter(lambda *_: FakeModel()),
+        "faster-whisper": _runtimes.FasterWhisperAdapter(lambda *_: FakeModel()),
         "mlx-audio": _fake_mlx_adapter(FakeMlxModel()),
     })), base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
     body = client.get("/api/models").json()
@@ -1004,16 +1010,16 @@ def test_models_endpoint_reports_runtime_capabilities_and_hides_candidates(monke
 def test_mlx_adapter_is_only_registered_on_apple_silicon_with_package(monkeypatch):
     from backend import app as app_module
 
-    monkeypatch.setattr(app_module.platform, "machine", lambda: "x86_64")
-    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
-    monkeypatch.setattr(app_module.platform, "machine", lambda: "arm64")
-    monkeypatch.setattr(app_module.sys, "platform", "darwin")
-    monkeypatch.setattr(app_module.importlib.util, "find_spec", lambda name: None)
-    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
-    monkeypatch.setattr(app_module.importlib.util, "find_spec", lambda name: object())
-    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "mlx-audio", "freerouter-cloud"}
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    assert _runtimes._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    assert _runtimes._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    assert _runtimes._default_adapters(lambda *_: None).keys() == {"faster-whisper", "mlx-audio", "freerouter-cloud"}
     monkeypatch.setenv("WHISPER_DISABLE_MLX", "1")
-    assert app_module._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
+    assert _runtimes._default_adapters(lambda *_: None).keys() == {"faster-whisper", "freerouter-cloud"}
 
 
 class PausingModel:

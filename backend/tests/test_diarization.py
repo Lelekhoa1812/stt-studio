@@ -18,6 +18,8 @@ from backend import app as app_module
 from backend import diarization, exporters
 from backend.app import ModelManager, create_app
 from test_api import FakeModel, mock_audio_tools
+from backend import model_catalog as _model_catalog
+import tempfile
 
 AVAILABLE = {"available": True, "model": diarization.MODEL_ID, "license": "MIT", "reason": None}
 
@@ -390,7 +392,7 @@ def test_the_diarizer_stops_when_its_backend_dies(monkeypatch):
 def test_stale_upload_and_diarization_copies_are_swept_but_fresh_ones_are_kept(monkeypatch, tmp_path):
     from backend import app as app_module
 
-    monkeypatch.setattr(app_module.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     old_file = tmp_path / "whisper-upload-old.wav"
     old_dir = tmp_path / "stt-diarize-old"
     fresh_file = tmp_path / "whisper-upload-fresh.wav"
@@ -414,8 +416,8 @@ def test_untimed_runtimes_refuse_speaker_labels_with_the_reason():
         app_module._require_diarization(True, "mlx-audio")
     assert caught.value.status_code == 422 and "not offered" in caught.value.detail
     app_module._require_diarization(False, "mlx-audio")  # not requested: nothing to check
-    assert app_module.RUNTIME_CAPABILITIES["faster-whisper"]["timedSegments"] is True
-    assert app_module.RUNTIME_CAPABILITIES["mlx-audio"]["timedSegments"] is False
+    assert _model_catalog.RUNTIME_CAPABILITIES["faster-whisper"]["timedSegments"] is True
+    assert _model_catalog.RUNTIME_CAPABILITIES["mlx-audio"]["timedSegments"] is False
 
 
 def test_cancel_during_labelling_reports_cancelled_not_failed(monkeypatch, tmp_path):

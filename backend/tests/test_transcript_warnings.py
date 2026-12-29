@@ -7,7 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import transcript_checks
-from backend.app import FasterWhisperAdapter, ModelManager, create_app
+from backend.app import ModelManager, create_app
+from backend.runtimes import FasterWhisperAdapter
 from backend.job_store import JobControl
 from backend.tests.test_model_controls import _finished, _media_tools
 

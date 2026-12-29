@@ -19,6 +19,7 @@ from backend import exporters, job_store, nim
 from backend.app import ModelManager, create_app
 from backend.job_store import Job, JobStore
 from backend.tests.test_api import mock_audio_tools
+from backend import media as _media
 
 ROWS = [{"start": 0.0, "end": 2.0, "text": "Xin chào, được rồi", "speaker": "Speaker 1"},
         {"start": 2.0, "end": 4.0, "text": "The budget is ready", "speaker": "Speaker 2"}]
@@ -367,7 +368,7 @@ def test_silence_output_is_read_without_waiting_for_a_full_buffer():
             data = b""
             while not data and time.monotonic() < deadline:
                 began = time.monotonic()
-                data = app_module._read_available_silence_stderr(process.stderr)
+                data = _media._read_available_silence_stderr(process.stderr)
                 assert time.monotonic() - began < 2
             assert data == b"line"
         finally:
@@ -382,7 +383,7 @@ def test_a_recording_without_a_duration_header_is_measured(tmp_path):
     if made.returncode:
         pytest.skip("this ffmpeg cannot write Opus")
     clip.write_bytes(made.stdout)
-    assert app_module._probe_audio_duration(clip) == pytest.approx(2.0, abs=0.1)
+    assert _media._probe_audio_duration(clip) == pytest.approx(2.0, abs=0.1)
     assert app_module._ffprobe_media(clip)["duration_seconds"] == pytest.approx(2.0, abs=0.1)
 
 
