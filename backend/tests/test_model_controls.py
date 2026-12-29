@@ -151,6 +151,17 @@ def test_qwen_job_adds_saved_vocabulary_terms_to_the_hint(monkeypatch, data_dir)
     assert all(call.get("system_prompt") == "A meeting., Kubernetes" for call in fake.calls)
 
 
+def test_qwen_job_applies_saved_vocabulary_fixes(monkeypatch, data_dir):
+    _media_tools(monkeypatch)
+    client, fake = _mlx_client()
+    assert client.put("/api/vocabulary", json={"replacements": [{"from": "mlx", "to": "MLX"}]}).status_code == 200
+    job = _finished(client, _post_job(client, vad_filter="false").json()["id"])
+    assert job["status"] == "completed"
+    assert job["segments"][0]["text"] == "hello from MLX"
+    assert job["info"]["vocabulary_fixes"] == 1
+    assert fake.calls
+
+
 def test_qwen_live_and_openai_answers_say_the_times_are_approximate(monkeypatch, data_dir):
     _media_tools(monkeypatch, duration=8.0)
     monkeypatch.setattr(app_module, "_model_is_cached", lambda repository: True)
