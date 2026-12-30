@@ -1,6 +1,6 @@
 # STT-Studio: remaining work and handover
 
-Last reviewed: 2026-12-30. Decisions are in `docs/adr/`. This file lists what is done, what is open, and who
+Last reviewed: 2026-12-31. Decisions are in `docs/adr/`. This file lists what is done, what is open, and who
 owns the next step. An item moves to Done only when the evidence named in its line has been run.
 
 ## Done and verified
@@ -31,26 +31,17 @@ owns the next step. An item moves to Done only when the evidence named in its li
 
 ## Open
 
-| # | Item | Why it is open | Owner / next step |
-| --- | --- | --- | --- |
-| 3 | Forecasting purpose and architecture | Dropped by the user on 2026-12-29 ("not needed"). Removed from the goal's scope; no forecasting work is planned | None |
-| 4 | STT pipeline accuracy | Measured (ADR 0072 to 0076). Open: batched deletions on real speech; sequential content loss (about 5.0% small, 1.4% turbo); one labelled recording only; thresholds not tightened | See `takeover.md` N8 and Q3 |
-| 5 | API and chat audits | Route-to-docs drift test passes; chat-level AI audit done (ADR 0070). No fresh architecture audit on record | See `takeover.md` N9 |
-| 6 | Continuous-refine-loop | `budget14` is spent and `budget15` stopped for a user decision | Open a new journal with the user's approval |
-| 7 | Hosted timestamps | The gateway returns text only, so rows are one per 100-second piece | Open until the gateway adds segments, which the contract does not promise |
-| 10 | Resource limits at startup (S5, second half) | Decided by the user: no new limit; the existing disk check before decoding stays. Closed unless the user reopens it | None |
-| 11 | Engine tokens and age | 8765 uses `data/api-token`; 8766 used `/tmp/stt-studio-verify/api-token`. Both engines restarted and `frontend/dist` rebuilt on 2026-12-30 at 21:44 | None |
-| 12 | Token limits (S1 follow-up) | A local process as the same user can read `api-token`; rotation is manual; the token panel sits in the "Vocabulary and models" column | Agent or user: decide if a Settings page is wanted |
+Open items, their state and what each needs from the user are in `takeover.md` (2026-12-31).
 
 ## Verification gates (last run)
 
 Run every command from the repository root unless noted. Run the backend suite alone, not in a background chain.
 
-- Backend: `backend/.venv/bin/python -m pytest -q` (979 passed, 24 skipped on 2026-12-30 after damaged-recording export notes; the skips are opt-in real-audio tests)
+- Backend: `backend/.venv/bin/python -m pytest -q` (994 passed, 24 skipped on 2026-12-31; the skips are opt-in real-audio tests)
 - Lint: `PYTHONPATH=/tmp/pyflakes-lib python3 -m pyflakes backend/*.py backend/tests/*.py scripts/*.py $(git ls-files 'evaluation/*.py')` (0 findings on 2026-12-30: shared fixtures are registered as pytest plugins in `backend/tests/conftest.py`)
 - Frontend typecheck: `cd frontend && ./node_modules/.bin/tsc --noEmit -p .` and `./node_modules/.bin/tsc -p tsconfig.tests.json --noEmit`
 - Frontend build: `cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build`
-- Browser: `cd frontend && ./node_modules/.bin/playwright test -c playwright.config.ts --workers=4` (308 passed, 0 skipped on 2026-12-30; run alone; a dropped dev server on 4173 gives `ERR_CONNECTION_REFUSED`. The live-engine history test reads `data/api-token`, so it needs the engine on 8765 with that token; it fails, not skips, if the engine refuses the token)
-- Evaluation: `backend/.venv/bin/python -m unittest discover -s evaluation/tests` (87 OK)
+- Browser: `cd frontend && ./node_modules/.bin/playwright test -c playwright.config.ts --workers=4` (310 passed, 0 skipped on 2026-12-31; run alone; a dropped dev server on 4173 gives `ERR_CONNECTION_REFUSED`. The live-engine history test reads `data/api-token`, so it needs the engine on 8765 with that token; it fails, not skips, if the engine refuses the token)
+- Evaluation: `backend/.venv/bin/python -m unittest discover -s evaluation/tests` (89 OK)
 - Opt-in real-audio WER: `STT_STUDIO_REAL_WHISPER=1 backend/.venv/bin/python -m pytest -q backend/tests/test_real_wer.py` (add `STT_STUDIO_REAL_HOSTED=1` for the hosted pair, which uses the FreeRouter key)
 - Gateway contract: `/Users/liamle/Downloads/projects/free-router/docs/API_CONTRACTS.md`, section "Audio speech and transcription"

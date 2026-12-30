@@ -2,6 +2,8 @@
 
 _Written: 2026-12-31. Focus for next session: full takeover. Remaining agent work first (`takeover.md` section 1), then items that need the user._
 
+**Superseded on 2026-12-31:** the engines were restarted on the current code, the audit findings were fixed and several items closed. Read `takeover.md` for what is open. The text below describes the state before that session.
+
 **Start here:** you own the STT-Studio quality mission. It is **not complete**. The previous agent is closing its own session because the user's Cursor quota ended (2026-12-31, 00:25). The engines were last restarted 2026-12-30 at 22:38, so later changes are **not live**. Read `takeover.md` section 0, then section 1. Do not mark the mission complete without requirement-by-requirement evidence.
 
 ## 1. Goal & Scope
