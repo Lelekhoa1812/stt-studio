@@ -343,6 +343,20 @@ def test_invalid_settings_empty_upload_unknown_job_and_remote_origin():
     assert denied.status_code == 403
 
 
+def test_a_page_on_another_local_port_cannot_change_anything_with_the_browsers_cookie():
+    # SameSite cookies ignore the port, so only the browser's own Sec-Fetch-Site tells these two pages apart.
+    client, _ = make_client()
+    for site in ("same-site", "cross-site"):
+        response = client.post("/api/models/unload", headers={"Origin": "http://127.0.0.1:3000",
+                                                              "Sec-Fetch-Site": site})
+        assert response.status_code == 403, site
+    old_browser = client.post("/api/models/unload", headers={"Origin": "http://127.0.0.1:3000"})
+    assert old_browser.status_code == 403
+    for headers in ({"Origin": "http://127.0.0.1:5173", "Sec-Fetch-Site": "same-origin"},  # dev server proxy
+                    {"Sec-Fetch-Site": "none"}, {}):  # typed address; CLI, MCP and the openai client
+        assert client.post("/api/models/unload", headers=headers).status_code != 403, headers
+
+
 def test_asgi_upload_body_limit_allows_multipart_overhead_and_missing_content_length(monkeypatch):
     from backend import app as app_module
     mock_audio_tools(monkeypatch)

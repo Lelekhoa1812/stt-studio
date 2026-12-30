@@ -77,13 +77,23 @@ class LocalAndBoundedUploadMiddleware:
             return
 
         if scope.get("method") in {"POST", "PUT", "PATCH", "DELETE"}:
+            # Another port on this Mac counts as the same site, so the browser still sends the SameSite cookie there.
+            # Browsers say so in Sec-Fetch-Site, which a page cannot set. Scripts send no such header.
+            fetch_site = headers.get(b"sec-fetch-site", b"").lower()
+            if fetch_site in {b"same-site", b"cross-site"}:
+                await reject(403, "Mutations are only allowed from this app's own page")
+                return
             origin = headers.get(b"origin")
             if origin:
                 try:
-                    origin_host = (urlsplit(origin.decode("latin-1")).hostname or "").lower()
+                    parts = urlsplit(origin.decode("latin-1"))
+                    origin_host = (parts.hostname or "").lower()
                 except ValueError:
-                    origin_host = ""
-                if origin_host not in {"localhost", "127.0.0.1", "::1"}:
+                    parts, origin_host = None, ""
+                # Without Sec-Fetch-Site (an old browser) the port must match too.
+                same_server = fetch_site != b"" or (
+                    parts is not None and parts.netloc.lower() == headers.get(b"host", b"").decode("latin-1").lower())
+                if origin_host not in {"localhost", "127.0.0.1", "::1"} or not same_server:
                     await reject(403, "Mutations are only allowed from a local origin")
                     return
 

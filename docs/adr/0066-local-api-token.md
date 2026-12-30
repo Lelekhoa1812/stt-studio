@@ -38,3 +38,5 @@ report called this the top security gap after the MCP server's access.
 ## Alternatives considered
 - Serve the token inside the page: rejected. Any local process could load the page and read it.
 - Token only in the file, no browser login: rejected. The web app would have no way to read it.
+
+Later: ADR 0084 refuses writes from another local port.
