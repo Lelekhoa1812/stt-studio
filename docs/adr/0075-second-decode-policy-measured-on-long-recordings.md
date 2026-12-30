@@ -1,7 +1,8 @@
 # ADR 0075: A second-decode policy helps small on two long recordings and does nothing for turbo; no product change yet
 
 Status: Accepted as a measurement (2026-12-30). Follows ADR 0074. The product code is unchanged. The choice between the options
-below belongs to the user.
+below belongs to the user. **Superseded in part by ADR 0076:** on a real 20-minute recording, sequential decoding is best and the
+second decode does not beat it, so the synthetic gain for small does not carry over.
 
 ## Context
 ADR 0074 found that both decode modes drop speech on long recordings, and that the timing and density detectors cannot see it.

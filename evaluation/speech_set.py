@@ -444,15 +444,21 @@ def choose_per_speech_unit(speech: list[tuple[float, float]], sequential: list[t
     return " ".join(text.strip() for _start, _end, text in chosen if text.strip())
 
 
-def _batched_segments(instance: Any, audio: Any) -> list[tuple[float, float, str]]:
+def batched_vad(*, product: bool) -> Any:
+    """The voice-activity settings for a batched decode: the product's batched settings, or the library default (None)."""
+    from backend.transcript_checks import whisper_vad_options
+
+    return whisper_vad_options(batched=True) if product else None
+
+
+def _batched_segments(instance: Any, audio: Any, *, product_vad: bool = True) -> list[tuple[float, float, str]]:
     """Segments from faster-whisper's batched pipeline, with the product's batched options."""
     from faster_whisper import BatchedInferencePipeline
 
     from backend.runtimes import BATCH_SIZE
-    from backend.transcript_checks import whisper_vad_options
 
     decoded, _info = BatchedInferencePipeline(instance).transcribe(
-        audio, language="en", beam_size=5, vad_filter=True, vad_parameters=whisper_vad_options(batched=True),
+        audio, language="en", beam_size=5, vad_filter=True, vad_parameters=batched_vad(product=product_vad),
         batch_size=BATCH_SIZE, without_timestamps=False)
     return [(seg.start, seg.end, seg.text) for seg in decoded]
 
@@ -525,6 +531,73 @@ def _run_coverage(workdir: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def reference_text(document: dict[str, Any]) -> str:
+    """One reference text from a Quotient transcript file: its audio lines, in order."""
+    return " ".join(str(document["transcript"]["audio"]).split())
+
+
+def _extract_minutes(source: Path, minutes: float, out: Path) -> Path:
+    """The first minutes of a recording as 16 kHz mono 16-bit WAV, the format the product decodes to."""
+    if not out.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", str(minutes * 60), "-i", str(source), "-vn", "-ac", "1",
+                        "-ar", "16000", "-c:a", "pcm_s16le", str(out)], check=True)
+    return out
+
+
+def _run_real(workdir: Path, args: argparse.Namespace) -> int:
+    """A recording from the Quotient app, scored against its AWS transcript, with the local transcript as a check."""
+    from backend.runtimes import _model_factory
+    from backend.transcript_checks import _speech_spans
+
+    source, reference_path = Path(args.source), Path(args.reference)
+    wav = _extract_minutes(source, args.minutes, workdir / f"real-{args.minutes:g}min.wav")
+    local_path = Path(args.local_reference) if args.local_reference else reference_path.parents[1] / "local" / "transcript.json"
+    documents = {"aws": json.loads(reference_path.read_text(encoding="utf-8")),
+                 "local": json.loads(local_path.read_text(encoding="utf-8"))}
+    reference = reference_text(documents["aws"])
+    clip_id, title = "quotient-recording", f"Quotient recording, first {args.minutes:g} minutes"
+    per_model: dict[str, dict[str, Any]] = {
+        "reference check: local transcript vs AWS": {"clips": {clip_id: {
+            "reference": reference, "hypothesis": reference_text(documents["local"])}}}}
+    audio = _wav_float32(wav)
+    speech = _speech_spans(audio)
+    for name in ("small", "large-v3-turbo"):
+        options = {"compute_type": "int8"} | MODELS[name]
+        instance = _model_factory(options["model"], options["compute_type"])
+        if args.batched_default_vad:
+            started = time.monotonic()
+            batched = _batched_segments(instance, audio, product_vad=False)
+            key = f"{name} batched default-vad"
+            per_model[key] = {"clips": {clip_id: {"reference": reference, "hypothesis": " ".join(
+                t.strip() for _s, _e, t in batched if t.strip())}}, "seconds": round(time.monotonic() - started, 1)}
+            print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}", flush=True)
+            continue
+        started = time.monotonic()
+        sequential = _segments(instance, audio, condition=True)
+        seq_seconds = time.monotonic() - started
+        started = time.monotonic()
+        batched = _batched_segments(instance, audio)
+        bat_seconds = time.monotonic() - started
+        texts = {
+            "sequential": " ".join(t.strip() for _s, _e, t in sequential if t.strip()),
+            "batched": " ".join(t.strip() for _s, _e, t in batched if t.strip()),
+            "second-decode": choose_per_speech_unit(speech, sequential, batched),
+        }
+        seconds = {"sequential": seq_seconds, "batched": bat_seconds, "second-decode": seq_seconds + bat_seconds}
+        for mode, hypothesis in texts.items():
+            key = f"{name} {mode}"
+            per_model[key] = {"clips": {clip_id: {"reference": reference, "hypothesis": hypothesis}},
+                              "seconds": round(seconds[mode], 1)}
+            print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}"
+                  f" in {round(seconds[mode], 1)} s", flush=True)
+    Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.report).write_text(render_report(per_model, {clip_id: title}), encoding="utf-8")
+    Path(args.json).write_text(json.dumps(per_model, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"wrote {args.report}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--report", default=None)
@@ -535,6 +608,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--long", action="store_true",
                         help="one recording of all clips, decoded sequentially and batched (faster-whisper models)")
     parser.add_argument("--reverse", action="store_true", help="with --long: play the clips last first")
+    parser.add_argument("--real", action="store_true",
+                        help="a Quotient recording (--source) against its AWS transcript (--reference)")
+    parser.add_argument("--source", default=None, help="with --real: the recording (mp4 or wav)")
+    parser.add_argument("--reference", default=None, help="with --real: the AWS transcript.json")
+    parser.add_argument("--local-reference", default=None, help="with --real: the local transcript.json (optional)")
+    parser.add_argument("--minutes", type=float, default=20.0, help="with --real: how much of the recording to use")
+    parser.add_argument("--batched-default-vad", action="store_true",
+                        help="with --real: only the batched decode, with the library's default voice-activity settings")
     parser.add_argument("--second", action="store_true",
                         help="experiment: sequential and batched decodes, and the per-speech-unit choice between them")
     parser.add_argument("--coverage", action="store_true",
@@ -544,15 +625,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batched", action="store_true",
                         help="faster-whisper models only: the product's batched pipeline (other runtimes ignore it)")
     args = parser.parse_args(argv)
-    stem = ("speech-set-second-decode-2026-12-30" if args.second else
+    stem = ("speech-set-quotient-batched-default-vad-2026-12-30" if args.real and args.batched_default_vad else
+            "speech-set-quotient-2026-12-30" if args.real else
+            "speech-set-second-decode-2026-12-30" if args.second else
             "speech-set-coverage-2026-12-30" if args.coverage else
             "speech-set-conditioning-2026-12-30" if args.conditioning else
             "speech-set-long-reversed-2026-12-30" if args.long and args.reverse else
             "speech-set-long-2026-12-30" if args.long else
             "speech-set-batched-2026-12-30" if args.batched else
             "speech-set-hint-2026-12-30" if args.hint else "speech-set-2026-12-30")
-    args.report = args.report or f"docs/reports/{stem}.md"
-    args.json = args.json or f"docs/reports/{stem}-raw.json"
+    # A real recording's text is private: its outputs stay in the git-ignored workdir, never in docs/reports.
+    folder = Path(args.workdir) / "private" if args.real else Path("docs/reports")
+    args.report = args.report or str(folder / f"{stem}.md")
+    args.json = args.json or str(folder / f"{stem}-raw.json")
     if args.from_json:
         per_model = json.loads(Path(args.from_json).read_text(encoding="utf-8"))
         titles = {clip["id"]: clip["title"] for clip in CLIPS}
@@ -571,6 +656,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_coverage(workdir, args)
     if args.second:
         return _run_second_decode(workdir, args)
+    if args.real:
+        return _run_real(workdir, args)
     wavs = {clip["id"]: render_clip(clip, workdir) for clip in CLIPS}
     per_model: dict[str, dict[str, Any]] = {}
     for name, model in MODELS.items():

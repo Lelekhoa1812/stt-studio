@@ -1,0 +1,58 @@
+# ADR 0076: On a real 20-minute recording, sequential decoding is best and batched decoding deletes speech; the product default stays sequential
+
+Status: Accepted as a measurement (2026-12-30). Supersedes the synthetic-speech conclusion in ADR 0075 for the question of which
+decode to default to. The product code is unchanged. The batched option's accuracy cost is recorded as an open quality gap.
+
+## Context
+ADR 0074 and ADR 0075 used ten synthetic clips joined into two 90-second recordings. On those, batched decoding gave fewer errors
+in total for all three models. The user asked for real recordings, and pointed to the local Quotient app. Its
+`derivatives/sbc-checkpoint.mp4` is a 55-minute recording. Its `response/aws/transcript.json` covers the first 20 minutes and
+has status `needs_review`.
+
+## Decision
+- The harness (`evaluation/speech_set.py --real`) takes the first 20 minutes of the recording as 16 kHz mono WAV and scores each
+  decode against the AWS transcript. The local transcript (`response/local/transcript.json`) is scored against the AWS one as a
+  reference check.
+- The AWS transcript is a machine transcript, not human-verified. It is not an accuracy standard. The two machine transcripts
+  differ by 2.5% word error over 2,662 words. Scores here measure agreement with that reference, and they are relative between
+  modes.
+- No product default changes. Sequential decoding is the best of the three modes on this recording for both models.
+
+## Measurements (2026-12-30, 20 minutes of one real recording, numbers normalised, 2,661 reference words)
+
+| Model, decode | WER | Deletions / substitutions / insertions | Time (s) |
+| --- | --- | --- | --- |
+| small, sequential | 17.7% | 324 / 116 / 31 | 145 |
+| small, batched | 22.7% | 490 / 86 / 27 | 103 |
+| small, second decode | 18.8% | not split | 248 |
+| large-v3-turbo, sequential | 11.1% | 125 / 94 / 77 | 783 |
+| large-v3-turbo, batched | 18.2% | 390 / 70 / 25 | 409 |
+| large-v3-turbo, second decode | 11.9% | not split | 1192 |
+| small, batched, library default VAD | 22.7% | identical to product VAD | 82 |
+| large-v3-turbo, batched, library default VAD | 18.2% | identical to product VAD | 527 |
+
+Reference check: the local transcript against the AWS transcript is 2.5% (67 of 2,661).
+
+Reports and raw outputs are kept in the git-ignored `.local/speech-set/private/` folder, because they hold the text of a
+private meeting. They are not committed. The numbers above are the record.
+
+## What the measurements show
+- Batched decoding deletes speech. Its output has 490 deletions (small) and 390 (turbo), against 324 and 125 sequential. Turbo
+  batched hears about 2,290 of 2,661 reference words.
+- The product's batched voice-activity settings (160 ms minimum silence) do not cause it. The library default gives identical
+  output. The cause is still unknown. A batch-size or chunking test is the next candidate, not yet run.
+- Sequential decoding also deletes speech: 324 deletions for small (12% of reference words). Real speech is harder than the
+  short synthetic clips (small: 6.3%) and similar to the long synthetic recording (small sequential: 16.0%, ADR 0074; real: 17.7%). A real-speech gap remains in the default too.
+- The second decode does not beat sequential on real speech: it is close to sequential but slightly worse for both models, and
+  it costs about 1.7 times the time. The synthetic gain for small (ADR 0075) did not hold.
+
+## Consequences
+- Keep sequential decoding as the default. The batched option, which users can tick, costs 5 to 7 word-error points on real
+  long audio. That is an accuracy gap the product does not warn about. A warning or a default change needs a decision from the
+  user.
+- The speech-loss gap in sequential decoding (12% of words for small, 5% for turbo on this recording) is the largest measured
+  quality gap. It is not fixed by any option tested here.
+- Real evidence is one recording, 20 minutes, one run each. It does not show variance across speakers, accents or recording
+  quality. The machine reference is a limit: a human-checked transcript would give absolute accuracy.
+- Synthetic results (ADR 0072 to ADR 0075) stay useful for the clip-level and format findings. They are not a basis for the
+  long-recording default.

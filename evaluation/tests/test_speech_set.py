@@ -276,3 +276,22 @@ class SecondDecodeTests(unittest.TestCase):
         sequential = [(1.0, 3.0, "hello there"), (50.0, 53.0, "thank you for watching")]
         batched = [(1.0, 3.0, "hi there")]
         self.assertEqual(choose_per_speech_unit(speech, sequential, batched), "hello there")
+
+
+class RealRecordingTests(unittest.TestCase):
+    """A transcript file from the Quotient app becomes one reference text: its audio lines, in order."""
+
+    def test_the_audio_lines_join_into_one_reference(self):
+        from evaluation.speech_set import reference_text
+
+        document = {"transcript": {"audio": "good morning all\nthe budget   is late\n\nwe need a plan", "video": "slide"}}
+        self.assertEqual(reference_text(document), "good morning all the budget is late we need a plan")
+
+
+class BatchedVadTests(unittest.TestCase):
+    def test_product_batched_vad_is_selectable_against_the_library_default(self):
+        from evaluation.speech_set import batched_vad
+
+        product = batched_vad(product=True)
+        self.assertEqual(product.min_silence_duration_ms, 160)
+        self.assertIsNone(batched_vad(product=False))
