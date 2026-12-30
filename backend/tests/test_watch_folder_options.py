@@ -5,8 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 from test_api import FakeModel
-from test_watch_folder import (_folders, _get_json, _jobs, _make_media, _watcher, pytestmark,  # noqa: F401
-                               serve, watch)
+import test_watch_folder
+from test_watch_folder import _folders, _get_json, _jobs, _make_media, _watcher, watch
+
+pytestmark = test_watch_folder.pytestmark
 
 
 class WordsModel(FakeModel):

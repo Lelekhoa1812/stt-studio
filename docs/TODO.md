@@ -49,7 +49,7 @@ owns the next step. An item moves to Done only when the evidence named in its li
 Run every command from the repository root unless noted. Run the backend suite alone, not in a background chain.
 
 - Backend: `backend/.venv/bin/python -m pytest -q` (962 passed, 24 skipped on 2026-12-30 after ADR 0077; the skips are opt-in real-audio tests)
-- Lint: `PYTHONPATH=/tmp/pyflakes-lib python3 -m pyflakes backend/*.py backend/tests/*.py scripts/*.py $(git ls-files 'evaluation/*.py')` (34 findings left: all pytest fixture re-exports, a deliberate idiom; `# noqa` does not silence pyflakes)
+- Lint: `PYTHONPATH=/tmp/pyflakes-lib python3 -m pyflakes backend/*.py backend/tests/*.py scripts/*.py $(git ls-files 'evaluation/*.py')` (0 findings on 2026-12-30: shared fixtures are registered as pytest plugins in `backend/tests/conftest.py`)
 - Frontend typecheck: `cd frontend && ./node_modules/.bin/tsc --noEmit -p .` and `./node_modules/.bin/tsc -p tsconfig.tests.json --noEmit`
 - Frontend build: `cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build`
 - Browser: `cd frontend && ./node_modules/.bin/playwright test -c playwright.config.ts --workers=4` (307 passed, 0 skipped; run alone; a dropped dev server on 4173 gives `ERR_CONNECTION_REFUSED`. The live-engine history test reads `data/api-token`, so it needs the engine on 8765 with that token; it fails, not skips, if the engine refuses the token)

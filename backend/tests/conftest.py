@@ -13,6 +13,10 @@ from starlette.testclient import TestClient as _StarletteTestClient  # noqa: E40
 
 from backend import api_token  # noqa: E402
 
+# Shared fixtures live in the test modules that define them; registering those modules as plugins makes the
+# fixtures available to every test without importing fixture names (pyflakes flags that).
+pytest_plugins = ("test_history_features", "test_stt_cli", "test_stt_cli_commands", "test_watch_folder")
+
 _original_client_init = _StarletteTestClient.__init__
 
 

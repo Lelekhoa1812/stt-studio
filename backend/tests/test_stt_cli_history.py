@@ -5,8 +5,7 @@ import zipfile
 
 import pytest
 
-from test_stt_cli import _make_media, cli, server  # noqa: F401  (server is a fixture)
-from test_stt_cli_commands import api  # noqa: F401  (api is a fixture)
+from test_stt_cli import _make_media, cli
 
 
 class Reply(io.BytesIO):

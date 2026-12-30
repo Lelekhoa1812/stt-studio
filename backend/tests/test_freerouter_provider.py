@@ -1,6 +1,7 @@
 """FreeRouter as an opt-in AI provider: its own key, its own gateway endpoint, and fr-quality with fr-fast as fallback."""
 import pytest
 
+import backend.app as app_module
 from backend import nim
 
 
@@ -77,7 +78,14 @@ def test_freerouter_endpoint_comes_from_the_gateway_base_url(monkeypatch):
 
 
 # The switch is a saved setting, so the choice survives a restart and every AI route follows it.
-from test_assist_features import client, submit  # noqa: E402,F401  (fixture and helper)
+from test_assist_features import make, submit
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "_require_audio", lambda *a, **k: None)
+    with make(tmp_path, monkeypatch) as value:
+        yield value
 
 
 def test_the_switch_defaults_to_nvidia_and_saving_freerouter_is_reported(client, monkeypatch):

@@ -9,8 +9,7 @@ import urllib.request
 import pytest
 
 from backend import diarization
-from test_stt_cli import REPO, _make_media, server  # noqa: F401  (server is a fixture)
-from test_watch_folder import serve  # noqa: F401  (serve starts an engine and keeps FakeModel)
+from test_stt_cli import REPO, _make_media
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg is required")
 MODERN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",

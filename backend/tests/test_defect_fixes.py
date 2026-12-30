@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from backend import exporters, nim
-from test_history_features import _zip, client, submit  # noqa: F401  (client is a fixture)
-from test_stt_cli import _make_media, cli, server  # noqa: F401  (server is a fixture)
+from test_history_features import _zip, submit
+from test_stt_cli import _make_media, cli
 
 ROOT = Path(__file__).resolve().parents[2]
 JOB = "11111111-1111-1111-1111-111111111111"
