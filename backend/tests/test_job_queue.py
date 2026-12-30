@@ -282,8 +282,9 @@ def test_a_caller_who_leaves_during_a_running_v1_request_stops_the_decode(monkey
         def transcribe(self, source, **kwargs):
             return endless(), SimpleNamespace(language="en", language_probability=0.98, duration=600.0)
 
+    # Before create_app, which hands this check to the /v1 routes. CI has no downloaded model.
+    monkeypatch.setattr(engine, "_model_is_cached", lambda repository: repository == "Systran/faster-whisper-small")
     api = create_app(ModelManager(lambda *_: Endless()))
-    monkeypatch.setattr(engine, "_model_is_cached", lambda *_: True)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
