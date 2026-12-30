@@ -79,7 +79,7 @@ All were chosen by the user unless marked.
 
 ## 5. Next Steps
 
-1. `takeover.md` N7 to N9.
+1. `takeover.md` N7 to N10.
 2. Then ask about the items that need the user.
 
 Definition of done: every item in `takeover.md` is done with evidence or dropped by the user, gates pass on the final commit, and the user confirms.

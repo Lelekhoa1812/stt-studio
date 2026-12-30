@@ -26,6 +26,14 @@ The goal is **active and not complete**.
 - Dependency lock leaves dev tools and `httpx` unpinned (ADR 0068).
 - Token panel has no Settings page; `docs/TODO.md` item 12.
 
+### N10. From the 2026-12-30 architecture audit (read from code, not reproduced)
+- Hosted models cut every 100 s exactly, with no pause search or overlap (`backend/cloud_speech.py`), so a word across a cut can be lost. ADR 0064 does not discuss it.
+- The CLI re-uploads a whole batch every 3 s while refused, because the server refuses only after receiving the body.
+- The jobs lock is held while a kept recording is moved; on another disk that is a long copy.
+- `GET /api/jobs/{id}?wait=` sleeps in a server thread; many waiters could use up the thread pool.
+- Exports carry no note when the recording was damaged.
+- Running engines predate the audit fixes; ask before restarting.
+
 ## 2. Needs the user
 
 | ID | Item | What is needed | Done when |
