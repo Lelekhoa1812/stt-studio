@@ -1,71 +1,94 @@
-# Handoff: STT-Studio, hosted speech and defect clean-up
+# Handoff: STT-Studio audit and refinement, session of 2026-12-29 to 2026-12-30
 
-_Written: 2026-12-29. Focus for next session: general continuation. The detailed next steps are in `takeover.md`._
+_Written: 2026-12-30. Focus for next session: general continuation (agent-doable gaps first, then items that need the user)._
 
-**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is still **active and not complete**. The defects that could be cleared in this pass are cleared, and every gate is green. Read `takeover.md` first, then ask the user the decisions it lists before you change code.
+**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is **active and not complete**. Code gates were green on the last code commit, but the running app is older than the code and some docs are wrong after the last changes. Read `takeover.md` and start with N1 to N3.
 
 ## 1. Goal & Scope
-- Objective: keep auditing and refining STT-Studio (local macOS speech-to-text: FastAPI backend in `backend/`, React/Vite frontend in `frontend/`). Record decisions as ADRs and progress in `docs/TODO.md` and the loop journal.
-- Done in the session: FreeRouter as an opt-in AI provider (ADRs 0061–0063), and FreeRouter-hosted cloud speech (ADRs 0064–0065).
-- In scope next: the open items in `takeover.md`.
-- Out of scope: forecasting (the user dropped it on 2026-12-29). Fast mode is never to be enabled.
-- User constraints that still apply:
-  - Integrate a FreeRouter model only after the user confirms the key and the model.
-  - Commit and push to `origin/main` once work is verified, as authorised.
-  - Never mark the goal complete without verified evidence.
+
+- Objective: audit and refine STT-Studio (local macOS speech-to-text: FastAPI in `backend/`, React/Vite in `frontend/`). Record decisions as ADRs (`docs/adr/`), progress in `docs/TODO.md` and the loop journals (`.goal-loop/`).
+- Out of scope: forecasting (the goal text still mentions it; the user dropped it on 2026-12-29).
+- User constraints:
+  - Confirm each FreeRouter key and model with the user before adding a new integration.
+  - Commit and push to `origin/main` once verified. No attribution trailers. Never force-push.
+  - Never enable fast mode. Never print credential values.
+  - Real-audio checks use recordings from the local Quotient app only. Their text is private: keep outputs in `.local/`, never commit them.
+  - Do not mark the goal complete without requirement-by-requirement evidence.
 
 ## 2. Current State & Changes Made
-- Git: branch `main`, tracks `origin/main`. The last commit before this pass was `acacd34`, already pushed. The commit for this pass is the one that adds `handoff.md` and `takeover.md` (`git log -1`).
-- Defect fixes in this pass:
-  - `backend/tests/test_freerouter_speech.py`: imports moved to the top of the file (no mid-file `noqa` imports). `_media_tools` now comes from `backend.tests.test_model_controls`, as `test_transcript_warnings.py` already does. The `_await_job` docstring no longer asserts a cause that was never verified.
-  - `backend/tests/test_agent_api.py`, `backend/tests/test_api.py`, `backend/tests/test_media_scan.py`: 11 unused `from backend import app as app_module` imports removed. They were left over from the earlier app cleanup.
-  - `docs/TODO.md`: the backend count was 932 and is now 933 passed, 20 skipped. The flake status and the gate commands are corrected (they now run from the repo root).
-  - The previous `handoff.md` (dated 2026-12-24, a closed round) was moved to `handoff-2026-12-24.md`. It was not deleted.
-  - `takeover.md`: new, the detailed next-step list.
-- Gate results from this pass, all run after the defect fixes:
-  - Backend: `backend/.venv/bin/python -m pytest -q` gives 933 passed, 20 skipped, from the repo root.
-  - Browser: Playwright gives 305 passed (run alone, `--workers=4`).
-  - Frontend: `tsc --noEmit -p .` exit 0; `tsc -p tsconfig.tests.json --noEmit` exit 0; `tsc -b && vite build` exit 0.
-  - Evaluation: 21 OK.
-  - Lint: pyflakes gives 34 findings, all pytest fixture re-exports (deliberate idiom, see section 4).
-- Services listening on this Mac (checked at the end of this pass):
-  - FreeRouter gateway on `127.0.0.1:3301` (Node). Source: `/Users/liamle/Downloads/projects/free-router`.
-  - Python on `127.0.0.1:8765` (the login service, against the real `data/`; see `handoff-2026-12-24.md`). Run `scripts/login-service.sh status` before touching it.
-  - Python on `127.0.0.1:8766` (a verification engine).
-  - Nothing on 4173 (Playwright starts its own dev server).
-- Working tree: clean apart from this pass's files. `.goal-loop/` and `dist/` are ignored by git.
+
+**Git:** `main`, equal to `origin/main`. Last code commit `1873f0e`; `606603c` after it is docs only. The commit that adds this file is on top.
+
+**Done, each pushed** (details in the ADR named):
+
+| Area | Result | Source |
+|---|---|---|
+| FreeRouter (opt-in) | AI provider and hosted speech (Fish, ElevenLabs) | ADR 0061 to 0065 |
+| Security | Local API token; pinned diarizer models; FFmpeg floor; package lock; voice-fingerprint disclosure | ADR 0066 to 0069 |
+| AI modes | Chat-level audit on synthetic transcripts; dead default model replaced | ADR 0070 |
+| Accuracy, synthetic | Ten-clip speech set, vocabulary hint, long recordings | ADR 0071 to 0075 |
+| Accuracy, real 20-minute recording | Sequential beats batched; warning on the batched option; fillers-ignored score | ADR 0076 |
+| Job queue | Submissions queue instead of 429; cap default 10 | ADR 0077, `927035f` |
+| Speaker labels on MLX | Refusal kept | ADR 0078 |
+| Hosted language | ElevenLabs has a choice; Fish does not | ADR 0079, `1873f0e` |
+| Hosted cost line | Not added | ADR 0080 |
+| Tests and lint | Cancel-during-download test; shared fixtures as pytest plugins; pyflakes 0 | `1d4d8d3`, `ca41124` |
+
+**Gates:**
+
+| Gate | Result | Run on |
+|---|---|---|
+| Backend `pytest -q backend/tests` | 964 passed, 24 skipped (opt-in real-audio tests) | `1873f0e` |
+| Playwright, `--workers=4` | 308 passed | `1873f0e` |
+| Evaluation unit tests | 78 OK | `606603c` |
+| pyflakes (command in `docs/TODO.md`) | 0 findings | `606603c` |
+| `tsc` app and test configs; `vite build` (temp out dir) | pass | `606603c` |
+
+**Services on this Mac (checked 2026-12-30, about 21:30):**
+
+- `127.0.0.1:8765`: login service on the real `data/`. Process started 2026-12-29 22:56, so it runs **older backend code** (no queue, no ElevenLabs language).
+- `127.0.0.1:8766`: verification engine, started 2026-12-29 22:59, also older. Token file `/tmp/stt-studio-verify/api-token` (not checked).
+- `127.0.0.1:3301`: FreeRouter gateway (Node), from `/Users/liamle/Downloads/projects/free-router`.
+- `frontend/dist` was built 2026-12-29 22:13. It **lacks the batched warning** the user chose. It was not rebuilt, because 8765 serves it.
 
 ## 3. Key Decisions & Rationale
-- **Hosted speech is opt-in and separate from local models.** Models: `fish/transcribe-2-pro` and `elevenlabs/scribe_v2`, both through FreeRouter. Source: ADR 0064, ADR 0065.
-- **Audio is cut into 100-second WAV pieces, not the ~3-minute compressed pieces the user chose.** Reason: each piece must fit the gateway's 4 MiB limit, and no ffmpeg step is needed. Times are labelled approximate, as Qwen times are. Source: ADR 0064, and `backend/cloud_speech.py` (`PIECE_SECONDS = 100.0`). **Unconfirmed:** the user has not agreed to this deviation. See `takeover.md`, decision D1.
-- **A missing key is refused before any upload.** The error names `FREEROUTER_API_KEY` and never shows the key. Source: `backend/request_checks.py`, `backend/cloud_speech.py`.
-- **Live captions refuse hosted models.** Each caption piece would be a paid upload. Source: `backend/assist_routes.py` (`/api/live`).
-- **The default AI provider stays NVIDIA NIM.** FreeRouter is opt-in via `PUT /api/ai/provider`. Source: ADR 0061–0063.
-- **Privacy statements were corrected.** Once hosted speech existed, the footer, README, backend README, PRODUCT.md, the skill file and the API reference were false. They now say hosted models send audio to the provider.
-- **No attribution trailers on new commits.** The user's skills rule forbids `Co-authored-by` and "Generated with" lines. Eight recent commits already carry `Co-authored-by: Grok Build` from tooling. Those are pushed. Do not rewrite them and do not force-push.
+
+All were chosen by the user unless marked.
+
+- Keep sequential decoding as default; warn on batched, which lost 390 to 490 words on real speech (ADR 0076).
+- Clean output: um and uh omissions are not errors (ADR 0076).
+- Keep previous-text conditioning on until a second labelled recording confirms the gain from turning it off (ADR 0076).
+- Queue submissions (ADR 0077). Keep MLX speaker refusal (0078). Language choice for ElevenLabs only (0079). No cost line (0080).
+- Keep 100-second hosted pieces; MCP may read any readable path (accepted risk); token pasted once; community-1 migration deferred (ADR 0067).
+- Lint fixed by registering fixture modules as plugins, fixture bodies unchanged.
 
 ## 4. Failed Attempts & Gotchas
-- Running pytest from inside `backend/` gives 38 collection errors. Run it from the repo root.
-- Running gates in a background `( ... ) &` chain killed them after a few tests. Run the gates in the foreground, one at a time.
-- pyflakes over the whole repo walks `backend/.venv`. Pass explicit paths (the command is in `docs/TODO.md`).
-- Removing an import found by grep broke `test_ffmpeg_cancel.py`, because `from backend.app import X` lines were missed. Always confirm with pyflakes and the full suite.
-- pyflakes ignores `# noqa`. The fixture re-exports (e.g. `from test_api import ...`, `client`, `server`) still show up as findings. Moving them into `conftest.py` would clear them.
-- **Hosted-job flake (open):** it failed once in about 20 runs with the old 5-second wait. Not reproduced in this pass: 15 isolated runs of `test_freerouter_speech.py` passed, and so did the full suite. The wait is now 30 s. The cause is unknown; the longer wait is a mitigation, not a fix.
-- **Credentials printed in chat (open, user action):** a FreeRouter sign-in password and an API key were shown in plain text earlier. They must be rotated. Do not print them again. The key lives in `.env` as `FREEROUTER_API_KEY` (gitignored).
-- Playwright gives `ERR_CONNECTION_REFUSED` at `127.0.0.1:4173` if the dev server drops. Rerun it alone.
-- Unverified: the hosted models were checked live with one sentence only (WER 0.0). They have not been measured on a clip set.
+
+- **Correction to earlier chat reports:** they said everything not needing the user was done. That is not so. See `takeover.md` N1 to N9.
+- Batched deletions: batch size 1 and default VAD give identical output. `without_timestamps` explains only part. Do not retest these.
+- Conditioning off looked worse for turbo until fillers were excluded. Judge accuracy with `score_model(..., ignore_fillers=True)`.
+- A timing-based coverage re-decode cannot see the drop: the lost words sit inside a normally timed segment.
+- `5f17fda` is an empty commit (files not staged before `write-tree`). `3034dca` holds the change. Leave it.
+- Committing with `commit-tree`: run `git add` first, then check `git show --stat HEAD`.
+- Run `evaluation.speech_set` as a module (`python -m evaluation.speech_set`), not by path.
+- Run pytest from the repo root. A shell `&` wrapper killed long jobs; use the tool's background mode.
+- Eight older pushed commits carry `Co-authored-by` trailers. Do not rewrite them.
+- One hosted-job test failure from 2026-12-29 was never explained; 50 later runs passed.
+- Unverified: whether the user rotated the FreeRouter password and key printed in chat on 2026-12-29. `.env` has `FREEROUTER_API_KEY`; its age is unknown.
 
 ## 5. Next Steps
-1. Read `takeover.md`. Ask the user the decisions it lists (D1 to D4) before changing code.
-2. The user rotates the FreeRouter password and key (item S0 in `takeover.md`).
-3. Start the next loop iteration at Investigate, per `.goal-loop/quality-2026-12-29-budget13.jsonl`.
 
-Definition of done: every item in `takeover.md` is either done with its evidence, or the user has explicitly dropped it. The gates in section 2 are green on the commit that closes it. The goal is marked complete only when the user confirms that.
+1. `takeover.md` N1: fix the docs that still describe one job at a time.
+2. N2 and N3: true up the queue's order and restart claims.
+3. N4: ask the user, then rebuild `frontend/dist` and restart the engines.
+4. Then the other N items, then ask about the items that need the user.
+
+Definition of done: every item in `takeover.md` is done with evidence or dropped by the user, gates pass on the final commit, and the user confirms.
 
 ## 6. Relevant Files & Skills
-- Inspect first: `takeover.md`, `docs/TODO.md`, `backend/cloud_speech.py`, `backend/nim.py`, `backend/tests/test_freerouter_speech.py`.
-- Decisions: `docs/adr/0061-freerouter-ai-provider.md` through `docs/adr/0065-freerouter-hosted-speech-models.md`.
-- Earlier close-out: `handoff-2026-12-24.md`.
-- Gateway contract: `/Users/liamle/Downloads/projects/free-router/docs/API_CONTRACTS.md`, section "Audio speech and transcription".
-- Loop journal: `.goal-loop/quality-2026-12-29-budget13.jsonl`. Script: the `continuous-refine-loop` skill's `scripts/loop_state.py`.
-- Skills to load: `continuous-refine-loop` (the loop and its journal), `test-driven-development` (new behaviour), `decision-records` (ADRs), `verification-before-completion` (before any claim of done).
+
+- Inspect first: `takeover.md`, `docs/TODO.md`, `docs/adr/0076-*.md`, `docs/adr/0077-*.md`, `backend/app.py` (`start_job`, `queue_when_downloaded`).
+- Accuracy harness: `evaluation/speech_set.py`, `evaluation/wer.py`. Private outputs and diagnostic scripts: `.local/speech-set/private/`.
+- Journals: `.goal-loop/quality-2026-12-30-budget14.jsonl` (budget spent) and `-budget15.jsonl` (stopped for a user decision). A new loop needs a new journal.
+- Older close-out: `handoff-2026-12-24.md`. Earlier versions of this file are in git history.
+- Skills to load: `continuous-refine-loop`, `test-driven-development`, `decision-records`, `verification-before-completion`.
