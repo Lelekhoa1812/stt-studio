@@ -297,6 +297,36 @@ class BatchedVadTests(unittest.TestCase):
         self.assertIsNone(batched_vad(product=False))
 
 
+class FillerScoringTests(unittest.TestCase):
+    def test_fillers_are_not_counted_when_ignored_on_both_sides(self):
+        from evaluation.speech_set import score_model
+
+        clips = {"c": {"reference": "um the cat uh sat down", "hypothesis": "the cat sat down"}}
+        self.assertEqual(score_model(clips, normalise=True)["errors"], 2)
+        ignored = score_model(clips, normalise=True, ignore_fillers=True)
+        self.assertEqual(ignored["errors"], 0)
+        self.assertEqual(ignored["reference_words"], 4)
+
+    def test_a_filler_added_by_the_model_is_not_an_error_when_ignored(self):
+        from evaluation.speech_set import score_model
+
+        clips = {"c": {"reference": "the cat sat", "hypothesis": "um the cat, uh sat."}}
+        self.assertEqual(score_model(clips, normalise=True, ignore_fillers=True)["errors"], 0)
+
+    def test_content_errors_still_count_when_fillers_are_ignored(self):
+        from evaluation.speech_set import score_model
+
+        clips = {"c": {"reference": "um the cat sat", "hypothesis": "uh the dog sat"}}
+        self.assertEqual(score_model(clips, normalise=True, ignore_fillers=True)["errors"], 1)
+
+    def test_the_report_has_a_fillers_ignored_column(self):
+        from evaluation.speech_set import render_report
+
+        per_model = {"m": {"clips": {"c": {"reference": "um the cat", "hypothesis": "the cat"}}}}
+        report = render_report(per_model, {"c": "Clip"})
+        self.assertIn("fillers ignored", report)
+
+
 class TimestampSettingTests(unittest.TestCase):
     def test_timestamps_can_be_switched_off_for_the_batched_pipeline(self):
         import faster_whisper

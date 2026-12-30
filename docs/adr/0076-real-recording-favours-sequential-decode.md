@@ -114,3 +114,26 @@ recording with a human-checked reference is needed before any conditioning chang
 The user chose clean output. Whisper's omission of um and uh stays as designed, and those words are not counted as a defect.
 Future accuracy reports should show content errors with fillers excluded. The harness report does not yet do this; that is a
 follow-up. The content loss (about 5% for small, 1.4% for turbo) is still open and needs a second labelled recording.
+
+## Correction (2026-12-30): fillers-ignored scores on the real recording
+The harness now reports a fillers-ignored WER (`score_model(..., ignore_fillers=True)`; um, uh, er, erm, ah, hmm, mm and mhm are
+removed from both sides). This is the metric the user chose: clean output, fillers not counted as errors. Scores from the saved
+raw runs, same 2,469 reference words without fillers:
+
+| Run | As normalised | Fillers ignored |
+|---|---|---|
+| small sequential (conditioning on) | 17.7% | 11.5% |
+| small sequential, conditioning off | 16.6% | 10.4% |
+| small batched (product) | 22.7% | 17.2% |
+| small batched, no timestamps | 19.5% | 13.5% |
+| small second decode | 18.8% | 12.6% |
+| large-v3-turbo sequential (conditioning on) | 11.1% | 8.3% |
+| large-v3-turbo sequential, conditioning off | 11.4% | 7.6% |
+| large-v3-turbo batched (product) | 18.2% | 14.1% |
+| large-v3-turbo batched, no timestamps | 13.5% | 9.0% |
+| large-v3-turbo second decode | 11.9% | 9.4% |
+
+This corrects the previous addendum. Turbo's extra errors with conditioning off were filler omissions, not content. On the
+clean-output metric, conditioning off is better for both models on this one recording (small by 1.1 points, turbo by 0.7). The
+synthetic result (ADR 0074) was mixed for turbo, so this is not yet a default change. It needs a second labelled recording, or a
+user decision. Sequential with conditioning on remains the default. Batched and second decode stay behind it on every run.

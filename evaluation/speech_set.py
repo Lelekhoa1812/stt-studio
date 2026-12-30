@@ -183,13 +183,26 @@ def normalize_format(text: str) -> str:
     return _MONTH_DAY.sub(r"\2 \1", joined)
 
 
-def score_model(clips: dict[str, dict[str, str]], normalise: bool = False) -> dict[str, Any]:
+# Disfluencies Whisper omits by design (clean verbatim). Ignoring them on both sides measures content, not style.
+FILLERS = ("um", "uh", "er", "erm", "ah", "hmm", "mm", "mhm")
+_FILLER_RE = re.compile(r"\b(?:" + "|".join(FILLERS) + r")\b[,.;:!?]?", re.IGNORECASE)
+
+
+def drop_fillers(text: str) -> str:
+    """The text without disfluencies such as um and uh, on both the reference and the hypothesis."""
+    return " ".join(_FILLER_RE.sub(" ", text).split())
+
+
+def score_model(clips: dict[str, dict[str, str]], normalise: bool = False,
+                ignore_fillers: bool = False) -> dict[str, Any]:
     """Pool the errors of every clip: the WER of the whole set, not the average of clip WERs."""
     errors = reference_words = 0
     for pair in clips.values():
         reference, hypothesis = pair["reference"], pair["hypothesis"]
         if normalise:
             reference, hypothesis = normalize_format(reference), normalize_format(hypothesis)
+        if ignore_fillers:
+            reference, hypothesis = drop_fillers(reference), drop_fillers(hypothesis)
         result = compare(reference, hypothesis)
         errors += result.errors
         reference_words += result.reference_words
@@ -205,11 +218,14 @@ def render_report(per_model: dict[str, dict[str, Any]], clip_titles: dict[str, s
     """A Markdown report: one row per model with both scores, then each clip's differences for each model (numbers
     normalised, so only content differences are listed)."""
     lines = ["# Speech set: local models on the same ten clips", "",
-             "| Model | WER as written | WER, numbers normalised | Errors / words (normalised) |", "| --- | --- | --- | --- |"]
+             "| Model | WER as written | WER, numbers normalised | WER, numbers normalised, fillers ignored | Errors / words (normalised) |",
+             "| --- | --- | --- | --- | --- |"]
     for name, data in per_model.items():
         raw = score_model(data["clips"])
         normal = score_model(data["clips"], normalise=True)
-        lines.append(f"| {name} | {_pct(raw['wer'])} | {_pct(normal['wer'])} | {normal['errors']} / {normal['reference_words']} |")
+        content = score_model(data["clips"], normalise=True, ignore_fillers=True)
+        lines.append(f"| {name} | {_pct(raw['wer'])} | {_pct(normal['wer'])} | {_pct(content['wer'])} | "
+                     f"{normal['errors']} / {normal['reference_words']} |")
     lines += ["", "## Differences per clip (numbers normalised)", ""]
     clip_ids = list(dict.fromkeys(clip_id for data in per_model.values() for clip_id in data["clips"]))
     for clip_id in clip_ids:
