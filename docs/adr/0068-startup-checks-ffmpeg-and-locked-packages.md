@@ -55,3 +55,6 @@ Addendum 2026-12-30: CI runs on Linux and had failed on every push since this AD
 check (and one the real FFmpeg check) there. The test that compares the lock with the running machine is now skipped off
 Apple Silicon macOS, and the other two stub the checks they are not testing. Local gates alone did not show this; check the
 CI run after every push.
+
+Later (2026-12-31, chosen by the user): the development tools in `requirements-dev.txt` are pinned to exact
+versions. They stay out of the runtime lock, and the startup check does not cover them.
