@@ -56,3 +56,11 @@ private meeting. They are not committed. The numbers above are the record.
   quality. The machine reference is a limit: a human-checked transcript would give absolute accuracy.
 - Synthetic results (ADR 0072 to ADR 0075) stay useful for the clip-level and format findings. They are not a basis for the
   long-recording default.
+
+## Addendum (2026-12-30): batch size and VAD do not explain the batched deletions
+
+Batch size 1 (against the product's 8) and the library's default VAD, both on the same 20-minute real recording, give output
+identical to the product batched run. Small has 490 deletions and turbo has 390, in every configuration tried. Turbo's batch-1
+run took 1,132 seconds, against 409 for the product batch size, so it is also slower. The cause of the batched deletions is not
+batch size, not the VAD minimum silence, and not the VAD maximum speech length. The next untested candidate is the timestamp
+setting (`without_timestamps`). It is not tested here.

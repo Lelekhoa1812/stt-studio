@@ -451,15 +451,16 @@ def batched_vad(*, product: bool) -> Any:
     return whisper_vad_options(batched=True) if product else None
 
 
-def _batched_segments(instance: Any, audio: Any, *, product_vad: bool = True) -> list[tuple[float, float, str]]:
-    """Segments from faster-whisper's batched pipeline, with the product's batched options."""
-    from faster_whisper import BatchedInferencePipeline
+def _batched_segments(instance: Any, audio: Any, *, product_vad: bool = True,
+                      batch_size: int | None = None) -> list[tuple[float, float, str]]:
+    """Segments from faster-whisper's batched pipeline, with the product's batched options unless overridden."""
+    import faster_whisper
 
     from backend.runtimes import BATCH_SIZE
 
-    decoded, _info = BatchedInferencePipeline(instance).transcribe(
+    decoded, _info = faster_whisper.BatchedInferencePipeline(instance).transcribe(
         audio, language="en", beam_size=5, vad_filter=True, vad_parameters=batched_vad(product=product_vad),
-        batch_size=BATCH_SIZE, without_timestamps=False)
+        batch_size=BATCH_SIZE if batch_size is None else batch_size, without_timestamps=False)
     return [(seg.start, seg.end, seg.text) for seg in decoded]
 
 
@@ -567,8 +568,8 @@ def _run_real(workdir: Path, args: argparse.Namespace) -> int:
         instance = _model_factory(options["model"], options["compute_type"])
         if args.batched_default_vad:
             started = time.monotonic()
-            batched = _batched_segments(instance, audio, product_vad=False)
-            key = f"{name} batched default-vad"
+            batched = _batched_segments(instance, audio, product_vad=False, batch_size=args.batch_size)
+            key = f"{name} batched default-vad batch-{args.batch_size}"
             per_model[key] = {"clips": {clip_id: {"reference": reference, "hypothesis": " ".join(
                 t.strip() for _s, _e, t in batched if t.strip())}}, "seconds": round(time.monotonic() - started, 1)}
             print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}", flush=True)
@@ -614,6 +615,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reference", default=None, help="with --real: the AWS transcript.json")
     parser.add_argument("--local-reference", default=None, help="with --real: the local transcript.json (optional)")
     parser.add_argument("--minutes", type=float, default=20.0, help="with --real: how much of the recording to use")
+    parser.add_argument("--batch-size", type=int, default=8,
+                        help="with --batched-default-vad: faster-whisper batch size (the product uses 8)")
     parser.add_argument("--batched-default-vad", action="store_true",
                         help="with --real: only the batched decode, with the library's default voice-activity settings")
     parser.add_argument("--second", action="store_true",

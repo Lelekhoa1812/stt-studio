@@ -295,3 +295,29 @@ class BatchedVadTests(unittest.TestCase):
         product = batched_vad(product=True)
         self.assertEqual(product.min_silence_duration_ms, 160)
         self.assertIsNone(batched_vad(product=False))
+
+
+class BatchSizeTests(unittest.TestCase):
+    def test_the_batch_size_reaches_the_batched_pipeline(self):
+        import faster_whisper
+
+        from evaluation.speech_set import _batched_segments
+
+        seen: dict = {}
+
+        class FakePipeline:
+            def __init__(self, instance):
+                pass
+
+            def transcribe(self, audio, **options):
+                seen.update(options)
+                return iter([]), None
+
+        original = faster_whisper.BatchedInferencePipeline
+        faster_whisper.BatchedInferencePipeline = FakePipeline
+        try:
+            _batched_segments(object(), [], product_vad=False, batch_size=1)
+        finally:
+            faster_whisper.BatchedInferencePipeline = original
+        self.assertEqual(seen["batch_size"], 1)
+        self.assertIsNone(seen["vad_parameters"])
