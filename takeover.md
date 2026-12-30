@@ -8,7 +8,7 @@ The goal is **active and not complete**.
 
 1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`. After each push check CI with `gh run list -L 3`.
 2. Gate commands are in `docs/TODO.md`, run from the repo root. Expected figures are in `handoff.md` section 2.
-3. Rules: failing test first; one ADR per decision (next number **0082**); journal each loop stage; no attribution trailers; never force-push; ask before restarting an engine or changing what the live app serves.
+3. Rules: failing test first; one ADR per decision (next number **0083**); journal each loop stage; no attribution trailers; never force-push; ask before restarting an engine or changing what the live app serves.
 
 ## 1. Agent can do now (in this order)
 
@@ -19,10 +19,10 @@ The goal is **active and not complete**.
 ### N8. Accuracy: batched cause and sequential content loss
 - Real recording, fillers ignored: small 11.5% sequential, 17.2% batched; turbo 8.3%, 14.1%.
 - Sequential content loss about 5.0% (small), 1.4% (turbo). Largest case: about 35 words near 688 to 705 s for small; the same 20-second window decoded alone returns them.
-- Untested ideas (not established as fixes): windowed decode with overlap; temperature or log-probability thresholds. Do not change a default on one recording.
+- Untested ideas (not established as fixes): windowed decode with overlap; temperature or log-probability thresholds. Prompt reset was tested and changes nothing (ADR 0082). Do not change a default on one recording.
 
 ### N9. Gaps in the goal's own requirements
-- No fresh architecture audit is on record for this session; the API audit is a route-to-docs drift test; best-practice research is not recorded in an ADR.
+- The API audit is a route-to-docs drift test. (Architecture audit done 2026-12-30, ADR 0077 addenda; decoding research in ADR 0082.)
 - Dependency lock leaves dev tools and `httpx` unpinned (ADR 0068).
 - Token panel has no Settings page; `docs/TODO.md` item 12.
 
