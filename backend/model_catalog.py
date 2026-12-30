@@ -25,7 +25,7 @@ RUNTIME_CAPABILITIES: dict[str, dict[str, Any]] = {
                        "initialPrompt": True, "languageHint": "codes", "timedSegments": True},
     "mlx-audio": {"computeTypes": False, "beamSize": False, "vad": False,
                   "initialPrompt": False, "languageHint": "auto", "timedSegments": False},
-    # Hosted through FreeRouter: no local weights, times per ~100-second piece, no diarization.
+    # Hosted through FreeRouter: no local weights, times per piece of up to 100 seconds, no diarization.
     "freerouter-cloud": {"computeTypes": False, "beamSize": False, "vad": False, "initialPrompt": False,
                          "languageHint": "auto", "timedSegments": False, "approximateTimes": True, "hosted": True},
 }

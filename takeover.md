@@ -8,7 +8,7 @@ The goal is **active and not complete**.
 
 1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`. After each push check CI with `gh run list -L 3`.
 2. Gate commands are in `docs/TODO.md`, run from the repo root. Expected figures are in `handoff.md` section 2.
-3. Rules: failing test first; one ADR per decision (next number **0081**); journal each loop stage; no attribution trailers; never force-push; ask before restarting an engine or changing what the live app serves.
+3. Rules: failing test first; one ADR per decision (next number **0082**); journal each loop stage; no attribution trailers; never force-push; ask before restarting an engine or changing what the live app serves.
 
 ## 1. Agent can do now (in this order)
 
@@ -27,7 +27,6 @@ The goal is **active and not complete**.
 - Token panel has no Settings page; `docs/TODO.md` item 12.
 
 ### N10. From the 2026-12-30 architecture audit (read from code, not reproduced)
-- Hosted models cut every 100 s exactly, with no pause search or overlap (`backend/cloud_speech.py`), so a word across a cut can be lost. ADR 0064 does not discuss it.
 - The CLI re-uploads a whole batch every 3 s while refused, because the server refuses only after receiving the body.
 - The jobs lock is held while a kept recording is moved; on another disk that is a long copy.
 - `GET /api/jobs/{id}?wait=` sleeps in a server thread; many waiters could use up the thread pool.

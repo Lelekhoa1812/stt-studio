@@ -254,7 +254,7 @@ When `transcribable` is false, `reason` explains why:
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `file` | file | required | Audio or video; ffmpeg extracts the audio |
-| `model` | string | `small` | Preset, Hugging Face `owner/model`, or a hosted speech model: `fish/transcribe-2-pro` or `elevenlabs/scribe_v2` (sends the job's audio to FreeRouter; needs `FREEROUTER_API_KEY`; times are approximate, one per 100-second piece; refused for live captions) |
+| `model` | string | `small` | Preset, Hugging Face `owner/model`, or a hosted speech model: `fish/transcribe-2-pro` or `elevenlabs/scribe_v2` (sends the job's audio to FreeRouter; needs `FREEROUTER_API_KEY`; times are approximate, one per piece of up to 100 seconds, ended at a quiet point; refused for live captions) |
 | `runtime` | string | inferred | `faster-whisper` or `mlx-audio` |
 | `compute_type` | string | `int8` | `int8`, `int8_float16`, `float16`, `float32` |
 | `language` | string | auto | Code such as `en`; max 20 characters |

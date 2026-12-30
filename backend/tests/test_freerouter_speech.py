@@ -54,6 +54,34 @@ def test_long_audio_goes_up_in_pieces_and_the_text_is_joined_in_order():
     assert meta["approximate_times"] is True and meta["duration"] == pytest.approx(250.0)
 
 
+def _piece_times(audio):
+    adapter = FreeRouterSpeechAdapter(post=lambda *_: {"text": "word"}, key=lambda: "k")
+    rows, _ = adapter.transcribe(adapter.load("fish/transcribe-2-pro", "int8"), audio, language=None,
+                                 beam_size=1, vad_filter=False, initial_prompt=None)
+    return [(row["start"], row["end"]) for row in rows]
+
+
+def _talking(seconds: float, *pauses: tuple[float, float]) -> np.ndarray:
+    """A loud tone standing in for speech, silent during each (start, length) pause."""
+    audio = (0.5 * np.sin(2 * np.pi * 220 * np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE)).astype(np.float32)
+    for start, length in pauses:
+        audio[int(start * SAMPLE_RATE):int((start + length) * SAMPLE_RATE)] = 0
+    return audio
+
+
+def test_a_piece_ends_in_a_short_pause_before_the_limit_not_in_the_middle_of_a_word():
+    rows = _piece_times(_talking(130, (96.0, 0.2), (110.0, 0.2)))
+    assert len(rows) == 2 and 96.0 < rows[0][1] < 96.2, rows
+    assert rows[1] == (rows[0][1], 130.0)
+
+
+def test_no_piece_is_ever_longer_than_the_limit_and_nothing_is_left_out():
+    rows = _piece_times(_talking(430, (75.0, 0.2), (171.0, 0.2), (399.0, 0.2)))
+    assert rows[0][0] == 0.0 and rows[-1][1] == 430.0
+    assert all(round(end - start, 3) <= cloud_speech.PIECE_SECONDS for start, end in rows)
+    assert all(before[1] == after[0] for before, after in zip(rows, rows[1:]))
+
+
 def test_a_silent_piece_is_skipped_and_empty_text_is_not_a_row():
     gateway = Gateway(["hello.", "", "bye."])
     adapter = FreeRouterSpeechAdapter(post=gateway, key=lambda: KEY)

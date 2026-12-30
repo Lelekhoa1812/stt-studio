@@ -30,6 +30,8 @@ MODELS = tuple(hosted["id"] for hosted in HOSTED_MODELS)
 SAMPLE_RATE = 16000
 PIECE_SECONDS = 100.0  # 16 kHz 16-bit mono is 3.2 MB per piece, under the gateway's 4 MiB limit
 TIMEOUT_SECONDS = 300
+CUT_SEARCH_SECONDS = 30.0  # how far before the limit a pause is looked for
+CUT_QUIET_SECONDS = 0.2  # about the length of a pause between words or sentences in fluent speech
 KEY_VARIABLE = "FREEROUTER_API_KEY"
 NO_KEY_REASON = "Cloud transcription needs a FreeRouter key. Add FREEROUTER_API_KEY to .env or the environment to use it."
 
@@ -100,6 +102,27 @@ def _default_key() -> str | None:
     return keys[0][1] if keys else None
 
 
+def _quietest_cut(audio: Any, limit: int) -> int:
+    """The sample to end a piece at: the middle of the quietest short stretch shortly before `limit`, so a word is not
+    split across two uploads. `limit` itself when it is as quiet as anywhere."""
+    width, step = int(CUT_QUIET_SECONDS * SAMPLE_RATE), SAMPLE_RATE // 50
+    starts = range(limit - width, max(0, limit - int(CUT_SEARCH_SECONDS * SAMPLE_RATE)), -step)  # latest first
+    best = min(starts, key=lambda start: float(np.square(audio[start:start + width]).mean()))
+    loudness = float(np.square(audio[best:best + width]).mean())
+    return limit if float(np.square(audio[limit - width:limit]).mean()) <= loudness else best + width // 2
+
+
+def _pieces(audio: Any) -> list[tuple[int, int]]:
+    """(first, past-last) samples of each upload, none longer than PIECE_SECONDS."""
+    total, limit = len(audio), int(PIECE_SECONDS * SAMPLE_RATE)
+    pieces, begin = [], 0
+    while total - begin > limit:
+        end = _quietest_cut(audio, begin + limit)
+        pieces.append((begin, end))
+        begin = end
+    return [*pieces, (begin, total)]
+
+
 class _Hosted:
     """What the manager caches for a hosted model: nothing local to load."""
 
@@ -151,15 +174,14 @@ class FreeRouterSpeechAdapter:
         if not key:
             raise CloudSpeechError(None, NO_KEY_REASON)
         total = len(audio) / SAMPLE_RATE
-        piece = int(PIECE_SECONDS * SAMPLE_RATE)
         rows: list[dict[str, Any]] = []
         reported = None
-        for begin in range(0, len(audio), piece):
+        for begin, past in _pieces(audio):
             if control is not None:
                 control.check()
             start = begin / SAMPLE_RATE
-            end = min(total, start + PIECE_SECONDS)
-            reply = self.post(instance.model, _wav(audio[begin:begin + piece]), language, key)
+            end = past / SAMPLE_RATE
+            reply = self.post(instance.model, _wav(audio[begin:past]), language, key)
             reported = reply.get("language") or reported
             text = str(reply.get("text") or "").strip()
             if text:
