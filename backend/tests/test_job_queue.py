@@ -264,3 +264,48 @@ def test_keeping_a_large_recording_does_not_hold_up_the_rest_of_the_api(monkeypa
             assert client.app.state.store.load_job(waiting).audio_file
             assert list(audio.root.glob(f"{waiting}*"))
         model.release.set()
+
+
+def test_a_caller_who_leaves_during_a_running_v1_request_stops_the_decode(monkeypatch):
+    mock_audio_tools(monkeypatch)
+    monkeypatch.setenv("WHISPER_UI_DIR", "")
+    decoded = []
+
+    def endless():
+        while len(decoded) < 600:  # 30 seconds if nothing stops it
+            decoded.append(None)
+            time.sleep(0.05)
+            yield SimpleNamespace(start=len(decoded) * 0.1, end=len(decoded) * 0.1 + 0.05, text=" more ",
+                                  avg_logprob=-0.2, no_speech_prob=0.03)
+
+    class Endless:
+        def transcribe(self, source, **kwargs):
+            return endless(), SimpleNamespace(language="en", language_probability=0.98, duration=600.0)
+
+    api = create_app(ModelManager(lambda *_: Endless()))
+    monkeypatch.setattr(engine, "_model_is_cached", lambda *_: True)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(api, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    auth = {"Authorization": f"Bearer {api_token.load_or_create(job_store._data_dir())}"}
+    try:
+        deadline = time.monotonic() + 5
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with pytest.raises(httpx.ReadTimeout):
+            httpx.post(f"http://127.0.0.1:{port}/v1/audio/transcriptions", headers=auth, data={"model": "whisper-1"},
+                       files={"file": ("a.wav", b"sound")}, timeout=1.5)
+        assert decoded, "the decode should have been running when the caller left"
+        deadline = time.monotonic() + 5
+        while api.state.jobs and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert api.state.jobs == {}
+        stopped_at = len(decoded)
+        time.sleep(0.3)
+        assert len(decoded) == stopped_at < 600
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
