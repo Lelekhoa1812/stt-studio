@@ -63,7 +63,7 @@ TOOLS = [
           _object({"job_id": JOB_ID, "offset": OFFSET, "max_chars": LIMIT_CHARS}, ("job_id",))),
     _tool("transcribe_file", "Transcribe a local file",
           "Queue an audio or video file on this computer for local transcription and return its job id at once; "
-          "poll get_job_status. Adds a job to History. The engine may refuse while another job is running, and may "
+          "poll get_job_status. Adds a job to History. It waits its turn behind other jobs, the engine refuses only when its queue is full, and it may "
           "download a model the first time it is used.",
           _object({"path": {"type": "string", "maxLength": 4096, "description": "Absolute path of the media file"},
                    "language": {"type": "string", "pattern": "^(auto|[a-z]{2,3})$",
@@ -150,7 +150,10 @@ def get_transcript(args: dict) -> dict:
         speaker = names.get(row.get("speaker") or "") or row.get("speaker")
         label = f"{speaker}: " if speaker else ""
         lines.append(f"[{_clock(row.get('start'))}] {label}{str(row.get('text') or '').strip()}")
-    warnings = [w["message"] for w in (job.get("info") or {}).get("warnings") or [] if w.get("message")]
+    info = job.get("info") or {}
+    warnings = [w["message"] for w in info.get("warnings") or [] if w.get("message")]
+    if info.get("audio_damaged"):
+        warnings.append(info["audio_damaged"])
     return {**_job_view(job), **({"warnings": warnings} if warnings else {}),
             **_page("\n".join(lines), args["offset"], args["max_chars"])}
 

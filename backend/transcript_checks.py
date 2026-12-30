@@ -185,3 +185,13 @@ def warnings_for(requested_language: str | None, info: dict[str, Any], sparse: l
                          "message": f"Very little text for the speech between {_clock(start)} and {_clock(end)}. "
                                     "Words may be missing: listen to that part, or try a larger model."})
     return warnings + invented_text(rows or [])
+
+
+def quality_warnings(spoken_language: str | None, info: dict[str, Any], control: Any, rows: list[dict[str, Any]],
+                     approximate_times: bool) -> list[dict[str, Any]]:
+    """Every doubt about one finished transcript, for saved jobs and for the OpenAI-compatible routes alike."""
+    heard = control.heard_speech and any(row.get("text") for row in rows)
+    warnings = warnings_for(spoken_language, info, control.sparse, heard, rows)
+    if rows and approximate_times:
+        warnings = [*warnings, APPROXIMATE_TIMES_WARNING]
+    return warnings

@@ -1,8 +1,16 @@
+import os
+import socket
+import tempfile
 import threading
+import time
 from types import SimpleNamespace
+
+import pytest
+import uvicorn
 
 from fastapi.testclient import TestClient
 
+from backend import api_token, audio_timeline, job_store
 from backend import app as engine
 from backend.app import ModelManager, create_app
 from test_api import mock_audio_tools
@@ -74,3 +82,103 @@ def test_a_batch_waits_in_the_queue_when_it_has_room_and_is_refused_when_it_does
         assert too_many.status_code == 429, too_many.text
         assert too_many.json()["detail"] == "At most 3 transcription job(s) may be active"
         model.release.set()
+
+
+def _files(count):
+    return [("files", (f"{index}.wav", b"sound")) for index in range(count)]
+
+
+@pytest.mark.parametrize("cap, size", [(10, 25), (1, 2)])
+def test_an_idle_engine_takes_a_batch_larger_than_the_active_job_cap(monkeypatch, cap, size):
+    mock_audio_tools(monkeypatch)
+    model = GatedModel()
+    model.release.set()
+    monkeypatch.setattr(engine, "MAX_ACTIVE_JOBS", cap)
+    with _client(monkeypatch, model) as client:
+        accepted = client.post("/api/batches", files=_files(size))
+        assert accepted.status_code == 202, accepted.text
+        assert client.post("/api/jobs", files={"file": ("x.wav", b"sound")}).status_code in (202, 429)
+
+
+def test_cancelling_a_queued_job_removes_its_upload_at_once(monkeypatch, tmp_path):
+    mock_audio_tools(monkeypatch)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    model = GatedModel()
+    with _client(monkeypatch, model) as client:
+        assert client.post("/api/jobs", files={"file": ("a.wav", b"sound")}).status_code == 202
+        assert model.started.wait(5)
+        queued = client.post("/api/jobs", files={"file": ("b.wav", b"sound")}).json()["id"]
+        assert len(list(tmp_path.glob("whisper-upload-*"))) == 2
+        assert client.post(f"/api/jobs/{queued}/cancel").status_code == 200
+        assert len(list(tmp_path.glob("whisper-upload-*"))) == 1
+        model.release.set()
+
+
+def test_an_abandoned_openai_request_leaves_the_queue_while_another_job_is_still_running(monkeypatch, tmp_path):
+    mock_audio_tools(monkeypatch)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("WHISPER_UI_DIR", "")
+    model = GatedModel()
+    api = create_app(ModelManager(lambda *_: model))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(api, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 5
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return predicate()
+
+    try:
+        assert wait_for(lambda: server.started)
+        api.state.executor.submit(model.release.wait, 30)  # something long holds the worker
+        body = (b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\nsound\r\n'
+                b'--b\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-1\r\n--b--\r\n')
+        head = (f"POST /v1/audio/transcriptions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                f"Authorization: Bearer {api_token.load_or_create(job_store._data_dir())}\r\n"
+                "Content-Type: multipart/form-data; boundary=b\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n").encode()
+        caller = socket.create_connection(("127.0.0.1", port))
+        caller.sendall(head + body)
+        assert wait_for(lambda: len(api.state.jobs) == 1)
+        caller.close()
+        assert wait_for(lambda: not api.state.jobs)
+        assert not list(tmp_path.glob("whisper-upload-*"))
+    finally:
+        model.release.set()
+        server.should_exit = True
+        thread.join(timeout=10)
+    assert model.calls == 0
+
+
+def test_the_openai_route_says_when_a_recording_is_damaged_or_has_little_text(monkeypatch):
+    mock_audio_tools(monkeypatch)
+    with _client(monkeypatch, GatedModel()) as client:
+        def damaged(source, **kwargs):
+            kwargs["control"].audio_damaged = True
+            kwargs["control"].sparse = [(10.0, 40.0)]
+            return [{"start": 0.0, "end": 1.0, "text": "hello"}], {"language": "en", "duration": 600.0}
+
+        monkeypatch.setattr(client.app.state.models, "transcribe", damaged)
+        answer = client.post("/v1/audio/transcriptions", files={"file": ("a.wav", b"sound")},
+                             data={"model": "whisper-1", "response_format": "verbose_json"})
+        assert answer.status_code == 200, answer.text
+        messages = [item["message"] for item in answer.json().get("warnings", [])]
+        assert audio_timeline.DAMAGED_MESSAGE in messages
+        assert len(messages) > 1, messages
+
+
+def test_startup_sweep_leaves_the_queued_upload_of_another_running_server(monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    waiting = tmp_path / f"whisper-upload-{os.getppid()}-waiting.wav"  # its owner is alive
+    forgotten = tmp_path / f"whisper-upload-{os.getppid()}-forgotten.wav"
+    for path, hours in ((waiting, 2), (forgotten, 25)):
+        path.write_bytes(b"sound")
+        then = time.time() - hours * 3600
+        os.utime(path, (then, then))
+    engine._sweep_stale_temp_files()
+    assert waiting.exists() and not forgotten.exists()

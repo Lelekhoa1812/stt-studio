@@ -47,3 +47,12 @@ Addendum 2026-12-30: a watched file that only waited in the queue until `--file-
 attempt, so three busy periods marked it `failed` without it ever being transcribed. When every job of a CLI batch is
 still queued at the deadline, the watcher now treats it like a busy server: it waits and records no attempt. A file that
 started and overran still counts.
+
+Addendum 2026-12-30 (architecture audit, each reproduced and then covered by a test):
+- "A batch needs room under the cap" refused every batch of 11 to 25 files, even on an idle engine. The cap now applies
+  only when there is other work to queue behind; an idle engine takes any batch within `WHISPER_MAX_BATCH_FILES`.
+- A cancelled queued job deletes its upload at once. A `/v1` caller that disconnects while waiting gives up its place
+  and upload at once. Before, both waited for the running job to end.
+- `/v1` `verbose_json` carries the same warnings as a saved job, including a damaged recording; MCP `get_transcript`
+  reports damage too.
+- The startup sweep leaves another running server's temporary files for up to a day, not an hour.

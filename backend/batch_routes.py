@@ -94,11 +94,12 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         deps.require_diarization(diarize, runtime)
 
         def refuse_if_no_room(new_jobs: int) -> None:
-            """A batch is queued like single jobs: it needs room for all of its files under the active-job cap."""
+            """Queued behind other work, a batch needs room for all its files under the active-job cap. An idle engine
+            takes any batch within the file limit: the cap bounds the queue, not the size of one batch."""
             if live_caption_running(api):
                 raise HTTPException(429, LIVE_CAPTION_BUSY)
             active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
-            if active + new_jobs > deps.max_active_jobs:
+            if active and active + new_jobs > deps.max_active_jobs:
                 raise HTTPException(429, f"At most {deps.max_active_jobs} transcription job(s) may be active")
 
         with api.state.jobs_lock:

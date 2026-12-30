@@ -125,7 +125,7 @@ rather than hard-coding limits.
     "max_batch_files": 25,
     "max_batch_upload_bytes": 8589934592,
     "max_audio_seconds": 7200.0,
-    "max_active_jobs": 1,
+    "max_active_jobs": 10,
     "max_language_length": 20,
     "beam_size": [1, 20]
   },
@@ -270,7 +270,7 @@ When `transcribable` is false, `reason` explains why:
 `ignored_controls` lists, by request field name, the controls the model accepted but cannot apply: `beam_size` (any value other than 5), `vad_filter` (when true), `initial_prompt` (when non-empty), `language` (when the model is auto-detect only), `batched` and `mark_unsure`. Parakeet ignores those when they are requested. Qwen3-ASR applies `initial_prompt` as its system prompt and still ignores beam size, VAD, batched mode and `mark_unsure`. The same list appears on every job object, including batch files. Unused beam size, VAD, prompt and language are stored as `NULL`; ignored `mark_unsure` is stored as false.
 
 Jobs run one at a time. A later job or batch queues (`202`, status `queued`). `429` comes only when
-queued plus running jobs would exceed `max_active_jobs` (default 10); a batch needs room for all its
+queued plus running jobs would exceed `max_active_jobs` (default 10); a batch queued behind other work needs room for all its
 files. A job whose model still has to be downloaded joins the run queue after the download, so a later
 job with its model on disk can run first. A job, rerun or batch also returns `429` while a live caption
 is running. Uploads are
@@ -624,7 +624,7 @@ Multipart `file` plus optional `model`, `compute_type`, `runtime` and `language`
 
 These wait for the result and save nothing. Only downloaded models are used; a missing model is `503` and does not start a download.
 
-- `POST /v1/audio/transcriptions` — multipart `file` and `model`. Optional `language`, `prompt`, `temperature`, `response_format` (`json`, `text`, `srt`, `vtt`, `verbose_json`) and word timestamps. Default JSON is `{"text": "..."}`. Qwen3-ASR `verbose_json` includes the `approximate_times` warning, and its SRT/VTT keep one cue per speech piece.
+- `POST /v1/audio/transcriptions` — multipart `file` and `model`. Optional `language`, `prompt`, `temperature`, `response_format` (`json`, `text`, `srt`, `vtt`, `verbose_json`) and word timestamps. Default JSON is `{"text": "..."}`. Qwen3-ASR `verbose_json` includes the `approximate_times` warning, and its SRT/VTT keep one cue per speech piece. `verbose_json` lists doubts about the transcript (damaged recording, speech with little text, approximate times) in `warnings`; the other formats have no place for them.
 - `POST /v1/audio/translations` — same shape, English text.
 - `GET /v1/models` — `{"data": [{"id"}, ...]}` of downloaded models, including the `whisper-1` alias when `small` is cached.
 
@@ -684,7 +684,7 @@ Most error bodies are `{"detail": "<message>"}`. Validation errors (422 from a b
 | `409` | Export before completion, export of a failed job, unload or load while a job or live caption is running, cancel after completion, delete while queued or running, AI mode before the job completes |
 | `413` | Upload over the configured byte limit |
 | `422` | Invalid model/runtime/compute type/`beam_size`/format/language length, empty upload, undecodable media, a file with no audio track, `wait` outside 0–60, `diarize=true` when speaker labels are unavailable or the runtime does not offer them |
-| `429` | The job queue is full (a batch needs room for all its files), or a live caption is running |
+| `429` | The job queue is full (a batch queued behind other work needs room for all its files; an idle engine takes up to `max_batch_files`), or a live caption is running |
 | `502` | AI mode: NVIDIA NIM refused every key, returned an error, or was unreachable |
 | `503` | Model could not be downloaded, loaded or warmed; local job storage is unavailable (the body names no paths); or an AI mode was requested with no NVIDIA key configured |
 
@@ -695,7 +695,7 @@ Most error bodies are `{"detail": "<message>"}`. Validation errors (422 from a b
 | `WHISPER_MAX_UPLOAD_BYTES` | `2147483648` (2 GiB) | Per-file upload cap |
 | `WHISPER_MAX_BATCH_UPLOAD_BYTES` | `8589934592` (8 GiB) | Combined batch upload cap |
 | `WHISPER_MULTIPART_OVERHEAD_BYTES` | `1048576` (1 MiB) | Allowance for multipart headers |
-| `WHISPER_MAX_ACTIVE_JOBS` | `1` | Concurrent jobs (the worker is serial) |
+| `WHISPER_MAX_ACTIVE_JOBS` | `10` | Queued plus running jobs (one runs at a time); an idle engine also takes a larger batch |
 | `WHISPER_MAX_BATCH_FILES` | `25` | Files per batch |
 | `WHISPER_MAX_AUDIO_SECONDS` | `7200` | Decoded audio per job |
 | `WHISPER_MODEL_CACHE` | `<repo>/models` | Model cache directory |

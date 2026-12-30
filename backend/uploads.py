@@ -147,13 +147,23 @@ def _process_has_open(path: Path) -> bool:
     return False
 
 
+# A queued upload can wait for hours, so a file another running server owns is left for this long.
+LIVE_OWNER_MAX_AGE_SECONDS = 24 * 3600
+
+
+def _owner(path: Path) -> int | None:
+    """The process number in a temporary file's name."""
+    found = re.match(r"(?:whisper-upload|stt-diarize|stt-pcm)-(\d+)-", path.name)
+    return int(found.group(1)) if found and os.name == "posix" else None
+
+
 def _owner_is_gone(path: Path) -> bool:
     """Whether the process whose number is in a temporary file's name has ended, so nothing can still need the file."""
-    owner = re.match(r"(?:whisper-upload|stt-diarize|stt-pcm)-(\d+)-", path.name)
-    if owner is None or os.name != "posix":
+    owner = _owner(path)
+    if owner is None:
         return False
     try:
-        os.kill(int(owner.group(1)), 0)  # signal 0 only asks whether the process exists
+        os.kill(owner, 0)  # signal 0 only asks whether the process exists
     except (ProcessLookupError, OverflowError):
         return True
     except OSError:
@@ -163,7 +173,9 @@ def _owner_is_gone(path: Path) -> bool:
 
 def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:
     """Remove uploads, diarization copies and decoded audio left by a crash, so a recording does not linger in /tmp.
-    Files of a process that has ended go at once. Any other file goes once it is older than `max_age_seconds`."""
+    Files of a process that has ended go at once. Another running process keeps its files for up to
+    LIVE_OWNER_MAX_AGE_SECONDS (process numbers get reused, so not for ever). Any other file goes once it is older than
+    `max_age_seconds`."""
     cutoff = time.time() - max_age_seconds
     with _LIVE_UPLOADS_LOCK:
         live = set(_LIVE_UPLOADS)
@@ -175,8 +187,11 @@ def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:
             try:
                 if str(path.resolve()) in live:
                     continue
-                if path.stat().st_mtime > cutoff and not _owner_is_gone(path):
-                    continue
+                if not _owner_is_gone(path):
+                    other = _owner(path) not in (None, os.getpid())
+                    limit = time.time() - LIVE_OWNER_MAX_AGE_SECONDS if other else cutoff
+                    if path.stat().st_mtime > min(cutoff, limit):
+                        continue
                 # A directory this process still has open belongs to a running decode.
                 if path.is_dir() and _process_has_open(path):
                     continue

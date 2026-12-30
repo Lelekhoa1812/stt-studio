@@ -47,7 +47,7 @@ owns the next step. An item moves to Done only when the evidence named in its li
 
 Run every command from the repository root unless noted. Run the backend suite alone, not in a background chain.
 
-- Backend: `backend/.venv/bin/python -m pytest -q` (965 passed, 24 skipped on 2026-12-30 after the queued-timeout fix; the skips are opt-in real-audio tests)
+- Backend: `backend/.venv/bin/python -m pytest -q` (972 passed, 24 skipped on 2026-12-30 after the queue audit fixes; the skips are opt-in real-audio tests)
 - Lint: `PYTHONPATH=/tmp/pyflakes-lib python3 -m pyflakes backend/*.py backend/tests/*.py scripts/*.py $(git ls-files 'evaluation/*.py')` (0 findings on 2026-12-30: shared fixtures are registered as pytest plugins in `backend/tests/conftest.py`)
 - Frontend typecheck: `cd frontend && ./node_modules/.bin/tsc --noEmit -p .` and `./node_modules/.bin/tsc -p tsconfig.tests.json --noEmit`
 - Frontend build: `cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build`

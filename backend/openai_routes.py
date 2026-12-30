@@ -22,9 +22,8 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from starlette.datastructures import UploadFile
 
-from backend import cloud_speech, exporters, vocabulary
+from backend import audio_timeline, cloud_speech, exporters, transcript_checks, vocabulary
 from backend.job_store import JobCancelled, StorageError
-from backend.transcript_checks import APPROXIMATE_TIMES_WARNING
 from backend.model_catalog import MLX_LANGUAGE_NAMES, MODEL_ALIASES, MODEL_CATALOG_BY_ID, accepts_prompt
 from backend.request_checks import LIVE_CAPTION_BUSY, live_caption_running
 
@@ -256,8 +255,13 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
                     control=job.control)
                 rows = vocabulary.apply(saved, rows)[0]
                 catalog_model = MODEL_CATALOG_BY_ID.get(MODEL_ALIASES.get(job.model, job.model))
-                if rows and (catalog_model or {}).get("capabilities", {}).get("approximateTimes"):
-                    info = {**info, "warnings": [APPROXIMATE_TIMES_WARNING]}
+                warnings = transcript_checks.quality_warnings(
+                    deps.spoken_language(job.model, job.language), info, job.control, rows,
+                    bool((catalog_model or {}).get("capabilities", {}).get("approximateTimes")))
+                if job.control.audio_damaged:
+                    warnings = [*warnings, {"code": "audio_damaged", "message": audio_timeline.DAMAGED_MESSAGE}]
+                if warnings:
+                    info = {**info, "warnings": warnings}
                 outcome["result"] = rows, info
             except BaseException as exc:
                 outcome["error"] = exc
@@ -282,12 +286,22 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
         except RuntimeError:
             release()
             raise ApiError(503, "The server is shutting down") from None
+        def abandon() -> None:
+            """The caller has gone. A request still waiting gives up its place and its upload now, not at its turn."""
+            job.control.cancel()
+            with api.state.jobs_lock:
+                waiting = job.status == "queued"  # cancelled first, so it can no longer start
+            if waiting:
+                outcome["error"] = JobCancelled()
+                release()
+                done.set()
+
         try:
             while not await asyncio.to_thread(done.wait, 0.25):
                 if await request.is_disconnected():
-                    job.control.cancel()
+                    abandon()
         except asyncio.CancelledError:
-            job.control.cancel()
+            abandon()
             raise
         if error := outcome.get("error"):
             if isinstance(error, JobCancelled):

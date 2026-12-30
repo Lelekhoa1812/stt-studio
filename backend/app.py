@@ -310,6 +310,10 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         job.status = "cancelled"
         job.control.cancel()  # stops a wait for a download
         api.state.jobs.pop(job.id, None)
+        # It no longer counts against the cap, so its upload must not wait for its turn to be deleted.
+        if not job.keep_audio and (path := uploads.pop(job.id, None)) is not None:
+            path.unlink(missing_ok=True)
+            _untrack_upload(path)
 
     def start_job(job: Job, path: Path) -> None:
         _track_upload(path)
@@ -499,11 +503,9 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                     info = {**info, "audio": {"kept": False, "reason": "The recording could not be saved; check disk space."}}
                 if job.runtime == "faster-whisper" and job.control.batched:
                     info = {**info, "batched": True}
-                heard = job.control.heard_speech and any(row.get("text") for row in rows)
-                warnings = transcript_checks.warnings_for(
-                    _spoken_language(job.model, job.language), info, job.control.sparse, heard, rows)
-                if rows and (MODEL_CATALOG_BY_ID.get(job.model) or {}).get("capabilities", {}).get("approximateTimes"):
-                    warnings = [*warnings, transcript_checks.APPROXIMATE_TIMES_WARNING]
+                warnings = transcript_checks.quality_warnings(
+                    _spoken_language(job.model, job.language), info, job.control, rows,
+                    bool((MODEL_CATALOG_BY_ID.get(job.model) or {}).get("capabilities", {}).get("approximateTimes")))
                 if warnings:
                     info = {**info, "warnings": warnings}
                 if job.control.audio_damaged:

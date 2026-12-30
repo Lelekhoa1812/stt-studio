@@ -184,3 +184,13 @@ def test_engine_address_problems_are_tool_errors(monkeypatch, url, expected):
     failed, message = made.tool("list_transcripts")
     assert failed and expected in message
     made.close()
+
+
+def test_get_transcript_says_when_the_recording_was_damaged(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "scripts"))
+    import stt_mcp
+
+    job = {"id": "j", "status": "completed", "segments": [], "info": {"audio_damaged": "Part of this recording is damaged."}}
+    monkeypatch.setattr(stt_mcp.stt_cli, "get_json", lambda *_: job)
+    read = stt_mcp.get_transcript({"job_id": "j", "offset": 0, "max_chars": 1000})
+    assert read["warnings"] == ["Part of this recording is damaged."]
