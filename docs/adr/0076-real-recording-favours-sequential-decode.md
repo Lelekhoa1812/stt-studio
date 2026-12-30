@@ -109,3 +109,8 @@ to set a per-model rule, so the default is unchanged. Turning fillers into a ver
 
 Open for the user: keep clean-verbatim output as it is, or ask for verbatim fillers and test a disfluency prompt. A second
 recording with a human-checked reference is needed before any conditioning change.
+
+## Decision recorded by the user (2026-12-30): clean output, fillers not counted as errors
+The user chose clean output. Whisper's omission of um and uh stays as designed, and those words are not counted as a defect.
+Future accuracy reports should show content errors with fillers excluded. The harness report does not yet do this; that is a
+follow-up. The content loss (about 5% for small, 1.4% for turbo) is still open and needs a second labelled recording.
