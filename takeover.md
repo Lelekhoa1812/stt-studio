@@ -1,8 +1,8 @@
 # Takeover: STT-Studio open work
 
-_Written: 2026-12-31. Read `handoff.md` first. Only open work is listed; finished items are in the ADRs and in git history._
+_Written: 2026-12-31 (00:25). Read `handoff.md` first. The user asked for a full takeover because the previous agent's Cursor quota ended. You own the mission and its open work. Only open work is listed; finished items are in the ADRs and in git history._
 
-The goal is **active and not complete**.
+The mission is **not complete**. The previous agent is closing its session at the user's request. If your session starts with an active goal, keep it until every requirement has evidence. Mark it complete only when every requirement in the goal text has evidence and every item below is done or dropped by the user.
 
 ## 0. Before you start
 
@@ -19,6 +19,7 @@ Changes after 22:38 on 2026-12-30 are not live (list in `handoff.md` section 2).
 3. 8766: kill its pid and relaunch detached (Python `Popen(start_new_session=True)`) with `WHISPER_DATA_DIR=/tmp/stt-studio-verify WHISPER_UI_DIR=frontend/dist`, `--timeout-graceful-shutdown 5`, log `/tmp/verify-8766.log`.
 
 ### N7. Measurements never taken
+- Machine load was 97 on 15 cores at 00:19 on 2026-12-31, from other processes. Wait for an idle machine before running the harness.
 - Speed and memory per local model: run `backend/.venv/bin/python -m evaluation.speed_memory` when the Mac is idle (it refuses when busy). Not measured on 2026-12-30: load average was 32 on 15 cores from other projects.
 - The default NIM model against the one it replaced (ADR 0070 has checks, no benchmark).
 
@@ -29,7 +30,7 @@ Changes after 22:38 on 2026-12-30 are not live (list in `handoff.md` section 2).
 
 ### N9. Gaps in the goal's own requirements
 - The API audit is a route-to-docs drift test. (Architecture audit done 2026-12-30, ADR 0077 addenda; decoding research in ADR 0082.)
-- Dependency lock leaves dev tools and `httpx` unpinned (ADR 0068). The local venv has `httpx` 0.28.1 although `backend/requirements-dev.txt` asks for `>=0.29.0`.
+- Dependency lock leaves dev tools unpinned (ADR 0068, a deliberate choice; decide whether to pin dev tools). `httpx` is now 0.29.0 in the dev venv, which matches `requirements-dev.txt` (done 2026-12-31; `httpx` is not in the runtime lock).
 - Token panel has no Settings page; `docs/TODO.md` item 12.
 
 ## 2. Needs the user
@@ -47,6 +48,8 @@ Changes after 22:38 on 2026-12-30 are not live (list in `handoff.md` section 2).
 | New FreeRouter models | Any further integration | Confirm key and model first | ADR |
 | Resume after restart | Should queued jobs resume instead of failing? Today they fail, by tested design (ADR 0077) | Decision recorded |
 | Refine loop | Budget spent or stopped | Approve a new journal | Journal opened |
+
+- **Goal.** The user asked on 2026-12-31 to hand the mission to the next agent and close the previous session. The product work is still open. If a goal notice appears in your session, treat it as yours.
 
 ## 3. Waiting on others
 

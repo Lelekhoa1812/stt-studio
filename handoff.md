@@ -1,8 +1,8 @@
 # Handoff: STT-Studio audit and refinement, session of 2026-12-29 to 2026-12-31
 
-_Written: 2026-12-31. Focus for next session: general continuation (agent-doable gaps first, then items that need the user)._
+_Written: 2026-12-31. Focus for next session: full takeover. Remaining agent work first (`takeover.md` section 1), then items that need the user._
 
-**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is **active and not complete**. The engines were last restarted 2026-12-30 at 22:38, so later changes are **not live**. Read `takeover.md` section 1.
+**Start here:** you own the STT-Studio quality mission. It is **not complete**. The previous agent is closing its own session because the user's Cursor quota ended (2026-12-31, 00:25). The engines were last restarted 2026-12-30 at 22:38, so later changes are **not live**. Read `takeover.md` section 0, then section 1. Do not mark the mission complete without requirement-by-requirement evidence.
 
 ## 1. Goal & Scope
 
@@ -42,9 +42,9 @@ _Written: 2026-12-31. Focus for next session: general continuation (agent-doable
 
 | Gate | Result | Run on |
 |---|---|---|
-| Backend `pytest -q backend/tests` | 979 passed, 24 skipped (opt-in real-audio tests) | `86b03ce` |
+| Backend `pytest -q backend/tests` | 979 passed, 24 skipped (opt-in real-audio tests) | 2026-12-31 00:25, after the `httpx` 0.29.0 upgrade |
 | Evaluation unit tests | 87 OK | 2026-12-30 |
-| GitHub CI (Linux backend tests, frontend build, typecheck, Playwright) | success | `86b03ce`; check the newest run with `gh run list -L 3` |
+| GitHub CI (Linux backend tests, frontend build, typecheck, Playwright) | success | `c67054e`; check the newest run with `gh run list -L 3` |
 | pyflakes (command in `docs/TODO.md`, plus `evaluation/*.py`) | 0 findings | `28101b9` |
 | Playwright locally, `--workers=4` | 308 passed; no `frontend/src` change since | `1873f0e` |
 
@@ -53,6 +53,8 @@ _Written: 2026-12-31. Focus for next session: general continuation (agent-doable
 - `127.0.0.1:8765`: login service `com.sttstudio.server` on the real `data/`. Started 2026-12-30 22:38.
 - `127.0.0.1:8766`: verification engine, `WHISPER_DATA_DIR=/tmp/stt-studio-verify`, log `/tmp/verify-8766.log`. Started 22:38.
 - `127.0.0.1:3301`: FreeRouter gateway (Node), from `/Users/liamle/Downloads/projects/free-router`. Listening; not restarted.
+- Dev venv `backend/.venv`: `httpx` upgraded from 0.28.1 to 0.29.0 on 2026-12-31 to match `backend/requirements-dev.txt` (`pip check` clean; lock and ffmpeg tests 20 passed). The venv is not committed.
+- Machine load was 83 on 15 cores at 00:25 on 2026-12-31 (97 at 00:19). The speed harness refuses at this load.
 - Not live on 8765 or 8766: ADR 0081 cuts, long-poll, CLI full-queue wait, kept-recording lock fix, export damage notes. `frontend/dist` is current.
 - `/api/health` now needs the API token; check jobs with `python3 scripts/stt_cli.py status`.
 
@@ -87,8 +89,8 @@ All were chosen by the user unless marked.
 
 ## 5. Next Steps
 
-1. `takeover.md` N7 to N9.
-2. Then ask about the items that need the user.
+1. `takeover.md` section 1: restart engines (only with the user's go-ahead), then N7 to N9.
+2. Then ask about the items in `takeover.md` section 2.
 
 Definition of done: every item in `takeover.md` is done with evidence or dropped by the user, gates pass on the final commit, and the user confirms.
 
