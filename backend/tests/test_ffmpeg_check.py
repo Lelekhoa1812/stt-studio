@@ -5,7 +5,7 @@ import stat
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import ffmpeg_check
+from backend import dependency_lock, ffmpeg_check
 from backend.app import create_app
 from backend.runtimes import ModelManager
 
@@ -82,6 +82,7 @@ def test_a_missing_ffmpeg_is_refused_with_the_install_command(tmp_path):
 
 def test_startup_logs_the_version_it_accepted(monkeypatch, data_dir, startup_lines):
     monkeypatch.setattr(ffmpeg_check, "check", lambda *args, **kwargs: "8.1.2")
+    monkeypatch.setattr(dependency_lock, "check", lambda *args, **kwargs: 0)  # the lock has its own tests
     with TestClient(create_app(ModelManager())):
         pass
     assert any(line.startswith("FFmpeg 8.1.2 accepted") for line in startup_lines)

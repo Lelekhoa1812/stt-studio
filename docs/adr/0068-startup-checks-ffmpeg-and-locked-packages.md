@@ -50,3 +50,8 @@ The user chose, for both checks: **refuse to start**, with a plain message that 
   `real_startup_checks` marker.
 - Manual: `python -m uvicorn` with a fake `ffmpeg` reporting 8.1.1 exits with the message; with the real
   8.1.2 it logs `FFmpeg 8.1.2 accepted` and `N locked packages match`.
+
+Addendum 2026-12-30: CI runs on Linux and had failed on every push since this ADR, because three tests ran the real lock
+check (and one the real FFmpeg check) there. The test that compares the lock with the running machine is now skipped off
+Apple Silicon macOS, and the other two stub the checks they are not testing. Local gates alone did not show this; check the
+CI run after every push.

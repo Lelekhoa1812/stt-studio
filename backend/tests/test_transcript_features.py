@@ -427,6 +427,9 @@ def test_ctrl_c_ends_the_process_while_a_model_is_decoding(tmp_path):
         "import sys, time, uvicorn\n"
         "from backend import app as a\n"
         "a.SHUTDOWN_GRACE_SECONDS = 0.5\n"
+        # Its own process, so the suite's stubs for the startup checks (conftest.py) have to be repeated here.
+        "a.ffmpeg_check.check = lambda *args, **kwargs: '8.1.2'\n"
+        "a.dependency_lock.check = lambda *args, **kwargs: 0\n"
         "api = a.create_app(a.ModelManager(lambda *_: None))\n"
         "@api.get('/hang')\n"
         "def hang():\n"

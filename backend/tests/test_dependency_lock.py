@@ -1,6 +1,8 @@
 """The app refuses to start when the installed packages differ from backend/requirements.lock."""
 import logging
+import platform
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -61,6 +63,8 @@ def test_a_missing_package_is_refused():
     assert "python-multipart is not installed" in str(refused.value)
 
 
+@pytest.mark.skipif((sys.platform, platform.machine()) != ("darwin", "arm64"),
+                    reason="the lock is generated for Apple Silicon macOS (ADR 0068)")
 def test_the_repository_lock_matches_this_environment():
     # The guard the app itself runs at startup: if this fails, the app will refuse to start too.
     assert dependency_lock.check() == len(dependency_lock.locked_versions(LOCK.read_text(encoding="utf-8")))
