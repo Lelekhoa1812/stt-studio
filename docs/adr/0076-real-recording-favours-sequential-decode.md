@@ -50,8 +50,9 @@ private meeting. They are not committed. The numbers above are the record.
 - Keep sequential decoding as the default. The batched option, which users can tick, costs 5 to 7 word-error points on real
   long audio. That is an accuracy gap the product does not warn about. A warning or a default change needs a decision from the
   user.
-- The speech-loss gap in sequential decoding (12% of words for small, 5% for turbo on this recording) is the largest measured
-  quality gap. It is not fixed by any option tested here.
+- The sequential gap (12% of words for small, 5% for turbo on this recording) is mostly fillers. See the addendum below: about
+  6.5% of small's errors are um and uh, which Whisper omits by design. The content loss is smaller, about 5% for small and 1.4%
+  for turbo, and no tested option closes it.
 - Real evidence is one recording, 20 minutes, one run each. It does not show variance across speakers, accents or recording
   quality. The machine reference is a limit: a human-checked transcript would give absolute accuracy.
 - Synthetic results (ADR 0072 to ADR 0075) stay useful for the clip-level and format findings. They are not a basis for the
@@ -83,3 +84,28 @@ timestamp setting. The remaining gap is covered by the warning in the decision b
 The user chose a visible warning and kept the sequential default. The batched option's hint (`frontend/src/components/ConfigPanel.tsx`)
 now says it can drop words on long recordings and, in the 20-minute test, was less accurate than standard mode. The earlier text
 only said "may be less accurate". Covered by `frontend/tests/quality.spec.ts` (the assertion now fails on the old text).
+
+## Addendum (2026-12-30): the 12% sequential gap is mostly fillers
+
+Splitting sequential deletions on this recording: small deleted 305 reference words. 173 of them are fillers (um, uh, er,
+erm, ah, hmm, mm, mhm), which are 6.5% of the reference. Whisper omits these by design, so this is a verbatim-versus-clean
+difference, not lost speech. Turbo deleted 105, of which 68 are fillers.
+
+The content loss left is about 132 words for small (5.0% of the reference) and 37 for turbo (1.4%). The largest single loss is
+a run of about 35 words for small, inside one timed segment near 688 to 705 seconds. The same 20-second window decoded alone
+returns the full speech at normal loudness (about -18 to -23 dBFS per second), so the long-form decode drops it. Timing-based
+coverage cannot see it, because the segment's time span is normal.
+
+Previous-text conditioning off, same recording (errors = deletions + substitutions + insertions, 2,661 reference words):
+
+| Model | Conditioning on | Conditioning off | Content deletions on to off |
+|---|---|---|---|
+| small | 472 (17.7%) | 443 (16.6%) | 132 to 113 |
+| large-v3-turbo | 296 (11.1%) | 303 (11.4%) | 37 to 54 |
+
+It helps small and hurts turbo, which matches the synthetic result in ADR 0074. Two models on one labelled recording is too little
+to set a per-model rule, so the default is unchanged. Turning fillers into a verbatim output would be a product policy choice
+(for example a disfluency prompt), not a bug fix.
+
+Open for the user: keep clean-verbatim output as it is, or ask for verbatim fillers and test a disfluency prompt. A second
+recording with a human-checked reference is needed before any conditioning change.
