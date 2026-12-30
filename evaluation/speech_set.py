@@ -222,24 +222,46 @@ def render_report(per_model: dict[str, dict[str, Any]], clip_titles: dict[str, s
     return "\n".join(lines)
 
 
-def transcribe(model: dict[str, Any], wav: Path) -> str:
+# Names and terms from the references. A real user would list the names they expect, so this is an upper bound on
+# what the hint can recover: the list is written from the answers, not guessed in advance.
+HINT_TERMS: tuple[str, ...] = ("Raghunathan", "Linh", "Dmitri", "Aanya", "Mei Lin", "Nguyen", "Okonkwo", "Siobhan",
+                               "Kubernetes", "PostgreSQL", "OAuth", "ffmpeg", "diarizer", "p99")
+
+
+def hint_prompt(model: dict[str, Any]) -> str | None:
+    """The prompt the product would send for this model: the saved terms, when the model accepts a prompt."""
+    from backend.model_catalog import accepts_prompt
+    from backend.request_checks import MAX_INITIAL_PROMPT_CHARS
+    from backend.vocabulary import Vocabulary, hint
+
+    options = {"runtime": "faster-whisper"} | model
+    if not accepts_prompt(options["model"], options["runtime"]):
+        return None
+    return hint(Vocabulary(terms=list(HINT_TERMS)), None, MAX_INITIAL_PROMPT_CHARS)
+
+
+def transcribe(model: dict[str, Any], wav: Path, prompt: str | None = None) -> str:
     """One clip through the product path, the same call the WER tests make."""
     from backend.app import ModelManager
 
     options = {"compute_type": "int8", "language": "en", "runtime": "faster-whisper"} | model
     rows, _info = ModelManager().transcribe(
         wav, model=options["model"], compute_type=options["compute_type"], language=options["language"],
-        beam_size=5, vad_filter=True, initial_prompt=None, runtime=options["runtime"])
+        beam_size=5, vad_filter=True, initial_prompt=prompt, runtime=options["runtime"])
     return " ".join(str(row.get("text") or "").strip() for row in rows).strip()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--report", default="docs/reports/speech-set-2026-12-30.md")
-    parser.add_argument("--json", default="docs/reports/speech-set-2026-12-30-raw.json")
+    parser.add_argument("--report", default=None)
+    parser.add_argument("--json", default=None)
     parser.add_argument("--workdir", default=".local/speech-set")
     parser.add_argument("--from-json", default=None, help="re-render the report from a saved run; runs no model")
+    parser.add_argument("--hint", action="store_true", help="send the product's vocabulary prompt (HINT_TERMS)")
     args = parser.parse_args(argv)
+    stem = "speech-set-hint-2026-12-30" if args.hint else "speech-set-2026-12-30"
+    args.report = args.report or f"docs/reports/{stem}.md"
+    args.json = args.json or f"docs/reports/{stem}-raw.json"
     if args.from_json:
         per_model = json.loads(Path(args.from_json).read_text(encoding="utf-8"))
         titles = {clip["id"]: clip["title"] for clip in CLIPS}
@@ -255,7 +277,8 @@ def main(argv: list[str] | None = None) -> int:
     for name, model in MODELS.items():
         clips = {}
         for clip in CLIPS:
-            hypothesis = transcribe(model, wavs[clip["id"]])
+            prompt = hint_prompt(model) if args.hint else None
+            hypothesis = transcribe(model, wavs[clip["id"]], prompt)
             clips[clip["id"]] = {"reference": clip["text"], "hypothesis": hypothesis}
         per_model[name] = {"clips": clips}
         print(f"{name}: as written {_pct(score_model(clips)['wer'])}, normalised {_pct(score_model(clips, normalise=True)['wer'])}",

@@ -116,3 +116,30 @@ class DateAndCurrencyFormatTests(unittest.TestCase):
         self.assertEqual(normalize_format("the 12th of May"), normalize_format("12 May"))
         self.assertEqual(normalize_format("March 14"), normalize_format("14 March"))
         self.assertEqual(normalize_format("the meeting on March 14"), "the meeting on 14 March")
+
+
+class HintTests(unittest.TestCase):
+    """The hinted run sends the product's own prompt, and only to runtimes that accept one."""
+
+    def test_every_hint_term_appears_in_a_reference(self):
+        from evaluation.speech_set import HINT_TERMS
+
+        references = " ".join(clip["text"].lower() for clip in CLIPS)
+        for term in HINT_TERMS:
+            self.assertIn(term.lower(), references, term)
+
+    def test_faster_whisper_and_qwen_get_the_product_prompt(self):
+        from backend.request_checks import MAX_INITIAL_PROMPT_CHARS
+        from backend.vocabulary import Vocabulary, hint
+        from evaluation.speech_set import HINT_TERMS, MODELS, hint_prompt
+
+        expected = hint(Vocabulary(terms=list(HINT_TERMS)), None, MAX_INITIAL_PROMPT_CHARS)
+        self.assertIsNotNone(expected)
+        self.assertEqual(hint_prompt(MODELS["small"]), expected)
+        self.assertEqual(hint_prompt(MODELS["large-v3"]), expected)
+        self.assertEqual(hint_prompt(MODELS["qwen"]), expected)
+
+    def test_parakeet_gets_no_prompt_because_the_product_drops_it(self):
+        from evaluation.speech_set import MODELS, hint_prompt
+
+        self.assertIsNone(hint_prompt(MODELS["parakeet"]))
