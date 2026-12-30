@@ -6,7 +6,7 @@ The goal is **active and not complete**.
 
 ## 0. Before you start
 
-1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`.
+1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`. After each push check CI with `gh run list -L 3`.
 2. Gate commands are in `docs/TODO.md`, run from the repo root. Expected figures are in `handoff.md` section 2.
 3. Rules: failing test first; one ADR per decision (next number **0081**); journal each loop stage; no attribution trailers; never force-push; ask before restarting an engine or changing what the live app serves.
 
