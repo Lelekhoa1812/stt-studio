@@ -256,3 +256,23 @@ class CoverageTests(unittest.TestCase):
         base = [(0.0, 3.0, "first"), (30.0, 40.0, "third")]
         recovered = [(12.0, 18.0, "second")]
         self.assertEqual(splice(base, recovered), "first second third")
+
+
+class SecondDecodeTests(unittest.TestCase):
+    """Per speech unit, the decode with more words wins; a tie keeps the sequential decode; non-speech text goes."""
+
+    def test_the_decode_with_more_words_in_a_speech_unit_wins(self):
+        from evaluation.speech_set import choose_per_speech_unit
+
+        speech = [(0.0, 10.0), (20.0, 30.0)]
+        sequential = [(0.5, 4.0, "one two"), (20.5, 24.0, "three")]
+        batched = [(0.5, 4.0, "one two"), (20.5, 24.0, "three four five")]
+        self.assertEqual(choose_per_speech_unit(speech, sequential, batched), "one two three four five")
+
+    def test_a_tie_keeps_sequential_and_text_outside_speech_is_dropped(self):
+        from evaluation.speech_set import choose_per_speech_unit
+
+        speech = [(0.0, 10.0)]
+        sequential = [(1.0, 3.0, "hello there"), (50.0, 53.0, "thank you for watching")]
+        batched = [(1.0, 3.0, "hi there")]
+        self.assertEqual(choose_per_speech_unit(speech, sequential, batched), "hello there")

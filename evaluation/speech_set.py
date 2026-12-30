@@ -428,6 +428,79 @@ def _run_long(workdir: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def choose_per_speech_unit(speech: list[tuple[float, float]], sequential: list[tuple[float, float, str]],
+                           batched: list[tuple[float, float, str]]) -> str:
+    """For each VAD speech unit, the decode with more words in it; a tie keeps sequential. Text outside speech is dropped."""
+    def inside(segments: list[tuple[float, float, str]], start: float, end: float) -> list[tuple[float, float, str]]:
+        return [seg for seg in segments if start <= (seg[0] + seg[1]) / 2 < end]
+
+    def words(segments: list[tuple[float, float, str]]) -> int:
+        return sum(len(text.split()) for _start, _end, text in segments)
+
+    chosen: list[tuple[float, float, str]] = []
+    for start, end in sorted(speech):
+        seq_in, bat_in = inside(sequential, start, end), inside(batched, start, end)
+        chosen += bat_in if words(bat_in) > words(seq_in) else seq_in
+    return " ".join(text.strip() for _start, _end, text in chosen if text.strip())
+
+
+def _batched_segments(instance: Any, audio: Any) -> list[tuple[float, float, str]]:
+    """Segments from faster-whisper's batched pipeline, with the product's batched options."""
+    from faster_whisper import BatchedInferencePipeline
+
+    from backend.runtimes import BATCH_SIZE
+    from backend.transcript_checks import whisper_vad_options
+
+    decoded, _info = BatchedInferencePipeline(instance).transcribe(
+        audio, language="en", beam_size=5, vad_filter=True, vad_parameters=whisper_vad_options(batched=True),
+        batch_size=BATCH_SIZE, without_timestamps=False)
+    return [(seg.start, seg.end, seg.text) for seg in decoded]
+
+
+def _run_second_decode(workdir: Path, args: argparse.Namespace) -> int:
+    """Both recordings, two models: sequential, batched, and the per-speech-unit choice between them, with timings."""
+    from backend.runtimes import _model_factory
+    from backend.transcript_checks import _speech_spans
+
+    per_model: dict[str, dict[str, Any]] = {}
+    titles: dict[str, str] = {}
+    for reverse in (False, True):
+        wav = long_clip(workdir, reverse=reverse)
+        recording = f"{LONG_ID}-reversed" if reverse else LONG_ID
+        titles[recording] = "All ten clips, reversed order" if reverse else "All ten clips in order"
+        direction = "reversed" if reverse else "forward"
+        audio = _wav_float32(wav)
+        for name in ("small", "large-v3-turbo"):
+            options = {"compute_type": "int8"} | MODELS[name]
+            instance = _model_factory(options["model"], options["compute_type"])
+            started = time.monotonic()
+            sequential = _segments(instance, audio, condition=True)
+            seq_seconds = time.monotonic() - started
+            started = time.monotonic()
+            batched = _batched_segments(instance, audio)
+            bat_seconds = time.monotonic() - started
+            speech = _speech_spans(audio)
+            texts = {
+                "sequential": " ".join(t.strip() for _s, _e, t in sequential if t.strip()),
+                "batched": " ".join(t.strip() for _s, _e, t in batched if t.strip()),
+                "second-decode": choose_per_speech_unit(speech, sequential, batched),
+            }
+            seconds = {"sequential": seq_seconds, "batched": bat_seconds,
+                       "second-decode": seq_seconds + bat_seconds}
+            for mode, hypothesis in texts.items():
+                key = f"{direction} {name} {mode}"
+                per_model[key] = {"clips": {recording: {"reference": long_reference(reverse=reverse),
+                                                        "hypothesis": hypothesis}},
+                                  "seconds": round(seconds[mode], 1)}
+                print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}"
+                      f" in {round(seconds[mode], 1)} s", flush=True)
+    Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.report).write_text(render_report(per_model, titles), encoding="utf-8")
+    Path(args.json).write_text(json.dumps(per_model, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"wrote {args.report}")
+    return 0
+
+
 def _run_coverage(workdir: Path, args: argparse.Namespace) -> int:
     """Both recordings, two models: the sequential transcript, and the transcript with uncovered speech decoded again."""
     per_model: dict[str, dict[str, Any]] = {}
@@ -462,6 +535,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--long", action="store_true",
                         help="one recording of all clips, decoded sequentially and batched (faster-whisper models)")
     parser.add_argument("--reverse", action="store_true", help="with --long: play the clips last first")
+    parser.add_argument("--second", action="store_true",
+                        help="experiment: sequential and batched decodes, and the per-speech-unit choice between them")
     parser.add_argument("--coverage", action="store_true",
                         help="experiment: re-decode speech spans with no transcript, two recordings, two models")
     parser.add_argument("--conditioning", action="store_true",
@@ -469,7 +544,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batched", action="store_true",
                         help="faster-whisper models only: the product's batched pipeline (other runtimes ignore it)")
     args = parser.parse_args(argv)
-    stem = ("speech-set-coverage-2026-12-30" if args.coverage else
+    stem = ("speech-set-second-decode-2026-12-30" if args.second else
+            "speech-set-coverage-2026-12-30" if args.coverage else
             "speech-set-conditioning-2026-12-30" if args.conditioning else
             "speech-set-long-reversed-2026-12-30" if args.long and args.reverse else
             "speech-set-long-2026-12-30" if args.long else
@@ -493,6 +569,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_conditioning(workdir, args)
     if args.coverage:
         return _run_coverage(workdir, args)
+    if args.second:
+        return _run_second_decode(workdir, args)
     wavs = {clip["id"]: render_clip(clip, workdir) for clip in CLIPS}
     per_model: dict[str, dict[str, Any]] = {}
     for name, model in MODELS.items():
