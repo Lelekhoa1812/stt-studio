@@ -6,7 +6,7 @@ _Written: 2026-12-31. Replaces the earlier takeover of the same day. Finished wo
 
 1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`. After each push check CI with `gh run list -L 3`.
 2. Gate commands are in `docs/TODO.md`, run from the repo root.
-3. Failing test first; one ADR per decision (next number **0089**); journal in `.goal-loop/`; no attribution trailers; never force-push.
+3. Failing test first; one ADR per decision (next number **0090**); journal in `.goal-loop/`; no attribution trailers; never force-push.
 4. The user approved restarting 8765 and 8766 after fixes whenever no job is active.
 
 ## 1. Open, agent can do
