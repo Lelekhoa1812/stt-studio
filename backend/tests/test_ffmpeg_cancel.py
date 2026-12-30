@@ -286,3 +286,28 @@ def test_run_ffmpeg_without_control_uses_blocking_run(monkeypatch, tmp_path):
     _run_ffmpeg(["ffmpeg", "-i", str(path)], path, timeout=5.0, control=None)
     assert len(calls) == 1
     assert calls[0][0][0] == "ffmpeg"
+
+def test_a_failed_silence_scan_is_recorded_on_the_job(monkeypatch, tmp_path):
+    monkeypatch.setattr(subprocess, "Popen", _SilenceFailPopen)
+    control = JobControl()
+    assert _silence_midpoints(tmp_path / "long.wav", duration=120.0, control=control) == []
+    assert control.silence_fallback is True
+
+
+def test_a_successful_silence_scan_is_not_recorded_as_a_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(subprocess, "Popen", _SilenceSuccessPopen)
+    control = JobControl()
+    _silence_midpoints(tmp_path / "long.wav", duration=120.0, control=control)
+    assert control.silence_fallback is False
+
+
+def test_a_recording_with_no_pauses_is_not_a_fallback(monkeypatch, tmp_path):
+    class _NoPausesPopen(_SilenceSuccessPopen):
+        def __init__(self, command, **kwargs):
+            super().__init__(command, **kwargs)
+            self.stderr = io.BytesIO(b"frame= 1\n")
+
+    monkeypatch.setattr(subprocess, "Popen", _NoPausesPopen)
+    control = JobControl()
+    assert _silence_midpoints(tmp_path / "long.wav", duration=120.0, control=control) == []
+    assert control.silence_fallback is False

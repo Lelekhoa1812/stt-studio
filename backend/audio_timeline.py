@@ -109,6 +109,9 @@ def video_clock_args(path: Path) -> list[str]:
 DAMAGED_MESSAGE = ("Part of this recording is damaged or missing, so the transcript may have gaps. Times match this file as "
                    "a player shows it, which can be a little earlier than the original recording.")
 
+SILENCE_FALLBACK_MESSAGE = ("The pauses in this recording could not be found, so it was cut at fixed times. A cut may fall in "
+                            "the middle of a word, so check the words near the part boundaries.")
+
 _ERROR = re.compile(r"\[(?:error|fatal)\] ?")
 _DURATION = re.compile(r"^(?:\[info\] )?  Duration: (\d+):(\d+):(\d+(?:\.\d+)?)(?:, start: (\d+(?:\.\d+)?))?", re.M)
 

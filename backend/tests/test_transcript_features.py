@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import app as app_module
-from backend import exporters, job_store, nim
+from backend import audio_timeline, exporters, job_store, nim
 from backend.app import ModelManager, create_app
 from backend.job_store import Job, JobStore
 from backend.tests.test_api import mock_audio_tools
@@ -548,3 +548,19 @@ def test_word_and_markdown_exports_say_when_the_recording_was_damaged(data_dir):
     batch = exporters.render_batch([{"filename": "a.wav", "status": "completed", "segments": rows,
                                      "info": {"audio_damaged": damaged}}], "md", batch_id="b", exported_at="now")
     assert damaged in batch
+
+
+def test_exports_say_when_the_recording_was_cut_at_fixed_times(data_dir):
+    client, _ = make()
+    rows = [{"start": 0.0, "end": 1.0, "text": "hello"}]
+    note = audio_timeline.SILENCE_FALLBACK_MESSAGE
+    seed(client, segments=rows, info={"silence_fallback": note}, batch_id="batch-1")
+    client.app.state.store.create_batch("batch-1", 1.0, [])
+    assert note in client.get("/api/jobs/job-1/export?format=md").text
+    with zipfile.ZipFile(io.BytesIO(client.get("/api/jobs/job-1/export?format=docx").content)) as document:
+        assert note in document.read("word/document.xml").decode()
+    for plain in ("txt", "srt"):
+        assert note not in client.get(f"/api/jobs/job-1/export?format={plain}").text
+    batch = exporters.render_batch([{"filename": "a.wav", "status": "completed", "segments": rows,
+                                     "info": {"silence_fallback": note}}], "md", batch_id="b", exported_at="now")
+    assert note in batch

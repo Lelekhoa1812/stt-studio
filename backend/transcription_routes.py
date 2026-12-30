@@ -239,7 +239,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                 raise HTTPException(404, "Job not found")
             status, segments, filename = job.status, list(job.segments or []), job.filename
             names = dict(job.speaker_names) if speaker_names else {}
-            damaged = (job.info or {}).get("audio_damaged")
+            damaged = exporters.audio_note(job.info)
             approximate = any(item.get("code") == "approximate_times"
                               for item in ((job.info or {}).get("warnings") or []) if isinstance(item, dict))
         if status == "failed":

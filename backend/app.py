@@ -518,6 +518,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                     info = {**info, "warnings": warnings}
                 if job.control.audio_damaged:
                     info = {**info, "audio_damaged": audio_timeline.DAMAGED_MESSAGE}
+                if job.control.silence_fallback:
+                    info = {**info, "silence_fallback": audio_timeline.SILENCE_FALLBACK_MESSAGE}
                 job.segments, job.info = rows, info
                 if job.diarize:
                     job.info = {**info, "diarization": _run_diarization(job, source, info.get("duration"),

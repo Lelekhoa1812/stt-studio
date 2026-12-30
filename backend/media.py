@@ -262,8 +262,18 @@ def _read_available_silence_stderr(stderr) -> bytes:
     return bytes(collected)
 
 
+def _silence_fallback(control: JobControl | None, exc_info: bool = False) -> list[float]:
+    """Record that pauses could not be found, so the job says its parts were cut at fixed times. Returns no pauses."""
+    logger.warning("Silence detection failed; cutting the recording at fixed times, which may split words",
+                   exc_info=exc_info)
+    if control is not None:
+        control.silence_fallback = True
+    return []
+
+
 def _silence_midpoints(path: Path, duration: float, control: JobControl | None = None) -> list[float]:
-    """Midpoints of pauses at least 0.4 s long, below -35 dB. An empty list means fixed boundaries."""
+    """Midpoints of pauses at least 0.4 s long, below -35 dB. An empty list means fixed boundaries, and a failed scan
+    is recorded on the job (`control.silence_fallback`) so the transcript can say so."""
     command = ["ffmpeg", "-nostdin", "-hide_banner", *audio_timeline.INPUT_ARGS, *audio_timeline.probe_args(path),
                "-protocol_whitelist", _MEDIA_PROTOCOL_WHITELIST, "-i", str(path),
                *audio_timeline.video_clock_args(path), "-vn", *audio_timeline.SILENCE_ARGS, "-f", "null", "-"]
@@ -273,8 +283,7 @@ def _silence_midpoints(path: Path, duration: float, control: JobControl | None =
             result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout)
         except Exception:
             # A missing pause list still leaves fixed boundaries. The part decode reports a real ffmpeg failure.
-            logger.debug("Silence detection failed; using fixed part boundaries", exc_info=True)
-            return []
+            return _silence_fallback(None, exc_info=True)
         return _parse_silence_midpoints(result.stderr or b"", path)
 
     stored = bytearray()
@@ -283,8 +292,7 @@ def _silence_midpoints(path: Path, duration: float, control: JobControl | None =
         process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                    start_new_session=True)
     except Exception:
-        logger.debug("Silence detection failed; using fixed part boundaries", exc_info=True)
-        return []
+        return _silence_fallback(control, exc_info=True)
 
     deadline = time.monotonic() + timeout
     try:
@@ -304,8 +312,7 @@ def _silence_midpoints(path: Path, duration: float, control: JobControl | None =
                             continue
                         _accumulate_silence_stderr(chunk, stored, cap=_SILENCE_STDERR_CAP, overflow=overflow)
                 if overflow[0] or code != 0:
-                    logger.debug("Silence detection failed; using fixed part boundaries")
-                    return []
+                    return _silence_fallback(control)
                 return _parse_silence_midpoints(bytes(stored), path)
 
             if control.cancelled:
@@ -313,18 +320,16 @@ def _silence_midpoints(path: Path, duration: float, control: JobControl | None =
                 raise JobCancelled("Transcription was cancelled")
             if time.monotonic() >= deadline:
                 _terminate_ffmpeg_group(process)
-                logger.debug("Silence detection failed; using fixed part boundaries", exc_info=True)
-                return []
+                return _silence_fallback(control, exc_info=True)
             time.sleep(0.05)
     except JobCancelled:
         raise
     except Exception:
-        logger.debug("Silence detection failed; using fixed part boundaries", exc_info=True)
         try:
             _terminate_ffmpeg_group(process)
         except Exception:
             pass
-        return []
+        return _silence_fallback(control, exc_info=True)
 
 
 def _find_cut_points(path: Path, duration: float, chunk_seconds: float,

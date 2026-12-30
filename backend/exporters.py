@@ -288,6 +288,12 @@ _RENDERERS = {"txt": to_txt, "srt": to_srt, "vtt": to_vtt, "json": to_json}
 CANCELLED_NOTE = "The transcription was cancelled, so this transcript may be incomplete."
 
 
+def audio_note(info: Mapping[str, Any] | None) -> str | None:
+    """The notes about the audio that a Word or Markdown export carries: damage, and fixed-time cuts."""
+    info = info or {}
+    return " ".join(note for note in (info.get("audio_damaged"), info.get("silence_fallback")) if note) or None
+
+
 def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript", cancelled: bool = False,
            approximate_times: bool = False, damaged: str | None = None) -> str | bytes:
     """Render one transcript: text, or bytes for docx. md and docx carry the title, and say when the job was cancelled
@@ -331,7 +337,7 @@ def render_batch(files: list[dict[str, Any]], fmt: str, *, batch_id: str, export
         raise ValueError(f"format must be one of: {', '.join(BATCH_EXPORT_FORMATS)}")
     sections = [(_one_line(item.get("filename") or "audio") or "audio", item["segments"],
                  f"Error: {_one_line(item['error'])}" if item.get("error") else
-                 (item.get("info") or {}).get("audio_damaged") if item.get("status") == "completed"
+                 audio_note(item.get("info")) if item.get("status") == "completed"
                  else _one_line(item.get("status")).capitalize())
                 for item in files]
     return _DOCUMENTS[fmt](_document_blocks("Batch transcripts", sections))

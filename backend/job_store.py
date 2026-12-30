@@ -40,6 +40,7 @@ class JobControl:
     def __init__(self) -> None:
         self._cancelled = threading.Event()
         self.audio_damaged = False  # set when part of the recording could not be decoded
+        self.silence_fallback = False  # set when pauses could not be found, so parts were cut at fixed times
         self.mark_unsure = False  # the request asks for the words the model doubted
         self.batched = False  # the request asks for faster-whisper's batched pipeline
         self.sparse: list[tuple[float, float]] = []  # stretches of speech with suspiciously little text

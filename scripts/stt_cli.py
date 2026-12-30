@@ -598,10 +598,18 @@ def submit_batch(items: list[WorkItem], args, deadline: float) -> dict:
 def _wait_for_room(new_jobs: int, deadline: float) -> None:
     """Wait until the queue can take `new_jobs`. The server only refuses after receiving the whole body, so asking
     first saves sending a large batch again and again."""
-    cap = get_json("/api/capabilities")["limits"]["max_active_jobs"]
+    cap = None
     while True:
         time.sleep(3)
-        active = get_json("/api/health")["active_jobs"]
+        try:
+            if cap is None:
+                cap = get_json("/api/capabilities")["limits"]["max_active_jobs"]
+            active = get_json("/api/health")["active_jobs"]
+        except ServerUnreachable:
+            # A brief restart is not a failed batch: keep waiting, and the deadline still ends the wait.
+            if time.monotonic() >= deadline:
+                return
+            continue
         if active == 0 or active + new_jobs <= cap or time.monotonic() >= deadline:
             return
 
@@ -790,6 +798,8 @@ def cmd_transcribe(args) -> int:
                 record["language"] = record["language"] or job_info.get("language")
                 if job_info.get("audio_damaged"):
                     record["warning"] = job_info["audio_damaged"]
+                if job_info.get("silence_fallback") and job_info["silence_fallback"] not in (record.get("warning") or ""):
+                    record["warning"] = " ".join(filter(None, [record.get("warning"), job_info["silence_fallback"]]))
                 for doubt in job_info.get("warnings") or []:
                     # A part's times count from its own start, so say where that is.
                     place = f" (times count from {_elapsed(item.offset)})" if item.offset and "start" in doubt else ""

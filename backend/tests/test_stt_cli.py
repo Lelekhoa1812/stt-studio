@@ -777,3 +777,30 @@ def test_a_refused_batch_is_not_uploaded_again_until_the_queue_has_room(monkeypa
     items = [SimpleNamespace(path=tmp_path / "a.wav", upload_name="a.wav")] * 2
     assert cli.submit_batch(items, None, cli.time.monotonic() + 60) == {"id": "batch"}
     assert len(uploads) == 2 and health == [{"active_jobs": 8}]
+
+
+def test_a_restart_while_waiting_for_queue_room_is_waited_out_not_fatal(tmp_path, monkeypatch):
+    cli = _load_cli()
+    uploads, health = [], [cli.ServerUnreachable("connection refused"), {"active_jobs": 10}, {"active_jobs": 0}]
+
+    def call(method, path, **kwargs):
+        uploads.append(path)
+        if len(uploads) == 1:
+            raise cli.CliError("At most 10 transcription job(s) may be active", status=429)
+        return b'{"id": "batch"}'
+
+    def get_json(path, params=None):
+        if path == "/api/health":
+            step = health.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            return step
+        return {"limits": {"max_active_jobs": 10}}
+
+    monkeypatch.setattr(cli, "call", call)
+    monkeypatch.setattr(cli, "get_json", get_json)
+    monkeypatch.setattr(cli, "_model_fields", lambda args: {})
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    items = [SimpleNamespace(path=tmp_path / "a.wav", upload_name="a.wav")]
+    assert cli.submit_batch(items, None, cli.time.monotonic() + 60) == {"id": "batch"}
+    assert len(uploads) == 2 and health == []
