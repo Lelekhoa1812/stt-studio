@@ -185,7 +185,12 @@ class FreeRouterSpeechAdapter:
             reported = reply.get("language") or reported
             text = str(reply.get("text") or "").strip()
             if text:
-                rows.append({"start": round(start, 3), "end": round(end, 3), "text": text})
+                row = {"start": round(start, 3), "end": round(end, 3), "text": text}
+                rows.append(row)
+                if control is not None:
+                    control.report(row, total)  # kept on the job now, so a later failure or cancel keeps it
+            if control is not None:
+                control.finish_part()
         if control is not None:
             control.check()
         metadata = {"language": language or reported, "language_probability": None, "duration": total,

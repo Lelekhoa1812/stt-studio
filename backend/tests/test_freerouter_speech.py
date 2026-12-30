@@ -11,6 +11,7 @@ from backend import app as app_module
 from backend import cloud_speech
 from backend.app import create_app
 from backend.cloud_speech import CloudSpeechError, FreeRouterSpeechAdapter
+from backend.job_store import JobCancelled, JobControl
 from backend.runtimes import ModelManager
 from backend.tests.test_model_controls import _media_tools
 
@@ -101,6 +102,12 @@ def test_cancelling_between_pieces_stops_before_the_next_upload():
         def check(self):
             if len(gateway.calls) >= 1:
                 raise Stop
+
+        def report(self, row, duration):
+            pass
+
+        def finish_part(self):
+            pass
 
     with pytest.raises(Stop):
         adapter.transcribe(adapter.load("fish/transcribe-2-pro", "int8"), _audio(250.0), language=None,
@@ -231,3 +238,47 @@ def test_an_openai_transcription_with_a_hosted_model_returns_the_joined_text(mon
     assert response.status_code == 200, response.text
     assert response.json()["text"] == "part 1 part 2 part 3"
     assert sent == [FISH] * 3
+
+
+def test_a_failure_at_piece_three_keeps_the_text_of_the_pieces_already_sent(monkeypatch, data_dir):
+    calls = []
+
+    def post(model, body, language, key):
+        calls.append(model)
+        if len(calls) == 3:
+            raise CloudSpeechError(500, "FreeRouter refused the transcription (HTTP 500)")
+        return {"text": f"piece {len(calls)}"}
+
+    monkeypatch.setattr(cloud_speech, "_default_key", lambda: "sk-fr-test")
+    _media_tools(monkeypatch, duration=500.0)
+    adapter = FreeRouterSpeechAdapter(post=post, key=lambda: "sk-fr-test")
+    app_client = TestClient(create_app(ModelManager(adapters={"freerouter-cloud": adapter})),
+                            base_url="http://127.0.0.1", client=("127.0.0.1", 12345))
+    job_id = app_client.post("/api/jobs", files={"file": ("clip.wav", io.BytesIO(b"audio"), "audio/wav")},
+                             data={"model": FISH}).json()["id"]
+    job = _await_job(app_client, job_id)
+
+    assert len(calls) == 3
+    assert job["status"] == "failed"
+    assert [segment["text"] for segment in job["segments"]] == ["piece 1", "piece 2"]
+
+
+def test_cancelling_after_a_piece_keeps_that_piece_and_marks_its_part_finished():
+    gateway = Gateway(["one.", "two.", "three."])
+    control = JobControl()
+    reported, parts = [], []
+    control.on_segment = lambda row, duration: reported.append(row)
+    control.on_part = lambda: parts.append(True)
+
+    def post_then_cancel(model, body, language, key):
+        reply = gateway(model, body, language, key)
+        control.cancel()  # the user cancels while the next piece is still to be sent
+        return reply
+
+    adapter = FreeRouterSpeechAdapter(post=post_then_cancel, key=lambda: KEY)
+    with pytest.raises(JobCancelled):
+        adapter.transcribe(adapter.load("fish/transcribe-2-pro", "int8"), _audio(250.0), language=None,
+                           beam_size=1, vad_filter=False, initial_prompt=None, control=control)
+    assert len(gateway.calls) == 1
+    assert [row["text"] for row in reported] == ["one."]
+    assert parts == [True]
