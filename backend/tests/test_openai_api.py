@@ -249,3 +249,8 @@ def test_the_adapter_passes_temperature_and_returns_word_times():
     assert asked["temperature"] == 0.4 and asked["word_timestamps"] is True
     assert rows[0]["tokens"] == [1] and rows[0]["words"] == [{"word": "hi", "start": 0.0, "end": 1.0}]
     assert _with_offset(rows, 10)[0]["words"][0]["start"] == 10
+
+
+def test_a_broken_multipart_body_is_the_callers_error_in_openai_shape(client):
+    response = client.post(URL, content=b"nonsense", headers={"Content-Type": "multipart/form-data"})
+    assert response.status_code == 400 and response.json()["error"]["type"] == "invalid_request_error"

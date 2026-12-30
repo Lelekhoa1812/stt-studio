@@ -21,6 +21,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 from starlette.datastructures import UploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend import audio_timeline, cloud_speech, exporters, transcript_checks, vocabulary
 from backend.job_store import JobCancelled, StorageError
@@ -59,7 +60,7 @@ class _OpenAIRoute(APIRoute):
         async def shaped(request: Request) -> Response:
             try:
                 return await handle(request)
-            except HTTPException as exc:
+            except StarletteHTTPException as exc:  # the form parser raises the base class
                 status = 400 if exc.status_code == 422 else exc.status_code
                 body = error_body(status, str(exc.detail), getattr(exc, "param", None), getattr(exc, "code", None))
                 return JSONResponse(body, status_code=status)
