@@ -38,6 +38,7 @@ class BatchDeps:
     check_initial_prompt: Callable[[str | None], None]
     require_diarization: Callable[[bool, str], None]
     accept_controls: Callable[..., Any]
+    max_active_jobs: int
     default_model: str
     max_batch_files: int
     terminal_statuses: frozenset[str]
@@ -92,14 +93,16 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         deps.check_initial_prompt(initial_prompt)
         deps.require_diarization(diarize, runtime)
 
-        def refuse_if_busy() -> None:
+        def refuse_if_no_room(new_jobs: int) -> None:
+            """A batch is queued like single jobs: it needs room for all of its files under the active-job cap."""
             if live_caption_running(api):
                 raise HTTPException(429, LIVE_CAPTION_BUSY)
-            if any(j.status in ("queued", "running") for j in api.state.jobs.values()):
-                raise HTTPException(429, "Another transcription is active; wait for it to finish or cancel it before starting a batch")
+            active = sum(j.status in ("queued", "running") for j in api.state.jobs.values())
+            if active + new_jobs > deps.max_active_jobs:
+                raise HTTPException(429, f"At most {deps.max_active_jobs} transcription job(s) may be active")
 
         with api.state.jobs_lock:
-            refuse_if_busy()
+            refuse_if_no_room(len(files))
         stored: list[tuple[str, Path]] = []
         try:
             for upload in files:
@@ -121,7 +124,7 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
             _use_batched(job, batched)
         try:
             with api.state.jobs_lock:
-                refuse_if_busy()
+                refuse_if_no_room(len(jobs))
                 api.state.store.create_batch(batch_id, time.time(), jobs)
                 for job in jobs:
                     api.state.jobs[job.id] = job

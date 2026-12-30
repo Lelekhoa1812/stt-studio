@@ -220,6 +220,7 @@ def test_second_job_is_refused_before_its_upload_is_stored(monkeypatch, data_dir
         return await real_store(file)
 
     monkeypatch.setattr(app_module, "_store_upload", recording_store)
+    monkeypatch.setattr(app_module, "MAX_ACTIVE_JOBS", 1)  # one job at a time: a second submission is refused
     client = TestClient(create_app(ModelManager(lambda *_: model)), base_url="http://127.0.0.1",
                         client=("127.0.0.1", 12345))
     first_id = client.post("/api/jobs", files={"file": ("one.wav", io.BytesIO(b"one"), "audio/wav")},

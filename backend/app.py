@@ -77,7 +77,7 @@ def _env_seconds(name: str, default: str) -> float:
 
 MAX_UPLOAD_BYTES = _env_int("WHISPER_MAX_UPLOAD_BYTES", str(2 * 1024**3))
 MAX_MULTIPART_OVERHEAD_BYTES = _env_int("WHISPER_MULTIPART_OVERHEAD_BYTES", str(1024 * 1024))
-MAX_ACTIVE_JOBS = _env_int("WHISPER_MAX_ACTIVE_JOBS", "1")
+MAX_ACTIVE_JOBS = _env_int("WHISPER_MAX_ACTIVE_JOBS", "10")  # running plus queued; each queued upload is kept on disk until it runs
 MAX_BATCH_FILES = _env_int("WHISPER_MAX_BATCH_FILES", "25")
 MAX_BATCH_UPLOAD_BYTES = _env_int("WHISPER_MAX_BATCH_UPLOAD_BYTES", str(8 * 1024**3))
 MAX_AUDIO_SECONDS = _env_seconds("WHISPER_MAX_AUDIO_SECONDS", "7200")
@@ -565,7 +565,8 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         validate_model_settings=_validate_model_settings, normalize_language=_normalize_language,
         require_model_language=_require_model_language, check_initial_prompt=_check_initial_prompt,
         require_diarization=_require_diarization, accept_controls=_accept_controls,
-        default_model=DEFAULT_MODEL, max_batch_files=MAX_BATCH_FILES, terminal_statuses=TERMINAL_STATUSES))
+        default_model=DEFAULT_MODEL, max_batch_files=MAX_BATCH_FILES, max_active_jobs=MAX_ACTIVE_JOBS,
+        terminal_statuses=TERMINAL_STATUSES))
 
     register_openai_routes(api, OpenAIDeps(
         job_type=Job, uploads=uploads, ensure_job_slot=ensure_job_slot, store_upload=_store_upload,

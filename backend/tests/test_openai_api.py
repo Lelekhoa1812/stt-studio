@@ -50,6 +50,7 @@ def cached(monkeypatch):
 def client(tmp_path, monkeypatch, cached):
     monkeypatch.setattr(app_module, "_require_audio", lambda *a, **k: None)
     monkeypatch.setenv("WHISPER_UI_DIR", "")
+    monkeypatch.setattr(app_module, "MAX_ACTIVE_JOBS", 1)  # the limit these tests check is one job
     api = app_module.create_app(Manager())
     with TestClient(api, base_url="http://127.0.0.1", client=("127.0.0.1", 5000)) as value:
         yield value
