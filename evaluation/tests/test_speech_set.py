@@ -327,6 +327,42 @@ class FillerScoringTests(unittest.TestCase):
         self.assertIn("fillers ignored", report)
 
 
+class RealConditioningOffTests(unittest.TestCase):
+    def test_real_run_can_decode_with_previous_text_conditioning_off(self):
+        import json
+        import tempfile
+        from argparse import Namespace
+        from pathlib import Path
+        from unittest import mock
+
+        from evaluation import speech_set
+
+        seen: list[bool] = []
+
+        def fake_segments(instance, audio, *, condition, offset=0.0):
+            seen.append(condition)
+            return [(0.0, 1.0, "good morning all")]
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("aws", "local"):
+                (root / name).mkdir()
+                (root / name / "transcript.json").write_text(json.dumps({"transcript": {"audio": "good morning all"}}))
+            args = Namespace(source="x.mp4", reference=str(root / "aws" / "transcript.json"), local_reference=None,
+                             minutes=1.0, batched_default_vad=False, no_conditioning=True,
+                             report=str(root / "r.md"), json=str(root / "r.json"))
+            with mock.patch.object(speech_set, "_extract_minutes", return_value=root / "x.wav"), \
+                    mock.patch.object(speech_set, "_wav_float32", return_value=[]), \
+                    mock.patch.object(speech_set, "_segments", fake_segments), \
+                    mock.patch("backend.runtimes._model_factory", return_value=object()), \
+                    mock.patch("backend.transcript_checks._speech_spans", return_value=[]):
+                self.assertEqual(speech_set._run_real(root, args), 0)
+            keys = list(json.loads((root / "r.json").read_text()))
+        self.assertEqual(seen, [False, False])
+        self.assertIn("small sequential conditioning-off", keys)
+        self.assertIn("large-v3-turbo sequential conditioning-off", keys)
+
+
 class TimestampSettingTests(unittest.TestCase):
     def test_timestamps_can_be_switched_off_for_the_batched_pipeline(self):
         import faster_whisper

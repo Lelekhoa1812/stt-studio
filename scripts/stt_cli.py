@@ -589,14 +589,14 @@ def submit_batch(items: list[WorkItem], args, deadline: float) -> dict:
         try:
             return json.loads(call("POST", "/api/batches", fields=_model_fields(args), files=files, timeout=900))
         except CliError as exc:
-            # 429 means another transcription is running. Wait for it instead of failing.
+            # 429 means the queue is full or a live caption is running. Wait instead of failing.
             if exc.status != 429 or time.monotonic() >= deadline:
                 raise
             time.sleep(3)
 
 
 def wait_for_batch(batch_id: str, total: int, deadline: float, quiet: bool,
-                   finished: dict[int, dict] | None = None) -> tuple[dict, bool]:
+                   finished: dict[int, dict] | None = None, never_ran: set[int] | None = None) -> tuple[dict, bool]:
     """Poll until the batch finishes. On timeout, cancel it and return (state, timed_out). Each completed job is put in
     `finished` as soon as it is done, by its position, so a server that stops later does not cost it."""
     last_done = -1
@@ -615,6 +615,8 @@ def wait_for_batch(batch_id: str, total: int, deadline: float, quiet: bool,
                 finished[position] = get_json(f"/api/jobs/{job['id']}")
         now = time.monotonic()
         if cancel_grace is None and now >= deadline:
+            if never_ran is not None and all(job["status"] == "queued" for job in state["jobs"]):
+                never_ran.update(range(len(state["jobs"])))
             call("POST", f"/api/batches/{batch_id}/cancel")
             cancel_grace = now + CANCEL_GRACE_SECONDS
         if cancel_grace is not None and now >= cancel_grace:
@@ -658,9 +660,12 @@ def _run_group(start: int, group: list[WorkItem], args, deadline: float, results
     # Always on stderr, so a --json run that times out still tells the caller which batch to export.
     print(f"[stt] batch {batch['id']} started with {len(group)} file(s)", file=sys.stderr)
     done: dict[int, dict] = {}
+    never_ran: set[int] = set()
+    first = not results
     ended = False
     try:
-        state, timed_out = wait_for_batch(batch["id"], len(group), deadline, quiet=args.json, finished=done)
+        state, timed_out = wait_for_batch(batch["id"], len(group), deadline, quiet=args.json, finished=done,
+                                          never_ran=never_ran)
         ended = True
     finally:
         results.update({start + position: job for position, job in done.items()})
@@ -668,6 +673,8 @@ def _run_group(start: int, group: list[WorkItem], args, deadline: float, results
             # Any failure while waiting (not only Ctrl-C) must not leave the server busy for later runs.
             _cancel_batch(batch["id"])
     for offset, job in enumerate(state["jobs"]):
+        if first and offset in never_ran:  # only waited its turn: the server was busy, the file is not at fault
+            job = {**job, "retry_later": True, "error": "still queued when the time budget ran out"}
         results[start + offset] = job
     return timed_out
 

@@ -664,6 +664,23 @@ def test_a_file_over_its_time_budget_is_cancelled_and_retried_not_failed(serve, 
     assert not (out_dir / "talk.txt").exists() and not watcher.failed
 
 
+def test_a_file_that_times_out_without_ever_starting_does_not_count_as_an_attempt(serve, tmp_path):
+    serve(SlowModel())
+    watch_dir, out_dir = _folders(tmp_path)
+    media = _make_media(tmp_path / "source.mp4", seconds=2)
+    blocker = json.loads(watch.stt_cli.call("POST", "/api/jobs", files=[("file", media, "blocker.mp4")]))
+    try:
+        shutil.copy(media, watch_dir / "talk.mp4")
+        watcher = _watcher(watch_dir, out_dir, "--file-timeout", "1")
+        watcher.cycle()  # first sighting
+        watcher.cycle()  # queued behind the blocker until the budget runs out
+        assert watcher.blocked is not None
+        assert not (out_dir / ".watch-state.json").exists()  # no attempt was recorded against the file
+        assert watcher.run_failures == 0 and not watcher.failed
+    finally:
+        watch.stt_cli.call("POST", f"/api/jobs/{blocker['id']}/cancel")
+
+
 def test_transcriber_progress_reaches_the_log_while_the_file_is_still_running(tmp_path, monkeypatch):
     events = []
     monkeypatch.setattr(watch, "log", lambda message, stream=None: events.append(message))

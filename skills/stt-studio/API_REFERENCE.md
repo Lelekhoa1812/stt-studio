@@ -269,9 +269,11 @@ When `transcribable` is false, `reason` explains why:
 
 `ignored_controls` lists, by request field name, the controls the model accepted but cannot apply: `beam_size` (any value other than 5), `vad_filter` (when true), `initial_prompt` (when non-empty), `language` (when the model is auto-detect only), `batched` and `mark_unsure`. Parakeet ignores those when they are requested. Qwen3-ASR applies `initial_prompt` as its system prompt and still ignores beam size, VAD, batched mode and `mark_unsure`. The same list appears on every job object, including batch files. Unused beam size, VAD, prompt and language are stored as `NULL`; ignored `mark_unsure` is stored as false.
 
-One submission runs at a time (`max_active_jobs: 1`). A batch queues its files and the worker runs
-them one after another. A second job or batch returns `429`; the CLI waits and retries. A job, rerun
-or batch also returns `429` while a live caption is running. Uploads are
+Jobs run one at a time. A later job or batch queues (`202`, status `queued`). `429` comes only when
+queued plus running jobs would exceed `max_active_jobs` (default 10); a batch needs room for all its
+files. A job whose model still has to be downloaded joins the run queue after the download, so a later
+job with its model on disk can run first. A job, rerun or batch also returns `429` while a live caption
+is running. Uploads are
 capped at `max_upload_bytes` plus a 1 MiB multipart allowance, enforced before parsing from both
 `Content-Length` and streamed chunks. The file count is checked after the body is accepted.
 
@@ -474,7 +476,7 @@ removed from it, so the batch's `total`, `jobs` and export no longer include tha
 `multipart/form-data` with repeated `files` fields (1–25) plus the same model fields as
 `/api/jobs`. Files run one after another in submission order on the single worker.
 
-`202` returns the batch summary (see below). `429` if any job is already queued or running,
+`202` returns the batch summary (see below). `429` if the queue has no room for all the files or a live caption is running,
 `422` for no files, too many files, invalid settings, or any file with no audio track (nothing is queued). The combined upload is capped at
 `max_batch_upload_bytes` plus the multipart allowance.
 
@@ -682,7 +684,7 @@ Most error bodies are `{"detail": "<message>"}`. Validation errors (422 from a b
 | `409` | Export before completion, export of a failed job, unload or load while a job or live caption is running, cancel after completion, delete while queued or running, AI mode before the job completes |
 | `413` | Upload over the configured byte limit |
 | `422` | Invalid model/runtime/compute type/`beam_size`/format/language length, empty upload, undecodable media, a file with no audio track, `wait` outside 0–60, `diarize=true` when speaker labels are unavailable or the runtime does not offer them |
-| `429` | Another job or batch is active, or a live caption is running |
+| `429` | The job queue is full (a batch needs room for all its files), or a live caption is running |
 | `502` | AI mode: NVIDIA NIM refused every key, returned an error, or was unreachable |
 | `503` | Model could not be downloaded, loaded or warmed; local job storage is unavailable (the body names no paths); or an AI mode was requested with no NVIDIA key configured |
 
@@ -788,7 +790,7 @@ busy, the entry has `retry_later: true`: the file itself is not at fault. Chunks
 mode, so export them with `batch export <batch-id>`. `batch status --wait SECONDS` polls until
 `done` is true. Omit `--wait` to read the batch once.
 
-Known limits: jobs and batches persist until deleted, but a job running at a restart is marked failed rather than resumed; one submission runs at a time, and a batch's files run one after another;
+Known limits: jobs and batches persist until deleted, but a job queued or running at a restart is marked failed rather than resumed; jobs run one at a time and later submissions queue;
 later parts overlap the previous cut so a word on the boundary is kept, and a repeated boundary line is kept once; Qwen3-ASR (MLX) times are approximate, taken from
 the pauses it is cut at, and a later piece after a 30-second voice-detection split starts up to two seconds early. Finished jobs may carry `info.warnings` (`sparse_text`, `repeated_text`, and for faster-whisper also `uncertain_language` and `doubtful_text`; Qwen3-ASR also `approximate_times`). Speaker labels are anonymous and
 measured on few recordings (see SKILL.md, "Speaker labels"); overlapping speech is not separated.

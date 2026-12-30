@@ -44,7 +44,7 @@ The runtime adapter boundary covers load, warmup, and normalized inference resul
 - Progress is presented as a percentage only when the backend supplies measured progress. Until then, the interface uses an indeterminate processing state.
 - A failed job preserves a readable error and allows the user to retry without reselecting the file or losing transcription settings.
 - A batch can retry only its failed files.
-- The single-job limit is communicated before the user submits another job, or the backend returns a clear busy response.
+- Jobs run one at a time and later submissions queue; when the queue is full, the app says so before the user submits, or the backend returns a clear busy response.
 
 ### Transcript review and export
 

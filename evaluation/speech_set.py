@@ -582,6 +582,14 @@ def _run_real(workdir: Path, args: argparse.Namespace) -> int:
     for name in ("small", "large-v3-turbo"):
         options = {"compute_type": "int8"} | MODELS[name]
         instance = _model_factory(options["model"], options["compute_type"])
+        if getattr(args, "no_conditioning", False):
+            started = time.monotonic()
+            decoded = _segments(instance, audio, condition=False)
+            key = f"{name} sequential conditioning-off"
+            per_model[key] = {"clips": {clip_id: {"reference": reference, "hypothesis": " ".join(
+                t.strip() for _s, _e, t in decoded if t.strip())}}, "seconds": round(time.monotonic() - started, 1)}
+            print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}", flush=True)
+            continue
         if args.batched_default_vad:
             started = time.monotonic()
             batched = _batched_segments(instance, audio, product_vad=False, batch_size=args.batch_size,
@@ -639,6 +647,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --real: only the batched decode, with the library's default voice-activity settings")
     parser.add_argument("--no-timestamps", action="store_true",
                         help="with --real --batched-default-vad: the batched decode with timestamps switched off")
+    parser.add_argument("--no-conditioning", action="store_true",
+                        help="with --real: only the sequential decode, with previous-text conditioning off")
     parser.add_argument("--second", action="store_true",
                         help="experiment: sequential and batched decodes, and the per-speech-unit choice between them")
     parser.add_argument("--coverage", action="store_true",
@@ -648,7 +658,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batched", action="store_true",
                         help="faster-whisper models only: the product's batched pipeline (other runtimes ignore it)")
     args = parser.parse_args(argv)
-    stem = ("speech-set-quotient-batched-no-timestamps-2026-12-30" if args.real and args.batched_default_vad and args.no_timestamps else
+    stem = ("speech-set-quotient-conditioning-off-2026-12-30" if args.real and args.no_conditioning else
+            "speech-set-quotient-batched-no-timestamps-2026-12-30" if args.real and args.batched_default_vad and args.no_timestamps else
             "speech-set-quotient-batched-default-vad-2026-12-30" if args.real and args.batched_default_vad else
             "speech-set-quotient-2026-12-30" if args.real else
             "speech-set-second-decode-2026-12-30" if args.second else

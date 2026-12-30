@@ -139,7 +139,8 @@ A timeout under `--json` prints the wrapper, with the unfinished files marked `i
 `cancelled`; the batch id is on stderr.
 
 A single-file `transcribe` runs as a batch of one, so it uses the same single worker. If another
-job or batch is running, the CLI waits and retries every 3 s until `--timeout` runs out. If the run is interrupted (Ctrl-C), the CLI cancels the batches it started, so the server is not left busy. A process started with `&` in a non-interactive shell may ignore SIGINT; if a batch is still running, cancel it with `batch cancel <batch-id>`.
+job or batch is running, it queues behind it; `--timeout` includes the time spent queued, and on expiry the CLI cancels its
+batch. If the queue is full (`429`), the CLI retries every 3 s until `--timeout` runs out. If the run is interrupted (Ctrl-C), the CLI cancels the batches it started, so the server is not left busy. A process started with `&` in a non-interactive shell may ignore SIGINT; if a batch is still running, cancel it with `batch cancel <batch-id>`.
 
 With `--json`, stdout is `{"format": "...", "files": [record, ...]}`. Read `files[0]` for one file.
 Each record has `source`, `status` (`completed`/`incomplete`/`failed`), `error` (null on success),
@@ -228,7 +229,8 @@ python3 scripts/watch_folder.py ~/Recordings --output-dir ~/Transcripts --tag Me
 Options: `--output-dir` (required), `--format txt|srt|vtt|json|md|docx` (default `txt`), `--model`, `--language`,
 `--diarize`, `--beam-size`, `--no-vad`, `--prompt`, `--compute-type`, `--chunk-seconds`, `--runtime`,
 `--interval` (seconds between scans, default 5), `--once`, `--file-timeout` (seconds allowed per
-file, default 3600; a file that runs longer is cancelled and counts as a failed attempt), `--retry-failed`,
+file, default 3600; a file that runs longer is cancelled and counts as a failed attempt, while one still waiting in
+the server's queue at that point is tried again without counting), `--retry-failed`,
 `--tag TAG` (repeatable), `--keep-audio`, `--mark-unsure`.
 
 - `--tag` tags the jobs in History, not the transcript files. A long file split into chunks has one job per chunk
@@ -419,7 +421,7 @@ Fixes match whole words in spaced scripts, including Korean. A Korean particle a
 | 409 | Export of a failed job; cancel of a finished job; unload or load while a job or live caption runs; delete while queued or running | A finished job cannot be cancelled. Read `error`, or re-submit the file. For unload or load, wait for the running job or live caption, or cancel the job first. Delete only finished jobs and batches |
 | 413 | Upload over `max_upload_bytes` (2 GiB) or batch over 8 GiB | Split the file; the CLI's chunking avoids this for long audio |
 | 422 | Bad model name or format (a well-formed `owner/model` that does not exist is accepted with `202` and then fails as a job; check the job's `error`), runtime, compute type, `beam_size`, format, empty upload, undecodable media, a file with no audio track, or `diarize` when speaker labels are unavailable | Read `detail`; check `capabilities` and `models` (`capabilities.diarization.reason` says what is missing) |
-| 429 | Another job or batch is active (`max_active_jobs: 1`), or a live caption is running | The CLI retries every 3 s silently, so a waiting `transcribe` can look hung; wait, or cancel the other work. Raw API callers get the 429 and must retry themselves |
+| 429 | The queue is full (`max_active_jobs`, default 10, counts queued plus running) or a batch does not fit in it, or a live caption is running | The CLI retries every 3 s silently, so a waiting `transcribe` can look hung; wait, or cancel the other work. Raw API callers get the 429 and must retry themselves |
 | 503 | Model could not be downloaded, loaded or warmed | Check network, disk space and the model id; retry |
 
 The CLI prints `Cannot reach STT Studio at …` when the backend is down, and `error: …` with
@@ -427,7 +429,7 @@ exit code 1 for every API failure. It never prints a traceback for expected fail
 
 ## Limits to state honestly
 
-- One worker: one job or one batch at a time. A second submission gets `429`. A job or batch also gets `429` while a live caption is running.
+- One worker: jobs run one at a time and later submissions queue. `429` comes only when the queue is full (`max_active_jobs`, default 10) or a batch does not fit. A job or batch also gets `429` while a live caption is running. A restart fails queued and running jobs.
 - Jobs, batches and transcripts persist in the server's local database until they are deleted
   (`jobs delete` / `batches delete`, or `DELETE /api/jobs/{id}` / `DELETE /api/batches/{id}`, once finished). Audio is stored only with `--keep-audio`. Ids stay
   valid across restarts. A job that was queued or running when the server stopped is marked `failed` with

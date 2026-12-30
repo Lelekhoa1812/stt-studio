@@ -10,7 +10,8 @@ often once they run alongside the web page. A batch was also refused whenever an
 
 ## Decision
 - A submission queues behind the running job and returns `202` with status `queued`. The worker runs queued jobs in
-  submission order.
+  submission order, with one exception: a job whose model still has to be downloaded joins the run queue after the download
+  (`start_job`, `queue_when_downloaded`), so later jobs with a model on disk go first.
 - The cap still applies, but at a higher default: `WHISPER_MAX_ACTIVE_JOBS` now defaults to 10, counting queued and running
   jobs. Above the cap a submission returns `429` with the same message as before. The cap bounds disk use, because each
   queued upload is kept on disk until it runs. A user who wants strictly one job at a time can set it to 1.
@@ -30,8 +31,19 @@ often once they run alongside the web page. A batch was also refused whenever an
 - The full backend suite passes (see `docs/TODO.md`).
 
 ## Consequences
+- A restart marks every queued job failed, as well as the running one (`JobStore.mark_interrupted`; tested by
+  `test_persistence.py::test_jobs_running_or_queued_at_restart_fail_with_the_restart_message`). With a queue, more work can be
+  lost to one restart than before. Queued jobs are not resumed.
+- The CLI's `--timeout` includes time spent queued, and on expiry it cancels its batch.
+- The overtaking order is deliberate and tested
+  (`test_model_download.py::test_a_queued_job_with_a_model_on_disk_does_not_wait_for_another_download`).
 - Disk: up to 10 uploads (each up to 2 GiB by default) can wait at once. This is the trade-off of the default; lower the cap
   if disk is tight.
 - The queue has no priority and no cancel-all: a queued job can be cancelled with the existing cancel route, and a batch with
   its cancel route.
 - The frontend does not yet show a queue position. The job list shows `queued`.
+
+Addendum 2026-12-30: a watched file that only waited in the queue until `--file-timeout` ran out was counted as a failed
+attempt, so three busy periods marked it `failed` without it ever being transcribed. When every job of a CLI batch is
+still queued at the deadline, the watcher now treats it like a busy server: it waits and records no attempt. A file that
+started and overran still counts.

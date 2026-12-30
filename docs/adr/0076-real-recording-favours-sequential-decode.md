@@ -141,3 +141,7 @@ user decision. Sequential with conditioning on remains the default. Batched and 
 ## Decision recorded by the user (2026-12-30): keep conditioning on
 The user chose to keep previous-text conditioning on as the default until a second labelled recording confirms the
 fillers-ignored result. Nothing in the product changed.
+
+Reproduce the conditioning-off runs with `python -m evaluation.speech_set --real --no-conditioning` (added 2026-12-30). The
+harness counts 471 errors for small with conditioning on, one fewer than the 472 in the table above; the percentage is the
+same.

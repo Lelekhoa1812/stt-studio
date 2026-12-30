@@ -2,7 +2,7 @@
 
 _Written: 2026-12-30. Focus for next session: general continuation (agent-doable gaps first, then items that need the user)._
 
-**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is **active and not complete**. Code gates were green on the last code commit, but the running app is older than the code and some docs are wrong after the last changes. Read `takeover.md` and start with N1 to N3.
+**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is **active and not complete**. The running app is older than the code. Read `takeover.md` and start with N4 (ask the user first) and N5.
 
 ## 1. Goal & Scope
 
@@ -38,9 +38,9 @@ _Written: 2026-12-30. Focus for next session: general continuation (agent-doable
 
 | Gate | Result | Run on |
 |---|---|---|
-| Backend `pytest -q backend/tests` | 964 passed, 24 skipped (opt-in real-audio tests) | `1873f0e` |
+| Backend `pytest -q backend/tests` | 965 passed, 24 skipped (opt-in real-audio tests) | 2026-12-30, this commit |
 | Playwright, `--workers=4` | 308 passed | `1873f0e` |
-| Evaluation unit tests | 78 OK | `606603c` |
+| Evaluation unit tests | 79 OK | 2026-12-30, this commit |
 | pyflakes (command in `docs/TODO.md`) | 0 findings | `606603c` |
 | `tsc` app and test configs; `vite build` (temp out dir) | pass | `606603c` |
 
@@ -78,16 +78,15 @@ All were chosen by the user unless marked.
 
 ## 5. Next Steps
 
-1. `takeover.md` N1: fix the docs that still describe one job at a time.
-2. N2 and N3: true up the queue's order and restart claims.
-3. N4: ask the user, then rebuild `frontend/dist` and restart the engines.
-4. Then the other N items, then ask about the items that need the user.
+1. `takeover.md` N4: ask the user, then rebuild `frontend/dist` and restart the engines.
+2. N5: check the queue with web batches.
+3. Then N7 to N9, then ask about the items that need the user.
 
 Definition of done: every item in `takeover.md` is done with evidence or dropped by the user, gates pass on the final commit, and the user confirms.
 
 ## 6. Relevant Files & Skills
 
-- Inspect first: `takeover.md`, `docs/TODO.md`, `docs/adr/0076-*.md`, `docs/adr/0077-*.md`, `backend/app.py` (`start_job`, `queue_when_downloaded`).
+- Inspect first: `takeover.md`, `docs/TODO.md`, `docs/adr/0076-*.md`, `docs/adr/0077-*.md`, `backend/app.py` (`start_job`).
 - Accuracy harness: `evaluation/speech_set.py`, `evaluation/wer.py`. Private outputs and diagnostic scripts: `.local/speech-set/private/`.
 - Journals: `.goal-loop/quality-2026-12-30-budget14.jsonl` (budget spent) and `-budget15.jsonl` (stopped for a user decision). A new loop needs a new journal.
 - Older close-out: `handoff-2026-12-24.md`. Earlier versions of this file are in git history.
