@@ -56,14 +56,14 @@ Rules that still apply: TDD (failing test first), ADR for each decision (`docs/a
 - **F1. Live meeting transcription.** `backend/meeting_bot.py` joins a Meet, Teams or Zoom link as a browser guest and logs who is speaking. The name-suggestion route is `backend/job_routes.py` (lines 78–87). It is tested only against a mock page. Start: verify the join and speaker selectors against a real meeting, with the user present. Done: a recorded manual check in `docs/TODO.md`.
 - **F2. Speaker recognition on real voices.** Tested only on synthetic macOS `say` voices. Some pairs merge (Karen and Moira, with both torch versions). Start: record two or three real speakers and measure. Done: the threshold and the merge limits recorded in an ADR.
 - **F3. Overlapping speech.** The code flags a second speaker with 30% of the winner's overlap as `overlap: True` (`backend/diarization.py`, around line 430). Not measured on real meetings. Start: measure with F2's recordings. Done: number recorded.
-- **F4. Speaker labels on MLX engines.** Refused on MLX engines per the 2026-12-24 handoff. Not re-checked. Start: confirm the refusal message and decide if it stays. Done: decision in an ADR.
+- **F4. Speaker labels on MLX engines. DONE (ADR 0078, 2026-12-30): the user chose to keep the refusal.** The refusal is tested (`test_diarization.py`, `speakers.spec.ts`). Previously:  Refused on MLX engines per the 2026-12-24 handoff. Not re-checked. Start: confirm the refusal message and decide if it stays. Done: decision in an ADR.
 - **F5. Browsers and hardware not tested:** Safari, Firefox, a physical microphone, the official `openai` Python client against `/v1`, and client-disconnect cancellation on `/v1`. Start: each as a Playwright or pytest case where possible; otherwise a manual check recorded in `docs/TODO.md`. Done: each marked tested or explicitly dropped.
 
 ### P2: hosted speech (feature follow-ups)
 
 - **H1. Timestamps are coarse.** The gateway returns text only, so there is one row per 100-second piece (or per piece length chosen in D1). Open until the gateway adds segments; do not promise it.
 - **H2. Hosted cost and consent.** Each hosted job uploads all of its audio, and each piece is billed to the account. The UI says so (`frontend/src/components/ConfigPanel.tsx`). Start: check whether a job can be large enough to surprise the user, and whether a cost line is needed. Unverified in this pass.
-- **H3. Language is not offered for hosted models.** ADR 0065 records that ElevenLabs Scribe v2 honours the `language` field and Fish Transcribe 2 Pro ignores it. Start: decide whether a language choice should be offered for ElevenLabs only. Done: decision in ADR 0065 (or a new ADR), and the UI matches it, with a Playwright check.
+- **H3. Language for hosted models. DONE (ADR 0079, 2026-12-30): the user chose ElevenLabs only.** ElevenLabs has a language choice; Fish stays disabled. Tests: `backend/tests/test_hosted_language.py`, `frontend/tests/workflow.spec.ts` (ElevenLabs takes a language choice). Not measured on real audio (needs S0). Previously:  ADR 0065 records that ElevenLabs Scribe v2 honours the `language` field and Fish Transcribe 2 Pro ignores it. Start: decide whether a language choice should be offered for ElevenLabs only. Done: decision in ADR 0065 (or a new ADR), and the UI matches it, with a Playwright check.
 
 ### Process
 

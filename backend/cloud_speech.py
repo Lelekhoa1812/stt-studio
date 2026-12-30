@@ -24,7 +24,7 @@ HOSTED_MODELS = (
     {"id": "fish/transcribe-2-pro", "label": "Fish Transcribe 2 Pro", "publisher": "Fish Audio",
      "publisher_url": "https://fish.audio"},
     {"id": "elevenlabs/scribe_v2", "label": "ElevenLabs Scribe v2", "publisher": "ElevenLabs",
-     "publisher_url": "https://elevenlabs.io"},
+     "publisher_url": "https://elevenlabs.io", "capabilities": {"languageHint": "codes"}},  # honours the language field
 )
 MODELS = tuple(hosted["id"] for hosted in HOSTED_MODELS)
 SAMPLE_RATE = 16000

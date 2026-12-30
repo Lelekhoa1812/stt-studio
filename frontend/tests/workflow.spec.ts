@@ -581,6 +581,26 @@ test('a FreeRouter-hosted speech model names its provider and has no download or
   await expect(page.getByText('First use downloads')).toHaveCount(0)
 })
 
+test('ElevenLabs takes a language choice and Fish Transcribe ignores it', async ({ page }) => {
+  const hosted = (id: string, name: string, publisher: string, languageHint: string) => ({ id, name, family: 'FreeRouter hosted speech',
+    runtime: 'freerouter-cloud', publisher, source_url: `https://${publisher.toLowerCase()}.example`, size: null, cached: false,
+    capabilities: { computeTypes: false, beamSize: false, vad: false, initialPrompt: false, languageHint, hosted: true, approximateTimes: true } })
+  await page.route('**/api/models', route => route.fulfill({
+    json: { default_model: 'elevenlabs/scribe_v2', compute_types: ['int8'], loaded_models: [], models: [
+      hosted('elevenlabs/scribe_v2', 'ElevenLabs Scribe v2', 'ElevenLabs', 'codes'),
+      hosted('fish/transcribe-2-pro', 'Fish Transcribe 2 Pro', 'Fish Audio', 'auto'),
+    ] },
+  }))
+  await page.goto('/')
+  const model = page.getByRole('combobox', { name: /^Model/ })
+  const language = page.getByRole('combobox', { name: /^Language/ })
+  await model.selectOption('elevenlabs/scribe_v2')
+  await expect(language).toBeEnabled()
+  await model.selectOption('fish/transcribe-2-pro')
+  await expect(language).toBeDisabled()
+  await expect(page.getByText('This model detects the language on its own.')).toBeVisible()
+})
+
 test('MLX single-file and batch requests omit the Whisper-only fields', async ({ page }) => {
   await page.route('**/api/models', route => route.fulfill({
     json: { default_model: 'small', compute_types: ['int8'], loaded_models: [], models: [
