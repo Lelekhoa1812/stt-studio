@@ -427,6 +427,22 @@ class PromptResetTests(unittest.TestCase):
         self.assertIn("small sequential prompt-reset-0", keys)
 
 
+class SkipGateTests(unittest.TestCase):
+    def test_the_no_speech_skip_can_be_switched_off_for_one_decode(self):
+        seen = {}
+
+        class Instance:
+            def transcribe(self, audio, **options):
+                seen.update(options)
+                return [], None
+
+        speech_set._segments(Instance(), [], condition=True, skip_gate=False)
+        self.assertIsNone(seen["no_speech_threshold"])
+        seen.clear()
+        speech_set._segments(Instance(), [], condition=True)
+        self.assertNotIn("no_speech_threshold", seen)
+
+
 class TimestampSettingTests(unittest.TestCase):
     def test_timestamps_can_be_switched_off_for_the_batched_pipeline(self):
         import faster_whisper
@@ -478,3 +494,15 @@ class BatchSizeTests(unittest.TestCase):
             faster_whisper.BatchedInferencePipeline = original
         self.assertEqual(seen["batch_size"], 1)
         self.assertIsNone(seen["vad_parameters"])
+
+
+class HostedTests(unittest.TestCase):
+    def test_hosted_models_cover_every_hosted_id_with_and_without_a_language_where_honoured(self):
+        from backend import cloud_speech
+
+        entries = speech_set.hosted_models()
+        self.assertEqual({entry["model"] for entry in entries.values()}, set(cloud_speech.MODELS))
+        self.assertTrue(all(entry["runtime"] == cloud_speech.RUNTIME_ID for entry in entries.values()))
+        languages = sorted((entry["model"], str(entry["language"])) for entry in entries.values())
+        self.assertEqual(languages, [("elevenlabs/scribe_v2", "None"), ("elevenlabs/scribe_v2", "en"),
+                                     ("fish/transcribe-2-pro", "None")])

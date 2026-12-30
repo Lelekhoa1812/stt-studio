@@ -214,10 +214,11 @@ def _pct(value: float | None) -> str:
     return "n/a" if value is None else f"{value * 100:.1f}%"
 
 
-def render_report(per_model: dict[str, dict[str, Any]], clip_titles: dict[str, str]) -> str:
+def render_report(per_model: dict[str, dict[str, Any]], clip_titles: dict[str, str], *,
+                  models: str = "local models") -> str:
     """A Markdown report: one row per model with both scores, then each clip's differences for each model (numbers
     normalised, so only content differences are listed)."""
-    lines = ["# Speech set: local models on the same ten clips", "",
+    lines = [f"# Speech set: {models} on the same ten clips", "",
              "| Model | WER as written | WER, numbers normalised | WER, numbers normalised, fillers ignored | Errors / words (normalised) |",
              "| --- | --- | --- | --- | --- |"]
     for name, data in per_model.items():
@@ -245,6 +246,20 @@ def render_report(per_model: dict[str, dict[str, Any]], clip_titles: dict[str, s
 # what the hint can recover: the list is written from the answers, not guessed in advance.
 HINT_TERMS: tuple[str, ...] = ("Raghunathan", "Linh", "Dmitri", "Aanya", "Mei Lin", "Nguyen", "Okonkwo", "Siobhan",
                                "Kubernetes", "PostgreSQL", "OAuth", "ffmpeg", "diarizer", "p99")
+
+
+def hosted_models() -> dict[str, dict[str, Any]]:
+    """The FreeRouter-hosted models. A language is also tried where the adapter passes it on (ElevenLabs only)."""
+    from backend import cloud_speech
+
+    entries: dict[str, dict[str, Any]] = {}
+    for hosted in cloud_speech.HOSTED_MODELS:
+        base = {"model": hosted["id"], "compute_type": "native", "language": None, "runtime": cloud_speech.RUNTIME_ID}
+        name = hosted["id"].split("/")[0]
+        entries[name] = base
+        if hosted.get("capabilities", {}).get("languageHint"):
+            entries[f"{name}-en"] = base | {"language": "en"}
+    return entries
 
 
 def hint_prompt(model: dict[str, Any]) -> str | None:
@@ -365,11 +380,13 @@ def splice(base: list[tuple[float, float, str]], recovered: list[tuple[float, fl
 
 
 def _segments(instance: Any, audio: Any, *, condition: bool, offset: float = 0.0,
-              prompt_reset: float | None = None) -> list[tuple[float, float, str]]:
+              prompt_reset: float | None = None, skip_gate: bool = True) -> list[tuple[float, float, str]]:
     """Segments from one decode of the audio, times shifted by offset seconds."""
     decoded, _info = instance.transcribe(audio, language="en", beam_size=5, vad_filter=True,
                                          condition_on_previous_text=condition,
-                                         **({} if prompt_reset is None else {"prompt_reset_on_temperature": prompt_reset}))
+                                         **({} if prompt_reset is None else {"prompt_reset_on_temperature": prompt_reset}),
+                                         # None stops faster-whisper dropping a whole window it judges to be silence
+                                         **({} if skip_gate else {"no_speech_threshold": None}))
     return [(seg.start + offset, seg.end + offset, seg.text) for seg in decoded]
 
 
@@ -592,6 +609,15 @@ def _run_real(workdir: Path, args: argparse.Namespace) -> int:
                 t.strip() for _s, _e, t in decoded if t.strip())}}, "seconds": round(time.monotonic() - started, 1)}
             print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}", flush=True)
             continue
+        if getattr(args, "no_skip_gate", False):
+            started = time.monotonic()
+            decoded = _segments(instance, audio, condition=True, skip_gate=False)
+            key = f"{name} sequential no-skip-gate"
+            per_model[key] = {"clips": {clip_id: {"reference": reference, "hypothesis": " ".join(
+                t.strip() for _s, _e, t in decoded if t.strip())}}, "seconds": round(time.monotonic() - started, 1)}
+            print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}, fillers ignored "
+                  f"{_pct(score_model(per_model[key]['clips'], normalise=True, ignore_fillers=True)['wer'])}", flush=True)
+            continue
         if getattr(args, "prompt_reset", None) is not None:
             started = time.monotonic()
             decoded = _segments(instance, audio, condition=True, prompt_reset=args.prompt_reset)
@@ -662,16 +688,22 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --real: only the sequential decode, with previous-text conditioning off")
     parser.add_argument("--prompt-reset", type=float, default=None,
                         help="with --real: only the sequential decode, dropping previous text above this temperature")
+    parser.add_argument("--no-skip-gate", action="store_true",
+                        help="with --real: only the sequential decode, never skipping a window as silence")
     parser.add_argument("--second", action="store_true",
                         help="experiment: sequential and batched decodes, and the per-speech-unit choice between them")
     parser.add_argument("--coverage", action="store_true",
                         help="experiment: re-decode speech spans with no transcript, two recordings, two models")
     parser.add_argument("--conditioning", action="store_true",
                         help="experiment: previous-text conditioning on and off, two recordings, two models")
+    parser.add_argument("--hosted", action="store_true",
+                        help="the FreeRouter-hosted models instead of the local ones; sends the synthetic clips out "
+                             "and spends account credit")
     parser.add_argument("--batched", action="store_true",
                         help="faster-whisper models only: the product's batched pipeline (other runtimes ignore it)")
     args = parser.parse_args(argv)
-    stem = ("speech-set-quotient-prompt-reset-2026-12-30" if args.real and args.prompt_reset is not None else
+    stem = ("speech-set-quotient-no-skip-gate-2026-12-31" if args.real and args.no_skip_gate else
+            "speech-set-quotient-prompt-reset-2026-12-30" if args.real and args.prompt_reset is not None else
             "speech-set-quotient-conditioning-off-2026-12-30" if args.real and args.no_conditioning else
             "speech-set-quotient-batched-no-timestamps-2026-12-30" if args.real and args.batched_default_vad and args.no_timestamps else
             "speech-set-quotient-batched-default-vad-2026-12-30" if args.real and args.batched_default_vad else
@@ -681,6 +713,7 @@ def main(argv: list[str] | None = None) -> int:
             "speech-set-conditioning-2026-12-30" if args.conditioning else
             "speech-set-long-reversed-2026-12-30" if args.long and args.reverse else
             "speech-set-long-2026-12-30" if args.long else
+            "speech-set-hosted-2026-12-31" if args.hosted else
             "speech-set-batched-2026-12-30" if args.batched else
             "speech-set-hint-2026-12-30" if args.hint else "speech-set-2026-12-30")
     # A real recording's text is private: its outputs stay in the git-ignored workdir, never in docs/reports.
@@ -713,7 +746,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run_real(workdir, args)
     wavs = {clip["id"]: render_clip(clip, workdir) for clip in CLIPS}
     per_model: dict[str, dict[str, Any]] = {}
-    for name, model in MODELS.items():
+    for name, model in (hosted_models() if args.hosted else MODELS).items():
         if args.batched and model.get("runtime", "faster-whisper") != "faster-whisper":
             continue
         clips = {}
@@ -727,7 +760,8 @@ def main(argv: list[str] | None = None) -> int:
               flush=True)
     titles = {clip["id"]: clip["title"] for clip in CLIPS}
     Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.report).write_text(render_report(per_model, titles), encoding="utf-8")
+    models = "FreeRouter-hosted models" if args.hosted else "local models"
+    Path(args.report).write_text(render_report(per_model, titles, models=models), encoding="utf-8")
     Path(args.json).write_text(json.dumps(per_model, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"wrote {args.report}")
     return 0
