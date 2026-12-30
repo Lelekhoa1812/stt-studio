@@ -32,7 +32,6 @@ The goal is **active and not complete**.
 - The jobs lock is held while a kept recording is moved; on another disk that is a long copy.
 - `GET /api/jobs/{id}?wait=` sleeps in a server thread; many waiters could use up the thread pool.
 - Exports carry no note when the recording was damaged.
-- Running engines predate the audit fixes; ask before restarting.
 
 ## 2. Needs the user
 

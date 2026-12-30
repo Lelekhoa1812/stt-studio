@@ -45,7 +45,7 @@ _Written: 2026-12-30. Focus for next session: general continuation (agent-doable
 | pyflakes (command in `docs/TODO.md`) | 0 findings | `606603c` |
 | `tsc` app and test configs; `vite build` (temp out dir) | pass | `606603c` |
 
-**Services on this Mac (restarted 2026-12-30, 21:44, with the user's go-ahead):**
+**Services on this Mac (engines restarted 2026-12-30, 22:38, with the user's go-ahead):**
 
 - `127.0.0.1:8765`: login service `com.sttstudio.server` on the real `data/`.
 - `127.0.0.1:8766`: verification engine, `WHISPER_DATA_DIR=/tmp/stt-studio-verify`, log `/tmp/verify-8766.log`.
