@@ -84,6 +84,11 @@ def test_a_batch_waits_in_the_queue_when_it_has_room_and_is_refused_when_it_does
         model.release.set()
 
 
+def _downloaded_small(monkeypatch):
+    """/v1 picks only downloaded models. Say `small` is one, so the test does not depend on this Mac's model folder."""
+    monkeypatch.setattr(engine, "_model_is_cached", lambda repository: repository == "Systran/faster-whisper-small")
+
+
 def _files(count):
     return [("files", (f"{index}.wav", b"sound")) for index in range(count)]
 
@@ -119,6 +124,7 @@ def test_an_abandoned_openai_request_leaves_the_queue_while_another_job_is_still
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setenv("WHISPER_UI_DIR", "")
     model = GatedModel()
+    _downloaded_small(monkeypatch)
     api = create_app(ModelManager(lambda *_: model))
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -157,6 +163,7 @@ def test_an_abandoned_openai_request_leaves_the_queue_while_another_job_is_still
 
 def test_the_openai_route_says_when_a_recording_is_damaged_or_has_little_text(monkeypatch):
     mock_audio_tools(monkeypatch)
+    _downloaded_small(monkeypatch)
     with _client(monkeypatch, GatedModel()) as client:
         def damaged(source, **kwargs):
             kwargs["control"].audio_damaged = True
