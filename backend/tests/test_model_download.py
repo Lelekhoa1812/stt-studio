@@ -166,3 +166,36 @@ def test_a_queued_job_with_a_model_on_disk_does_not_wait_for_another_download(mo
         assert status(waiting) == "queued"
         release.set()
         assert status(waiting, 10) == "completed"
+
+
+def test_a_job_cancelled_during_its_download_is_not_transcribed_when_the_download_finishes(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend import app as engine
+
+    release = threading.Event()
+    transcribed: list[str] = []
+
+    class Models(engine.ModelManager):
+        def needs_download(self, model, runtime="faster-whisper"):
+            return model == "base" and not release.is_set()
+
+        def fetch(self, model, compute_type, runtime, control=None):
+            release.wait(10)  # the download keeps running after the job is cancelled
+
+        def transcribe(self, path, **kwargs):
+            transcribed.append(kwargs["model"])
+            return [{"start": 0.0, "end": 1.0, "text": kwargs["model"]}], {"duration": 1.0, "language": "en"}
+
+    monkeypatch.setenv("WHISPER_UI_DIR", "")
+    with TestClient(engine.create_app(Models()), base_url="http://127.0.0.1", client=("127.0.0.1", 5000)) as client:
+        reply = client.post("/api/jobs", files={"file": ("a.wav", _silent_wav())}, data={"model": "base"})
+        assert reply.status_code in (200, 201, 202), reply.text
+        job_id = reply.json()["id"]
+        cancelled = client.post(f"/api/jobs/{job_id}/cancel")
+        assert cancelled.status_code == 200, cancelled.text
+
+        release.set()  # the download now finishes in the background
+        time.sleep(0.5)  # give a queued run a chance to start if it were going to
+        assert transcribed == []
+        assert client.get(f"/api/jobs/{job_id}").json()["status"] == "cancelled"
