@@ -48,7 +48,7 @@ export default function App() {
   const importRef = useRef<HTMLInputElement>(null)
   // The hooks run their effects in the order they are called here.
   const messages = useMessages()
-  const apiLocked = useApiLocked()
+  const [apiLocked, unlockApi] = useApiLocked()
   const docs = useDocuments()
   const options = useRunSettings(docs.setProjectDirty)
   const engine = useEngine(options, messages.setError)
@@ -115,10 +115,18 @@ export default function App() {
     ...(caps.initialPrompt ? { prompt: settings.prompt } : {}),
   }
 
-  // Until the token is pasted, nothing else is shown: every panel would only be refused.
-  if (apiLocked) return <TokenGate/>
+  // Work that exists nowhere else: a recording in progress or not yet saved, or a transcription still running.
+  const unsavedWork = () => source.locked || Boolean(source.heldRecording) || source.workspaceAtRisk()
+  // While the token is missing the app stays mounted but hidden, so a recording in progress keeps running. Every panel would only be refused until the token is pasted.
+  // Reloading would discard unsaved audio, so the page reloads only when there is none; otherwise the app is unlocked in place.
+  const onTokenConnected = () => {
+    if (unsavedWork()) { unlockApi(); void engine.refresh(); return }
+    window.location.reload()
+  }
 
-  return <div className="app-shell">
+  return <>
+  {apiLocked && <TokenGate onConnected={onTokenConnected}/>}
+  <div className="app-shell" hidden={apiLocked}>
     <Sidebar historyOpen={historyOpen} onView={history.showView} health={health} onReconnect={refresh}/>
     <main className="main-area">
       <Topbar docs={docs} projects={projects} workspaceFilename={workspaceFilename} hasFile={Boolean(file)} locked={locked}
@@ -189,4 +197,5 @@ export default function App() {
       onClose={()=>setRerunOpen(false)} onStarted={id=>void rerunStarted(id)}/>
     <ShortcutsDialog open={helpOpen} onClose={()=>setHelpOpen(false)}/>
   </div>
+</>
 }

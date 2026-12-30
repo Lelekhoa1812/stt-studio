@@ -26,8 +26,8 @@ export function watchForLockedEngine(): void {
 }
 
 // True when the engine has refused this browser: either a request was refused, or the status check says so.
-// A network failure is not treated as locked, so the usual offline messages still appear.
-export function useApiLocked(): boolean {
+// A network failure is not treated as locked, so the usual offline messages still appear. `unlock` is called once the token is accepted.
+export function useApiLocked(): [locked: boolean, unlock: () => void] {
   const [locked, setLocked] = useState(false)
   useEffect(() => {
     const onLocked = () => setLocked(true)
@@ -37,5 +37,5 @@ export function useApiLocked(): boolean {
       .catch(() => { /* offline: the app shows its own message */ })
     return () => window.removeEventListener(LOCKED_EVENT, onLocked)
   }, [])
-  return locked
+  return [locked, () => setLocked(false)]
 }

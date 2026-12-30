@@ -2,8 +2,9 @@ import { useState, type FormEvent } from 'react'
 import { KeyRound } from 'lucide-react'
 import { responseError } from '@/lib/api'
 
-// Shown only when the local engine refuses this browser. It cannot be dismissed, because nothing works without the token.
-export function TokenGate() {
+// Shown over the app when the local engine refuses this browser. It cannot be dismissed, because nothing works without the token.
+// The app stays mounted behind it, so a recording in progress keeps running. `onConnected` decides what happens after the token is accepted.
+export function TokenGate({ onConnected }: { onConnected: () => void }) {
   const [token, setToken] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -16,8 +17,7 @@ export function TokenGate() {
     try {
       const response = await fetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: token.trim() }) })
       if (!response.ok) { setError((await responseError(response)).message); return }
-      // Reload so every panel asks again, now with the cookie.
-      window.location.reload()
+      onConnected()
     } catch {
       setError('Could not reach the local engine. Check that STT Studio is running, then try again.')
     } finally {
