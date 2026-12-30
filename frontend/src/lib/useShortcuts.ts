@@ -46,7 +46,7 @@ export function useShortcuts({ docs, search, selection, player, control, onHelp 
     if (e.key === ' ' && player.src && !target.closest('button,a,summary,[role="button"],[role="switch"],[role="checkbox"]')) {
       e.preventDefault(); player.toggle(); return
     }
-    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey && !command && filtered.length) {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.altKey && !command && filtered.length) { // plain arrows scroll
       e.preventDefault(); moveActiveSegment(e.key === 'ArrowDown' ? 1 : -1); return
     }
     if (e.key==='Enter' && command && !historyOpen && control.canRunByKey) { e.preventDefault(); control.runByKey() }

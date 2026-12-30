@@ -66,28 +66,39 @@ test('Space types a space inside a segment editor instead of toggling playback',
   await expect(editor).toHaveValue('first line ')
 })
 
-test('ArrowDown and ArrowUp move the active segment and seek the audio to it', async ({ page }) => {
+test('Alt+ArrowDown and Alt+ArrowUp move the active segment and seek the audio to it', async ({ page }) => {
   await openCompletedTranscript(page)
   const active = page.locator('.segment-row[aria-current="true"] textarea')
 
-  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Alt+ArrowDown')
   await expect(active).toHaveValue('first line')
   await expect.poll(async () => (await audioState(page)).currentTime).toBeCloseTo(0, 1)
 
-  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Alt+ArrowDown')
   await expect(active).toHaveValue('second line')
   await expect.poll(async () => (await audioState(page)).currentTime).toBeCloseTo(2, 1)
 
-  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('Alt+ArrowUp')
   await expect(active).toHaveValue('first line')
   await expect.poll(async () => (await audioState(page)).currentTime).toBeCloseTo(0, 1)
 
   // The active segment stops at the ends of the transcript instead of wrapping around.
-  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('Alt+ArrowUp')
   await expect(active).toHaveValue('first line')
-  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowDown')
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Alt+ArrowDown')
   await expect(active).toHaveValue('third line')
   await expect.poll(async () => (await audioState(page)).currentTime).toBeCloseTo(4, 1)
+})
+
+test('the arrow keys on their own scroll the page and leave the active line alone', async ({ page }) => {
+  await openCompletedTranscript(page)
+  await page.setViewportSize({ width: 900, height: 300 })
+  await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); window.scrollTo(0, 0) })
+
+  await page.keyboard.press('ArrowDown')
+
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+  await expect(page.locator('.segment-row[aria-current="true"]')).toHaveCount(0)
 })
 
 test('Cmd or Ctrl+F focuses the transcript search box', async ({ page }) => {

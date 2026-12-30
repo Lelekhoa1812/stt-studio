@@ -5,7 +5,7 @@ const GROUPS: Array<[string, Array<[string[], string]>]> = [
     [['Space'], 'Play or pause'],
     [['J', '←'], 'Go back 5 seconds'],
     [['L', '→'], 'Go forward 5 seconds'],
-    [['↑', '↓'], 'Move to the line above or below'],
+    [['Alt', '↑', '↓'], 'Move to the line above or below'],
   ]],
   ['Find and edit', [
     [['⌘/Ctrl + F'], 'Search the transcript'],
