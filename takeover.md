@@ -37,19 +37,16 @@ Changes after 22:38 on 2026-12-30 are not live (list in `handoff.md` section 2).
 
 | ID | Item | What is needed | Done when |
 |---|---|---|---|
-| S0 | Rotate the FreeRouter sign-in password and API key printed in chat on 2026-12-29 | User rotates, sets `FREEROUTER_API_KEY` in `.env` | User confirms; old key returns 401. Never print either value |
-| Q5 | Hosted models measured on one sentence only | S0 first, then add clips to the `STT_STUDIO_REAL_HOSTED=1` test | Numbers recorded, including ElevenLabs with and without a language |
-| F1 | Live meeting join | A real Meet, Teams or Zoom call with consent | Manual check in `docs/TODO.md` |
-| F2 | Speaker recognition on real voices | Two or three real speakers. Synthetic pairs sometimes merge | Threshold and limits in an ADR |
-| F3 | Overlapping speech | F2's recordings (`backend/diarization.py`) | Number recorded |
-| F5 | Safari, Firefox, physical microphone, official `openai` client on `/v1`, client disconnect during a running `/v1` request (a queued one is tested) | Hardware and browsers; the last two may be testable by an agent | Each marked tested or dropped |
-| Q3 | Conditioning default | A second recording with a human-checked reference | Decision in ADR 0076 |
+| Q5 | Hosted models measured on one sentence only | Add synthetic clips to the `STT_STUDIO_REAL_HOSTED=1` test (the user approved running them with the current key, 2026-12-31) | Numbers recorded, including ElevenLabs with and without a language |
+| Q3 | Conditioning default | A second recording with a human-checked reference (the user said on 2026-12-31 they can provide one) | Decision in ADR 0076 |
 | Q2 | Realistic hint gain | A hint list written without seeing the answers | Number recorded |
 | New FreeRouter models | Any further integration | Confirm key and model first | ADR |
 | Resume after restart | Should queued jobs resume instead of failing? Today they fail, by tested design (ADR 0077) | Decision recorded |
 | Refine loop | Budget spent or stopped | Approve a new journal | Journal opened |
 
 - **Goal.** The user asked on 2026-12-31 to hand the mission to the next agent and close the previous session. The product work is still open. If a goal notice appears in your session, treat it as yours.
+
+**Deferred by the user (2026-12-31):** F1 live meeting join, F2 speaker recognition on real voices, F3 overlapping speech, F5 physical microphone, Safari and Firefox. The parts of F5 an agent can test (official `openai` client on `/v1`, disconnect during a running `/v1` request) stay open.
 
 ## 3. Waiting on others
 

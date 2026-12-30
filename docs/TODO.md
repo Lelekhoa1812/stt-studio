@@ -33,7 +33,6 @@ owns the next step. An item moves to Done only when the evidence named in its li
 
 | # | Item | Why it is open | Owner / next step |
 | --- | --- | --- | --- |
-| 1 | Rotate the sign-in password and revoke the FreeRouter key printed in chat on 2026-12-29 | Both were shown in plain text in the conversation | User: rotate in the FreeRouter dashboard, then set the new key in `.env` |
 | 3 | Forecasting purpose and architecture | Dropped by the user on 2026-12-29 ("not needed"). Removed from the goal's scope; no forecasting work is planned | None |
 | 4 | STT pipeline accuracy | Measured (ADR 0072 to 0076). Open: batched deletions on real speech; sequential content loss (about 5.0% small, 1.4% turbo); one labelled recording only; thresholds not tightened | See `takeover.md` N8 and Q3 |
 | 5 | API and chat audits | Route-to-docs drift test passes; chat-level AI audit done (ADR 0070). No fresh architecture audit on record | See `takeover.md` N9 |

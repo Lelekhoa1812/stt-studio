@@ -85,7 +85,6 @@ All were chosen by the user unless marked.
 - Run pytest from the repo root. A shell `&` wrapper killed long jobs; use the tool's background mode.
 - Eight older pushed commits carry `Co-authored-by` trailers. Do not rewrite them.
 - One hosted-job test failure from 2026-12-29 was never explained; 50 later runs passed.
-- Unverified: whether the user rotated the FreeRouter password and key printed in chat on 2026-12-29. `.env` has `FREEROUTER_API_KEY`; its age is unknown.
 
 ## 5. Next Steps
 
