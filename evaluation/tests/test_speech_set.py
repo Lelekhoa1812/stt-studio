@@ -143,3 +143,98 @@ class HintTests(unittest.TestCase):
         from evaluation.speech_set import MODELS, hint_prompt
 
         self.assertIsNone(hint_prompt(MODELS["parakeet"]))
+
+
+class DecodeTests(unittest.TestCase):
+    """The batched run asks the product for faster-whisper's batched pipeline; the default run does not."""
+
+    def test_batched_run_requests_the_batched_pipeline(self):
+        from evaluation.speech_set import decode_control
+
+        self.assertTrue(decode_control(batched=True).batched)
+        self.assertFalse(decode_control(batched=False).batched)
+
+
+class LongRecordingTests(unittest.TestCase):
+    """One recording of all ten clips, longer than a 30-second window, so batching and sequential decoding differ."""
+
+    def test_the_long_reference_is_every_clip_in_order(self):
+        from evaluation.speech_set import CLIPS as ALL, long_reference
+
+        self.assertEqual(long_reference(), " ".join(clip["text"] for clip in ALL))
+
+    def test_joined_audio_keeps_every_part_and_adds_the_gaps(self):
+        import tempfile
+        import wave
+        from pathlib import Path
+
+        from evaluation.speech_set import join_wavs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            parts = []
+            for index in range(3):
+                path = Path(tmp) / f"part{index}.wav"
+                with wave.open(str(path), "wb") as out:
+                    out.setnchannels(1)
+                    out.setsampwidth(2)
+                    out.setframerate(16000)
+                    out.writeframes(b"\x01\x00" * 16000)  # one second of audio
+                parts.append(path)
+            joined = join_wavs(parts, Path(tmp) / "joined.wav", gap_seconds=1.0)
+            with wave.open(str(joined)) as read:
+                self.assertEqual(read.getframerate(), 16000)
+                self.assertEqual(read.getnframes(), 3 * 16000 + 2 * 16000)  # three parts, two one-second gaps
+
+
+class ReversedRecordingTests(unittest.TestCase):
+    def test_the_reversed_reference_plays_the_clips_last_first(self):
+        from evaluation.speech_set import CLIPS as ALL, long_reference
+
+        self.assertEqual(long_reference(reverse=True), " ".join(clip["text"] for clip in reversed(ALL)))
+
+
+class ConditioningTests(unittest.TestCase):
+    """The conditioning experiment passes the option through and joins the segment text."""
+
+    def test_the_option_reaches_the_decoder_and_the_text_is_joined(self):
+        from pathlib import Path
+
+        from evaluation.speech_set import transcribe_direct
+
+        seen: dict = {}
+
+        class Segment:
+            def __init__(self, text):
+                self.text = text
+
+        class FakeModel:
+            def transcribe(self, audio, **options):
+                seen.update(options)
+                return iter([Segment(" first part "), Segment("second part")]), None
+
+        import tempfile
+        import wave
+
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "clip.wav"
+            with wave.open(str(clip), "wb") as writer:
+                writer.setnchannels(1)
+                writer.setsampwidth(2)
+                writer.setframerate(16000)
+                writer.writeframes(b"\x00\x00" * 16000)
+            text = transcribe_direct({"model": "small"}, clip, condition_on_previous_text=False,
+                                     factory=lambda model, compute_type: FakeModel())
+        self.assertEqual(text, "first part second part")
+        self.assertIs(seen["condition_on_previous_text"], False)
+        self.assertTrue(seen["vad_filter"])
+
+
+class MixedRecordingReportTests(unittest.TestCase):
+    def test_entries_with_different_recordings_render_without_error(self):
+        per_model = {
+            "forward small": {"clips": {"long-meeting": {"reference": "a b", "hypothesis": "a b"}}},
+            "reversed small": {"clips": {"long-meeting-reversed": {"reference": "c d", "hypothesis": "c"}}},
+        }
+        report = render_report(per_model, {"long-meeting": "forward", "long-meeting-reversed": "reversed"})
+        self.assertIn("forward small: none", report)
+        self.assertIn("reversed small: d -> (nothing)", report)

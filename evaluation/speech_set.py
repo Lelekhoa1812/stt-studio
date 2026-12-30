@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -210,11 +211,13 @@ def render_report(per_model: dict[str, dict[str, Any]], clip_titles: dict[str, s
         normal = score_model(data["clips"], normalise=True)
         lines.append(f"| {name} | {_pct(raw['wer'])} | {_pct(normal['wer'])} | {normal['errors']} / {normal['reference_words']} |")
     lines += ["", "## Differences per clip (numbers normalised)", ""]
-    clip_ids = list(next(iter(per_model.values()))["clips"]) if per_model else []
+    clip_ids = list(dict.fromkeys(clip_id for data in per_model.values() for clip_id in data["clips"]))
     for clip_id in clip_ids:
         lines += [f"### {clip_titles.get(clip_id, clip_id)} (`{clip_id}`)", ""]
         for name, data in per_model.items():
-            pair = data["clips"][clip_id]
+            pair = data["clips"].get(clip_id)
+            if pair is None:
+                continue
             diffs = clip_differences(normalize_format(pair["reference"]), normalize_format(pair["hypothesis"]))
             text = "; ".join(f"{ref or '(nothing)'} -> {hyp or '(nothing)'}" for _kind, ref, hyp in diffs) or "none"
             lines.append(f"- {name}: {text}")
@@ -240,15 +243,143 @@ def hint_prompt(model: dict[str, Any]) -> str | None:
     return hint(Vocabulary(terms=list(HINT_TERMS)), None, MAX_INITIAL_PROMPT_CHARS)
 
 
-def transcribe(model: dict[str, Any], wav: Path, prompt: str | None = None) -> str:
+def decode_control(*, batched: bool) -> Any:
+    """The product's job control for this run: batched=True asks for faster-whisper's batched pipeline."""
+    from backend.job_store import JobControl
+
+    control = JobControl()
+    control.batched = batched
+    return control
+
+
+def transcribe(model: dict[str, Any], wav: Path, prompt: str | None = None, *, batched: bool = False) -> str:
     """One clip through the product path, the same call the WER tests make."""
     from backend.app import ModelManager
 
     options = {"compute_type": "int8", "language": "en", "runtime": "faster-whisper"} | model
     rows, _info = ModelManager().transcribe(
         wav, model=options["model"], compute_type=options["compute_type"], language=options["language"],
-        beam_size=5, vad_filter=True, initial_prompt=prompt, runtime=options["runtime"])
+        beam_size=5, vad_filter=True, initial_prompt=prompt, runtime=options["runtime"],
+        control=decode_control(batched=batched) if batched else None)
     return " ".join(str(row.get("text") or "").strip() for row in rows).strip()
+
+
+LONG_ID = "long-meeting"
+
+
+def long_reference(*, reverse: bool = False) -> str:
+    """Every clip's words, in the order the joined recording plays them."""
+    clips = list(reversed(CLIPS)) if reverse else CLIPS
+    return " ".join(clip["text"] for clip in clips)
+
+
+def join_wavs(parts: list[Path], out: Path, gap_seconds: float = 1.0) -> Path:
+    """Join WAV files of one format with a silent gap between them, so one recording spans several decoding windows."""
+    import wave
+
+    readers = [wave.open(str(part), "rb") for part in parts]
+    try:
+        first = readers[0]
+        params = (first.getnchannels(), first.getsampwidth(), first.getframerate())
+        if any((r.getnchannels(), r.getsampwidth(), r.getframerate()) != params for r in readers):
+            raise ValueError("all parts must share channels, sample width and rate")
+        channels, width, rate = params
+        silence = b"\x00" * int(rate * gap_seconds) * width * channels
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(out), "wb") as writer:
+            writer.setnchannels(channels)
+            writer.setsampwidth(width)
+            writer.setframerate(rate)
+            for index, reader in enumerate(readers):
+                if index:
+                    writer.writeframes(silence)
+                writer.writeframes(reader.readframes(reader.getnframes()))
+    finally:
+        for reader in readers:
+            reader.close()
+    return out
+
+
+def long_clip(directory: Path, *, reverse: bool = False) -> Path:
+    """All ten clips joined into one recording, rendered from the same cached parts."""
+    clips = list(reversed(CLIPS)) if reverse else CLIPS
+    parts = [render_clip(clip, directory) for clip in clips]
+    return join_wavs(parts, directory / f"{LONG_ID}{'-reversed' if reverse else ''}.wav")
+
+
+def _wav_float32(path: Path) -> Any:
+    """16-bit mono WAV samples as float32 in [-1, 1), the scaling ffmpeg uses for the product's decode."""
+    import wave
+
+    import numpy as np
+
+    with wave.open(str(path), "rb") as reader:
+        frames = reader.readframes(reader.getnframes())
+    return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def transcribe_direct(model: dict[str, Any], wav: Path, *, condition_on_previous_text: bool,
+                      factory: Any = None) -> str:
+    """The product's model loader and beam size, with one decoding option set directly. For experiments only:
+    the product path does not expose condition_on_previous_text."""
+    if factory is None:
+        from backend.runtimes import _model_factory as factory
+    options = {"compute_type": "int8"} | model
+    instance = factory(options["model"], options["compute_type"])
+    segments, _info = instance.transcribe(_wav_float32(wav), language="en", beam_size=5, vad_filter=True,
+                                          condition_on_previous_text=condition_on_previous_text)
+    return " ".join(segment.text.strip() for segment in segments).strip()
+
+
+def _run_conditioning(workdir: Path, args: argparse.Namespace) -> int:
+    """Both recordings, two faster-whisper models, previous-text conditioning on (control) and off."""
+    per_model: dict[str, dict[str, Any]] = {}
+    titles: dict[str, str] = {}
+    for reverse in (False, True):
+        wav = long_clip(workdir, reverse=reverse)
+        recording = f"{LONG_ID}-reversed" if reverse else LONG_ID
+        titles[recording] = "All ten clips, reversed order" if reverse else "All ten clips in order"
+        for name in ("small", "large-v3-turbo"):
+            for conditioned in (True, False):
+                label = f"{'reversed' if reverse else 'forward'} {name} conditioning-{'on' if conditioned else 'off'}"
+                started = time.monotonic()
+                hypothesis = transcribe_direct(MODELS[name], wav, condition_on_previous_text=conditioned)
+                seconds = round(time.monotonic() - started, 1)
+                per_model[label] = {"clips": {recording: {"reference": long_reference(reverse=reverse),
+                                                          "hypothesis": hypothesis}}, "seconds": seconds}
+                print(f"{label}: normalised {_pct(score_model(per_model[label]['clips'], normalise=True)['wer'])}"
+                      f" in {seconds} s", flush=True)
+    Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.report).write_text(render_report(per_model, titles), encoding="utf-8")
+    Path(args.json).write_text(json.dumps(per_model, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"wrote {args.report}")
+    return 0
+
+
+def _run_long(workdir: Path, args: argparse.Namespace) -> int:
+    """Decode the joined recording with and without the batched pipeline, for each faster-whisper model."""
+    wav = long_clip(workdir, reverse=args.reverse)
+    long_id = f"{LONG_ID}-reversed" if args.reverse else LONG_ID
+    per_model: dict[str, dict[str, Any]] = {}
+    for name, model in MODELS.items():
+        if model.get("runtime", "faster-whisper") != "faster-whisper":
+            continue
+        for mode, batched in (("sequential", False), ("batched", True)):
+            started = time.monotonic()
+            hypothesis = transcribe(model, wav, None, batched=batched)
+            seconds = round(time.monotonic() - started, 1)
+            per_model[f"{name} {mode}"] = {
+                "clips": {long_id: {"reference": long_reference(reverse=args.reverse), "hypothesis": hypothesis}},
+                "seconds": seconds}
+            print(f"{name} {mode}: normalised {_pct(score_model(per_model[f'{name} {mode}']['clips'], normalise=True)['wer'])}"
+                  f" in {seconds} s", flush=True)
+    titles = {long_id: "All ten clips, reversed order, one recording" if args.reverse
+              else "All ten clips in order, one recording"}
+    Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.report).write_text(render_report(per_model, titles), encoding="utf-8")
+    Path(args.json).write_text(json.dumps(per_model, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"wrote {args.report}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -258,8 +389,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workdir", default=".local/speech-set")
     parser.add_argument("--from-json", default=None, help="re-render the report from a saved run; runs no model")
     parser.add_argument("--hint", action="store_true", help="send the product's vocabulary prompt (HINT_TERMS)")
+    parser.add_argument("--long", action="store_true",
+                        help="one recording of all clips, decoded sequentially and batched (faster-whisper models)")
+    parser.add_argument("--reverse", action="store_true", help="with --long: play the clips last first")
+    parser.add_argument("--conditioning", action="store_true",
+                        help="experiment: previous-text conditioning on and off, two recordings, two models")
+    parser.add_argument("--batched", action="store_true",
+                        help="faster-whisper models only: the product's batched pipeline (other runtimes ignore it)")
     args = parser.parse_args(argv)
-    stem = "speech-set-hint-2026-12-30" if args.hint else "speech-set-2026-12-30"
+    stem = ("speech-set-conditioning-2026-12-30" if args.conditioning else
+            "speech-set-long-reversed-2026-12-30" if args.long and args.reverse else
+            "speech-set-long-2026-12-30" if args.long else
+            "speech-set-batched-2026-12-30" if args.batched else
+            "speech-set-hint-2026-12-30" if args.hint else "speech-set-2026-12-30")
     args.report = args.report or f"docs/reports/{stem}.md"
     args.json = args.json or f"docs/reports/{stem}-raw.json"
     if args.from_json:
@@ -272,15 +414,22 @@ def main(argv: list[str] | None = None) -> int:
         print("needs macOS say and ffmpeg")
         return 2
     workdir = Path(args.workdir)
+    if args.long:
+        return _run_long(workdir, args)
+    if args.conditioning:
+        return _run_conditioning(workdir, args)
     wavs = {clip["id"]: render_clip(clip, workdir) for clip in CLIPS}
     per_model: dict[str, dict[str, Any]] = {}
     for name, model in MODELS.items():
+        if args.batched and model.get("runtime", "faster-whisper") != "faster-whisper":
+            continue
         clips = {}
+        started = time.monotonic()
         for clip in CLIPS:
             prompt = hint_prompt(model) if args.hint else None
-            hypothesis = transcribe(model, wavs[clip["id"]], prompt)
+            hypothesis = transcribe(model, wavs[clip["id"]], prompt, batched=args.batched)
             clips[clip["id"]] = {"reference": clip["text"], "hypothesis": hypothesis}
-        per_model[name] = {"clips": clips}
+        per_model[name] = {"clips": clips, "seconds": round(time.monotonic() - started, 1)}
         print(f"{name}: as written {_pct(score_model(clips)['wer'])}, normalised {_pct(score_model(clips, normalise=True)['wer'])}",
               flush=True)
     titles = {clip["id"]: clip["title"] for clip in CLIPS}
