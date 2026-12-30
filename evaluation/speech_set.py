@@ -331,6 +331,52 @@ def transcribe_direct(model: dict[str, Any], wav: Path, *, condition_on_previous
     return " ".join(segment.text.strip() for segment in segments).strip()
 
 
+def uncovered_spans(speech: list[tuple[float, float]], segments: list[tuple[float, float]],
+                    min_cover: float = 0.5) -> list[tuple[float, float]]:
+    """Speech spans where less than min_cover of the span lies inside a transcript segment."""
+    gaps = []
+    for start, end in speech:
+        covered = sum(max(0.0, min(end, seg_end) - max(start, seg_start)) for seg_start, seg_end in segments)
+        if covered < min_cover * (end - start):
+            gaps.append((start, end))
+    return gaps
+
+
+def splice(base: list[tuple[float, float, str]], recovered: list[tuple[float, float, str]]) -> str:
+    """The transcript text with recovered segments placed by their start time."""
+    ordered = sorted(base + recovered, key=lambda seg: seg[0])
+    return " ".join(text.strip() for _start, _end, text in ordered if text.strip())
+
+
+def _segments(instance: Any, audio: Any, *, condition: bool, offset: float = 0.0) -> list[tuple[float, float, str]]:
+    """Segments from one decode of the audio, times shifted by offset seconds."""
+    decoded, _info = instance.transcribe(audio, language="en", beam_size=5, vad_filter=True,
+                                         condition_on_previous_text=condition)
+    return [(seg.start + offset, seg.end + offset, seg.text) for seg in decoded]
+
+
+def coverage_run(model: dict[str, Any], wav: Path, *, factory: Any = None) -> tuple[str, str, list[tuple[float, float]]]:
+    """The sequential transcript, and the same transcript with each uncovered speech span decoded again on its own.
+    Returns (baseline text, recovered text, the spans that were decoded again)."""
+    from backend.transcript_checks import _speech_spans
+
+    if factory is None:
+        from backend.runtimes import _model_factory as factory
+    options = {"compute_type": "int8"} | model
+    instance = factory(options["model"], options["compute_type"])
+    audio = _wav_float32(wav)
+    base = _segments(instance, audio, condition=True)
+    gaps = uncovered_spans(_speech_spans(audio), [(start, end) for start, end, _text in base])
+    rate = 16000
+    recovered: list[tuple[float, float, str]] = []
+    for start, end in gaps:
+        lo = max(0, int((start - 0.5) * rate))
+        hi = min(len(audio), int((end + 0.5) * rate))
+        recovered += _segments(instance, audio[lo:hi], condition=False, offset=lo / rate)
+    baseline = splice(base, [])
+    return baseline, splice(base, recovered), gaps
+
+
 def _run_conditioning(workdir: Path, args: argparse.Namespace) -> int:
     """Both recordings, two faster-whisper models, previous-text conditioning on (control) and off."""
     per_model: dict[str, dict[str, Any]] = {}
@@ -382,6 +428,30 @@ def _run_long(workdir: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_coverage(workdir: Path, args: argparse.Namespace) -> int:
+    """Both recordings, two models: the sequential transcript, and the transcript with uncovered speech decoded again."""
+    per_model: dict[str, dict[str, Any]] = {}
+    titles: dict[str, str] = {}
+    for reverse in (False, True):
+        wav = long_clip(workdir, reverse=reverse)
+        recording = f"{LONG_ID}-reversed" if reverse else LONG_ID
+        titles[recording] = "All ten clips, reversed order" if reverse else "All ten clips in order"
+        for name in ("small", "large-v3-turbo"):
+            baseline, recovered, gaps = coverage_run(MODELS[name], wav)
+            for label, hypothesis in ((f"{name} baseline", baseline), (f"{name} + coverage", recovered)):
+                key = f"{'reversed' if reverse else 'forward'} {label}"
+                per_model[key] = {"clips": {recording: {"reference": long_reference(reverse=reverse),
+                                                        "hypothesis": hypothesis}},
+                                  "gaps": [list(gap) for gap in gaps]}
+                print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}"
+                      f" ({len(gaps)} spans re-decoded)", flush=True)
+    Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.report).write_text(render_report(per_model, titles), encoding="utf-8")
+    Path(args.json).write_text(json.dumps(per_model, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"wrote {args.report}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--report", default=None)
@@ -392,12 +462,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--long", action="store_true",
                         help="one recording of all clips, decoded sequentially and batched (faster-whisper models)")
     parser.add_argument("--reverse", action="store_true", help="with --long: play the clips last first")
+    parser.add_argument("--coverage", action="store_true",
+                        help="experiment: re-decode speech spans with no transcript, two recordings, two models")
     parser.add_argument("--conditioning", action="store_true",
                         help="experiment: previous-text conditioning on and off, two recordings, two models")
     parser.add_argument("--batched", action="store_true",
                         help="faster-whisper models only: the product's batched pipeline (other runtimes ignore it)")
     args = parser.parse_args(argv)
-    stem = ("speech-set-conditioning-2026-12-30" if args.conditioning else
+    stem = ("speech-set-coverage-2026-12-30" if args.coverage else
+            "speech-set-conditioning-2026-12-30" if args.conditioning else
             "speech-set-long-reversed-2026-12-30" if args.long and args.reverse else
             "speech-set-long-2026-12-30" if args.long else
             "speech-set-batched-2026-12-30" if args.batched else
@@ -418,6 +491,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_long(workdir, args)
     if args.conditioning:
         return _run_conditioning(workdir, args)
+    if args.coverage:
+        return _run_coverage(workdir, args)
     wavs = {clip["id"]: render_clip(clip, workdir) for clip in CLIPS}
     per_model: dict[str, dict[str, Any]] = {}
     for name, model in MODELS.items():

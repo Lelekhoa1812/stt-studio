@@ -238,3 +238,21 @@ class MixedRecordingReportTests(unittest.TestCase):
         report = render_report(per_model, {"long-meeting": "forward", "long-meeting-reversed": "reversed"})
         self.assertIn("forward small: none", report)
         self.assertIn("reversed small: d -> (nothing)", report)
+
+
+class CoverageTests(unittest.TestCase):
+    """A speech span is uncovered when less than half of it falls inside a transcript segment."""
+
+    def test_a_span_with_no_or_little_transcript_is_uncovered(self):
+        from evaluation.speech_set import uncovered_spans
+
+        speech = [(0.0, 10.0), (20.0, 30.0), (40.0, 50.0)]
+        segments = [(0.0, 3.0), (41.0, 49.0)]
+        self.assertEqual(uncovered_spans(speech, segments), [(0.0, 10.0), (20.0, 30.0)])
+
+    def test_splicing_keeps_time_order(self):
+        from evaluation.speech_set import splice
+
+        base = [(0.0, 3.0, "first"), (30.0, 40.0, "third")]
+        recovered = [(12.0, 18.0, "second")]
+        self.assertEqual(splice(base, recovered), "first second third")

@@ -63,3 +63,19 @@ What went wrong, from the differences:
 - The gap is open. Options that need a decision: (a) a coverage check that finds unexplained gaps in the transcript and
   re-decodes them, (b) a larger recording set, including real speech (F2), before choosing a default, (c) keep the current
   defaults and document the limit. Each has a cost in code or time, so this is recorded for the user, not implemented.
+
+## Addendum (2026-12-30): the coverage check does not find the dropped sentence
+
+The coverage option was built and measured (`python -m evaluation.speech_set --coverage`, report
+`docs/reports/speech-set-coverage-2026-12-30.md`). It did not work, so no product change was made.
+
+- Timing trigger (VAD speech spans less than half covered by a transcript segment): zero spans were re-decoded on all four
+  recording-model pairs. The sentence that sequential small drops sits inside a segment whose time range covers it. The timing
+  check is blind to it.
+- Density trigger (the product's `sparse_stretches`, 20-second windows at 2 characters per speech second): no stretch is reported
+  on the forward small baseline. The neighbouring segments carry normal text density, so the check is blind to it as well.
+- Both baselines reproduce the sequential scores (16.0%, 6.3%, 6.8%, 6.8%), so the decode path is sound. The gap is in detection.
+
+Consequence: a cheap product-side detector does not exist for this failure. Finding it needs a second decode to compare against
+(for example batched against sequential), which doubles decode time. That cost has not been measured, and the batched decode drops
+speech too, so a comparison would need a third decode to settle disagreements. The choice of approach belongs to the user.
