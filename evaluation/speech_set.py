@@ -452,7 +452,7 @@ def batched_vad(*, product: bool) -> Any:
 
 
 def _batched_segments(instance: Any, audio: Any, *, product_vad: bool = True,
-                      batch_size: int | None = None) -> list[tuple[float, float, str]]:
+                      batch_size: int | None = None, timestamps: bool = True) -> list[tuple[float, float, str]]:
     """Segments from faster-whisper's batched pipeline, with the product's batched options unless overridden."""
     import faster_whisper
 
@@ -460,7 +460,7 @@ def _batched_segments(instance: Any, audio: Any, *, product_vad: bool = True,
 
     decoded, _info = faster_whisper.BatchedInferencePipeline(instance).transcribe(
         audio, language="en", beam_size=5, vad_filter=True, vad_parameters=batched_vad(product=product_vad),
-        batch_size=BATCH_SIZE if batch_size is None else batch_size, without_timestamps=False)
+        batch_size=BATCH_SIZE if batch_size is None else batch_size, without_timestamps=not timestamps)
     return [(seg.start, seg.end, seg.text) for seg in decoded]
 
 
@@ -568,8 +568,10 @@ def _run_real(workdir: Path, args: argparse.Namespace) -> int:
         instance = _model_factory(options["model"], options["compute_type"])
         if args.batched_default_vad:
             started = time.monotonic()
-            batched = _batched_segments(instance, audio, product_vad=False, batch_size=args.batch_size)
-            key = f"{name} batched default-vad batch-{args.batch_size}"
+            batched = _batched_segments(instance, audio, product_vad=False, batch_size=args.batch_size,
+                                        timestamps=not args.no_timestamps)
+            suffix = " no-timestamps" if args.no_timestamps else ""
+            key = f"{name} batched default-vad batch-{args.batch_size}{suffix}"
             per_model[key] = {"clips": {clip_id: {"reference": reference, "hypothesis": " ".join(
                 t.strip() for _s, _e, t in batched if t.strip())}}, "seconds": round(time.monotonic() - started, 1)}
             print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}", flush=True)
@@ -619,6 +621,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --batched-default-vad: faster-whisper batch size (the product uses 8)")
     parser.add_argument("--batched-default-vad", action="store_true",
                         help="with --real: only the batched decode, with the library's default voice-activity settings")
+    parser.add_argument("--no-timestamps", action="store_true",
+                        help="with --real --batched-default-vad: the batched decode with timestamps switched off")
     parser.add_argument("--second", action="store_true",
                         help="experiment: sequential and batched decodes, and the per-speech-unit choice between them")
     parser.add_argument("--coverage", action="store_true",
@@ -628,7 +632,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batched", action="store_true",
                         help="faster-whisper models only: the product's batched pipeline (other runtimes ignore it)")
     args = parser.parse_args(argv)
-    stem = ("speech-set-quotient-batched-default-vad-2026-12-30" if args.real and args.batched_default_vad else
+    stem = ("speech-set-quotient-batched-no-timestamps-2026-12-30" if args.real and args.batched_default_vad and args.no_timestamps else
+            "speech-set-quotient-batched-default-vad-2026-12-30" if args.real and args.batched_default_vad else
             "speech-set-quotient-2026-12-30" if args.real else
             "speech-set-second-decode-2026-12-30" if args.second else
             "speech-set-coverage-2026-12-30" if args.coverage else

@@ -62,8 +62,22 @@ private meeting. They are not committed. The numbers above are the record.
 Batch size 1 (against the product's 8) and the library's default VAD, both on the same 20-minute real recording, give output
 identical to the product batched run. Small has 490 deletions and turbo has 390, in every configuration tried. Turbo's batch-1
 run took 1,132 seconds, against 409 for the product batch size, so it is also slower. The cause of the batched deletions is not
-batch size, not the VAD minimum silence, and not the VAD maximum speech length. The next untested candidate is the timestamp
-setting (`without_timestamps`). It is not tested here.
+batch size, not the VAD minimum silence, and not the VAD maximum speech length. The timestamp setting was the next candidate; see the next addendum.
+
+## Addendum (2026-12-30): timestamps off narrows the batched gap but does not close it
+
+The batched pipeline with `without_timestamps=True` (harness flag `--no-timestamps`, same 20-minute recording, product batch size 8,
+library default VAD) gives:
+
+| Model | Sequential | Batched (product) | Batched, no timestamps |
+|---|---|---|---|
+| small | 17.7% (324 deletions) | 22.7% (490 deletions) | 19.5% (379 deletions) |
+| large-v3-turbo | 11.1% (125 deletions) | 18.2% (390 deletions) | 13.5% |
+
+Turning timestamps off removes about a third of the batched deletions on small and 3 to 5 error points overall. It still stays 2
+points behind sequential on both models. It is not a product change: the product's batched output needs segment timestamps, so
+switching them off would remove the timing the app shows. The batched deletion cause is therefore only partly explained by the
+timestamp setting. The remaining gap is covered by the warning in the decision below. Single run per model.
 
 ## Decision recorded by the user (2026-12-30): warn on the batched option
 The user chose a visible warning and kept the sequential default. The batched option's hint (`frontend/src/components/ConfigPanel.tsx`)

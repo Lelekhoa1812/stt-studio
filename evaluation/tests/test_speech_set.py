@@ -297,6 +297,33 @@ class BatchedVadTests(unittest.TestCase):
         self.assertIsNone(batched_vad(product=False))
 
 
+class TimestampSettingTests(unittest.TestCase):
+    def test_timestamps_can_be_switched_off_for_the_batched_pipeline(self):
+        import faster_whisper
+
+        from evaluation.speech_set import _batched_segments
+
+        seen: dict = {}
+
+        class FakePipeline:
+            def __init__(self, instance):
+                pass
+
+            def transcribe(self, audio, **options):
+                seen.update(options)
+                return iter([]), None
+
+        original = faster_whisper.BatchedInferencePipeline
+        faster_whisper.BatchedInferencePipeline = FakePipeline
+        try:
+            _batched_segments(object(), [], timestamps=False)
+            self.assertTrue(seen["without_timestamps"])
+            _batched_segments(object(), [])
+            self.assertFalse(seen["without_timestamps"])
+        finally:
+            faster_whisper.BatchedInferencePipeline = original
+
+
 class BatchSizeTests(unittest.TestCase):
     def test_the_batch_size_reaches_the_batched_pipeline(self):
         import faster_whisper
