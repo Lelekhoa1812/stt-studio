@@ -254,3 +254,11 @@ def test_the_adapter_passes_temperature_and_returns_word_times():
 def test_a_broken_multipart_body_is_the_callers_error_in_openai_shape(client):
     response = client.post(URL, content=b"nonsense", headers={"Content-Type": "multipart/form-data"})
     assert response.status_code == 400 and response.json()["error"]["type"] == "invalid_request_error"
+
+
+def test_one_listed_model_can_be_retrieved_by_name_and_an_unlisted_one_cannot(client):
+    listed = client.get("/v1/models").json()["data"]
+    for model in listed:
+        assert client.get(f"/v1/models/{model['id']}").json() == model
+    missing = client.get("/v1/models/org/not-here")
+    assert missing.status_code == 404 and missing.json()["error"]["code"] == "model_not_found"

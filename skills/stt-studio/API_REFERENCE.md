@@ -627,6 +627,7 @@ These wait for the result and save nothing. Only downloaded models are used; a m
 - `POST /v1/audio/transcriptions` — multipart `file` and `model`. Optional `language`, `prompt`, `temperature`, `response_format` (`json`, `text`, `srt`, `vtt`, `verbose_json`) and word timestamps. Default JSON is `{"text": "..."}`. Qwen3-ASR `verbose_json` includes the `approximate_times` warning, and its SRT/VTT keep one cue per speech piece. `verbose_json` lists doubts about the transcript (damaged recording, speech with little text, approximate times) in `warnings`; the other formats have no place for them.
 - `POST /v1/audio/translations` — same shape, English text.
 - `GET /v1/models` — `{"data": [{"id"}, ...]}` of downloaded models, including the `whisper-1` alias when `small` is cached.
+- `GET /v1/models/{model_id}` — one of those entries by name (MLX ids contain a slash), or `404` `model_not_found`.
 
 Errors on `/v1` use `{"error": {"message", "type", "param"}}`. A busy engine, including a live caption in progress, is `429` with `rate_limit_error`.
 

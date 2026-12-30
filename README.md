@@ -75,7 +75,7 @@ You can also have known speakers recognised: turn on **Known speakers** in the a
 
 ## OpenAI-compatible API
 
-Apps that speak the OpenAI audio API can use this engine: set their base URL to `http://127.0.0.1:8765/v1` and give any API key (it is ignored).
+Apps that speak the OpenAI audio API can use this engine: set their base URL to `http://127.0.0.1:8765/v1` and give the local API token as the API key (Settings in the web app shows it).
 
 ```sh
 curl http://127.0.0.1:8765/v1/audio/transcriptions -F file=@talk.mp3 -F model=whisper-1

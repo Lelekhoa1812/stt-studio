@@ -57,7 +57,7 @@ Playlist files (such as `.m3u8`) are refused with `422`, because reading one cou
 
 ## OpenAI-compatible API
 
-`POST /v1/audio/transcriptions`, `POST /v1/audio/translations` (English text) and `GET /v1/models` follow OpenAI's audio API, so an existing client works with base URL `http://127.0.0.1:8765/v1`. Any API key is ignored. The same loopback, `Host` and `Origin` rules, upload and duration limits, single worker and job limit apply as for `/api/jobs`; no CORS headers are sent.
+`POST /v1/audio/transcriptions`, `POST /v1/audio/translations` (English text) and `GET /v1/models` (and `/v1/models/{id}`) follow OpenAI's audio API, so an existing client works with base URL `http://127.0.0.1:8765/v1`. Give the local API token as the API key (ADR 0066); any other key is refused. The same loopback, `Host` and `Origin` rules, upload and duration limits, single worker and job limit apply as for `/api/jobs`; no CORS headers are sent.
 
 - Fields: `file`, `model`, `language`, `prompt`, `temperature` (0 to 1; 0 keeps the automatic fallback), `response_format` (`json`, `text`, `srt`, `vtt`, `verbose_json`) and, for transcriptions, `timestamp_granularities[]` (`word`, `segment`; needs `verbose_json`). `stream=true` and every other field are refused.
 - Models: a model of this app is used by name (for example `small`) and answers `404` if it is not downloaded. `whisper-1` and any other name get a downloaded faster-whisper model that can do the work, `small` first. A request never downloads a model you do not have; with none suitable it answers `503`.

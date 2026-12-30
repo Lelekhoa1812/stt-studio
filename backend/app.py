@@ -146,6 +146,7 @@ API_ENDPOINTS = (
     {"method": "POST", "path": "/v1/audio/transcriptions", "purpose": "OpenAI-compatible transcription: waits for the result and saves nothing; downloaded models only"},
     {"method": "POST", "path": "/v1/audio/translations", "purpose": "OpenAI-compatible translation into English"},
     {"method": "GET", "path": "/v1/models", "purpose": "OpenAI-compatible list of downloaded models"},
+    {"method": "GET", "path": "/v1/models/{model_id:path}", "purpose": "OpenAI-compatible details of one listed model (404 otherwise)"},
     {"method": "GET", "path": "/api/storage", "purpose": "Where jobs, transcripts and kept recordings are stored, with counts and bytes"},
 )
 ACCEPTED_EXTENSIONS = ("wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "wma", "mp4", "m4v", "mov", "mkv", "webm")

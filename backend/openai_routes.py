@@ -345,11 +345,20 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
     async def create_translation(request: Request):
         return await answer(request, "translate")
 
-    @route("GET", "/v1/models")
-    def list_models():
+    def listed_models() -> list[dict[str, Any]]:
         ready = downloaded()
         ids = [model["id"] for model in ready]
         if any(model["runtime"] == "faster-whisper" for model in ready):
             ids.insert(0, "whisper-1")
-        return {"object": "list", "data": [{"id": name, "object": "model", "created": 0, "owned_by": "stt-studio"}
-                                           for name in ids]}
+        return [{"id": name, "object": "model", "created": 0, "owned_by": "stt-studio"} for name in ids]
+
+    @route("GET", "/v1/models")
+    def list_models():
+        return {"object": "list", "data": listed_models()}
+
+    @route("GET", "/v1/models/{model_id:path}")  # MLX ids contain a slash
+    def retrieve_model(model_id: str):
+        found = next((model for model in listed_models() if model["id"] == model_id), None)
+        if found is None:
+            raise ApiError(404, f"The model '{model_id}' is not available here", "model", "model_not_found")
+        return found
