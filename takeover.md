@@ -15,7 +15,6 @@ The goal is **active and not complete**.
 ### N7. Measurements never taken
 - Speed and memory per local model (noted as remaining in ADR 0071's work).
 - The default NIM model against the one it replaced (ADR 0070 has checks, no benchmark).
-- Fillers-ignored column in the committed synthetic reports (`docs/reports/`): not regenerated. `--from-json` re-renders from the raw files.
 
 ### N8. Accuracy: batched cause and sequential content loss
 - Real recording, fillers ignored: small 11.5% sequential, 17.2% batched; turbo 8.3%, 14.1%.

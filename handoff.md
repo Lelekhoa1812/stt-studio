@@ -40,7 +40,7 @@ _Written: 2026-12-30. Focus for next session: general continuation (agent-doable
 |---|---|---|
 | Backend `pytest -q backend/tests` | 965 passed, 24 skipped (opt-in real-audio tests) | 2026-12-30, this commit |
 | Playwright, `--workers=4` | 308 passed | `1873f0e` |
-| Evaluation unit tests | 79 OK | 2026-12-30, this commit |
+| Evaluation unit tests | 81 OK | 2026-12-30, this commit |
 | pyflakes (command in `docs/TODO.md`) | 0 findings | `606603c` |
 | `tsc` app and test configs; `vite build` (temp out dir) | pass | `606603c` |
 

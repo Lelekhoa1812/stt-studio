@@ -676,6 +676,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.from_json:
         per_model = json.loads(Path(args.from_json).read_text(encoding="utf-8"))
         titles = {clip["id"]: clip["title"] for clip in CLIPS}
+        titles |= {LONG_ID: "All ten clips in order", f"{LONG_ID}-reversed": "All ten clips, reversed order"}
+        if Path(args.report).exists():  # the long runs word their headings differently; keep what was there
+            existing = Path(args.report).read_text(encoding="utf-8")
+            titles |= {clip_id: title for title, clip_id in re.findall(r"^### (.*) \(`(.+)`\)$", existing, re.M)}
         Path(args.report).write_text(render_report(per_model, titles), encoding="utf-8")
         print(f"wrote {args.report}")
         return 0

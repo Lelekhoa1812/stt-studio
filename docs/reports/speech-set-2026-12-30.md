@@ -1,12 +1,12 @@
 # Speech set: local models on the same ten clips
 
-| Model | WER as written | WER, numbers normalised | Errors / words (normalised) |
-| --- | --- | --- | --- |
-| small | 8.7% | 6.3% | 15 / 237 |
-| large-v3 | 9.1% | 5.5% | 13 / 237 |
-| large-v3-turbo | 9.1% | 5.5% | 13 / 237 |
-| parakeet | 9.1% | 6.8% | 16 / 237 |
-| qwen | 19.1% | 10.1% | 24 / 237 |
+| Model | WER as written | WER, numbers normalised | WER, numbers normalised, fillers ignored | Errors / words (normalised) |
+| --- | --- | --- | --- | --- |
+| small | 8.7% | 6.3% | 6.3% | 15 / 237 |
+| large-v3 | 9.1% | 5.5% | 5.5% | 13 / 237 |
+| large-v3-turbo | 9.1% | 5.5% | 5.5% | 13 / 237 |
+| parakeet | 9.1% | 6.8% | 6.8% | 16 / 237 |
+| qwen | 19.1% | 10.1% | 10.1% | 24 / 237 |
 
 ## Differences per clip (numbers normalised)
 

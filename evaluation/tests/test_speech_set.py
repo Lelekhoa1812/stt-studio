@@ -1,8 +1,14 @@
 """The speech set: its clips are valid, and the report shows what each model got wrong, clip by clip."""
+import contextlib
+import io
+import json
 import shutil
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
+from evaluation import speech_set
 from evaluation.speech_set import CLIPS, clip_differences, render_report, score_model
 from evaluation.wer import tokenize
 
@@ -325,6 +331,33 @@ class FillerScoringTests(unittest.TestCase):
         per_model = {"m": {"clips": {"c": {"reference": "um the cat", "hypothesis": "the cat"}}}}
         report = render_report(per_model, {"c": "Clip"})
         self.assertIn("fillers ignored", report)
+
+
+class ReRenderTests(unittest.TestCase):
+    """--from-json must not lose the headings a saved report already had."""
+
+    RAW = {"forward small": {"clips": {"long-meeting": {"reference": "a b", "hypothesis": "a b"}}},
+           "reversed small": {"clips": {"long-meeting-reversed": {"reference": "c d", "hypothesis": "c"}}}}
+
+    def _render(self, existing: str | None) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            raw, report = Path(folder, "raw.json"), Path(folder, "report.md")
+            raw.write_text(json.dumps(self.RAW), encoding="utf-8")
+            if existing is not None:
+                report.write_text(existing, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(speech_set.main(["--from-json", str(raw), "--report", str(report),
+                                                  "--json", str(Path(folder, "unused.json"))]), 0)
+            return report.read_text(encoding="utf-8")
+
+    def test_long_recordings_get_their_headings(self) -> None:
+        report = self._render(None)
+        self.assertIn("### All ten clips in order (`long-meeting`)", report)
+        self.assertIn("### All ten clips, reversed order (`long-meeting-reversed`)", report)
+
+    def test_a_heading_already_in_the_report_is_kept(self) -> None:
+        report = self._render("### All ten clips in order, one recording (`long-meeting`)\n")
+        self.assertIn("### All ten clips in order, one recording (`long-meeting`)", report)
 
 
 class RealConditioningOffTests(unittest.TestCase):

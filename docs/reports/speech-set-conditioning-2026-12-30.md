@@ -1,15 +1,15 @@
 # Speech set: local models on the same ten clips
 
-| Model | WER as written | WER, numbers normalised | Errors / words (normalised) |
-| --- | --- | --- | --- |
-| forward small conditioning-on | 18.3% | 16.0% | 38 / 237 |
-| forward small conditioning-off | 9.1% | 6.8% | 16 / 237 |
-| forward large-v3-turbo conditioning-on | 10.0% | 6.3% | 15 / 237 |
-| forward large-v3-turbo conditioning-off | 10.8% | 7.2% | 17 / 237 |
-| reversed small conditioning-on | 9.1% | 6.8% | 16 / 237 |
-| reversed small conditioning-off | 10.4% | 8.0% | 19 / 237 |
-| reversed large-v3-turbo conditioning-on | 10.4% | 6.8% | 16 / 237 |
-| reversed large-v3-turbo conditioning-off | 10.4% | 6.8% | 16 / 237 |
+| Model | WER as written | WER, numbers normalised | WER, numbers normalised, fillers ignored | Errors / words (normalised) |
+| --- | --- | --- | --- | --- |
+| forward small conditioning-on | 18.3% | 16.0% | 16.0% | 38 / 237 |
+| forward small conditioning-off | 9.1% | 6.8% | 6.8% | 16 / 237 |
+| forward large-v3-turbo conditioning-on | 10.0% | 6.3% | 6.3% | 15 / 237 |
+| forward large-v3-turbo conditioning-off | 10.8% | 7.2% | 7.2% | 17 / 237 |
+| reversed small conditioning-on | 9.1% | 6.8% | 6.8% | 16 / 237 |
+| reversed small conditioning-off | 10.4% | 8.0% | 8.0% | 19 / 237 |
+| reversed large-v3-turbo conditioning-on | 10.4% | 6.8% | 6.8% | 16 / 237 |
+| reversed large-v3-turbo conditioning-off | 10.4% | 6.8% | 6.8% | 16 / 237 |
 
 ## Differences per clip (numbers normalised)
 
