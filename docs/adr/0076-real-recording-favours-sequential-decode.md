@@ -64,3 +64,8 @@ identical to the product batched run. Small has 490 deletions and turbo has 390,
 run took 1,132 seconds, against 409 for the product batch size, so it is also slower. The cause of the batched deletions is not
 batch size, not the VAD minimum silence, and not the VAD maximum speech length. The next untested candidate is the timestamp
 setting (`without_timestamps`). It is not tested here.
+
+## Decision recorded by the user (2026-12-30): warn on the batched option
+The user chose a visible warning and kept the sequential default. The batched option's hint (`frontend/src/components/ConfigPanel.tsx`)
+now says it can drop words on long recordings and, in the 20-minute test, was less accurate than standard mode. The earlier text
+only said "may be less accurate". Covered by `frontend/tests/quality.spec.ts` (the assertion now fails on the old text).

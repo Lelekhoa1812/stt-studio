@@ -20,6 +20,7 @@ test('sends batched mode only when chosen and shows the engine warnings at 320px
   await page.goto('/')
   await chooseSyntheticAudio(page)
   await page.getByRole('checkbox', { name: 'Batched mode' }).check()
+  await expect(page.locator('#batched-hint')).toContainText('can drop words there: in our 20-minute test it was less accurate')
   await expect(page.getByRole('switch', { name: 'Voice activity detection' })).toBeHidden()
   await page.getByRole('button', { name: 'Transcribe audio' }).click()
   const note = page.getByRole('note').filter({ hasText: 'Check this transcript.' })
