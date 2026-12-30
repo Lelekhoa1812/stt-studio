@@ -532,3 +532,19 @@ def test_right_to_left_speech_is_marked_so_in_word_and_only_there():
     paragraphs = {text: part for part in document.split("<w:p>")[1:] for text in ("اجتماع", "ليلى", "الميزانية", "Tom", "The budget.") if text in part}
     assert {text for text, part in paragraphs.items() if "<w:bidi/>" in part and "<w:rtl/>" in part} == {"اجتماع", "ليلى", "الميزانية"}
     ElementTree.fromstring(document)
+
+
+def test_word_and_markdown_exports_say_when_the_recording_was_damaged(data_dir):
+    client, _ = make()
+    rows = [{"start": 0.0, "end": 1.0, "text": "hello"}]
+    damaged = "Part of this recording is damaged."
+    seed(client, segments=rows, info={"audio_damaged": damaged}, batch_id="batch-1")
+    client.app.state.store.create_batch("batch-1", 1.0, [])
+    assert damaged in client.get("/api/jobs/job-1/export?format=md").text
+    with zipfile.ZipFile(io.BytesIO(client.get("/api/jobs/job-1/export?format=docx").content)) as document:
+        assert damaged in document.read("word/document.xml").decode()
+    for plain in ("txt", "srt"):
+        assert damaged not in client.get(f"/api/jobs/job-1/export?format={plain}").text
+    batch = exporters.render_batch([{"filename": "a.wav", "status": "completed", "segments": rows,
+                                     "info": {"audio_damaged": damaged}}], "md", batch_id="b", exported_at="now")
+    assert damaged in batch

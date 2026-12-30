@@ -846,7 +846,7 @@ def cmd_transcribe(args) -> int:
             continue
         source_stem = Path(record["source"]).stem
         body = exporters.render_bytes(record["segments"], args.format, title=source_stem,
-                                      approximate_times=bool(record.get("approximate_times")))
+                                      approximate_times=bool(record.get("approximate_times")), damaged=record.get("warning"))
         if args.output:
             target = _save_result(Path(args.output), body, args.force, taken_names)
             record["output"] = str(target.resolve())

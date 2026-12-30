@@ -289,11 +289,13 @@ CANCELLED_NOTE = "The transcription was cancelled, so this transcript may be inc
 
 
 def render(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript", cancelled: bool = False,
-           approximate_times: bool = False) -> str | bytes:
-    """Render one transcript: text, or bytes for docx. md and docx carry the title, and say when the job was cancelled.
+           approximate_times: bool = False, damaged: str | None = None) -> str | bytes:
+    """Render one transcript: text, or bytes for docx. md and docx carry the title, and say when the job was cancelled
+    or, with `damaged`, that part of the recording could not be read.
     Raises ValueError for an unknown format."""
     if fmt in _DOCUMENTS:
-        return _DOCUMENTS[fmt](_document_blocks(title, [(None, list(segments), CANCELLED_NOTE if cancelled else None)]))
+        note = " ".join(filter(None, [damaged, CANCELLED_NOTE if cancelled else None])) or None
+        return _DOCUMENTS[fmt](_document_blocks(title, [(None, list(segments), note)]))
     if fmt not in _RENDERERS:
         raise ValueError(f"format must be one of: {', '.join(EXPORT_FORMATS)}")
     rows = list(segments)
@@ -311,9 +313,9 @@ def untimed(segments: Iterable[dict[str, Any]]) -> bool:
 
 
 def render_bytes(segments: Iterable[dict[str, Any]], fmt: str, *, title: str = "Transcript",
-                 approximate_times: bool = False) -> bytes:
+                 approximate_times: bool = False, damaged: str | None = None) -> bytes:
     """render(), as the bytes of the file to write."""
-    body = render(segments, fmt, title=title, approximate_times=approximate_times)
+    body = render(segments, fmt, title=title, approximate_times=approximate_times, damaged=damaged)
     return body if isinstance(body, bytes) else body.encode("utf-8")
 
 
@@ -329,7 +331,8 @@ def render_batch(files: list[dict[str, Any]], fmt: str, *, batch_id: str, export
         raise ValueError(f"format must be one of: {', '.join(BATCH_EXPORT_FORMATS)}")
     sections = [(_one_line(item.get("filename") or "audio") or "audio", item["segments"],
                  f"Error: {_one_line(item['error'])}" if item.get("error") else
-                 None if item.get("status") == "completed" else _one_line(item.get("status")).capitalize())
+                 (item.get("info") or {}).get("audio_damaged") if item.get("status") == "completed"
+                 else _one_line(item.get("status")).capitalize())
                 for item in files]
     return _DOCUMENTS[fmt](_document_blocks("Batch transcripts", sections))
 

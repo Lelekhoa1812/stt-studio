@@ -485,7 +485,8 @@ class Watcher:
                 log(f"warning: {candidate.name}: job {job_id} was not tagged: {exc}")
 
     def _complete(self, candidate: _Candidate, record: dict) -> None:
-        body = stt_cli.exporters.render_bytes(record["segments"], self.format, title=candidate.path.stem)
+        body = stt_cli.exporters.render_bytes(record["segments"], self.format, title=candidate.path.stem,
+                                               damaged=record.get("warning"))
         digest = _sha256(body)
         cut_off = _sha256_start(candidate.path, candidate.size) if record.get("warning") and self._unchanged(candidate) else None
         target = self._publish(candidate, body, digest, cut_off)

@@ -239,6 +239,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
                 raise HTTPException(404, "Job not found")
             status, segments, filename = job.status, list(job.segments or []), job.filename
             names = dict(job.speaker_names) if speaker_names else {}
+            damaged = (job.info or {}).get("audio_damaged")
             approximate = any(item.get("code") == "approximate_times"
                               for item in ((job.info or {}).get("warnings") or []) if isinstance(item, dict))
         if status == "failed":
@@ -248,7 +249,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         stem = Path(filename or "transcript").stem
         try:
             body = exporters.render(exporters.with_speaker_names(segments, names), fmt, title=stem,
-                                    cancelled=status == "cancelled", approximate_times=approximate)
+                                    cancelled=status == "cancelled", approximate_times=approximate, damaged=damaged)
         except ValueError as exc:  # subtitles of a transcript without times
             raise HTTPException(422, str(exc)) from None
         return download_response(body, exporters.MEDIA_TYPES[fmt], stem, fmt)

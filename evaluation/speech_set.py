@@ -364,10 +364,12 @@ def splice(base: list[tuple[float, float, str]], recovered: list[tuple[float, fl
     return " ".join(text.strip() for _start, _end, text in ordered if text.strip())
 
 
-def _segments(instance: Any, audio: Any, *, condition: bool, offset: float = 0.0) -> list[tuple[float, float, str]]:
+def _segments(instance: Any, audio: Any, *, condition: bool, offset: float = 0.0,
+              prompt_reset: float | None = None) -> list[tuple[float, float, str]]:
     """Segments from one decode of the audio, times shifted by offset seconds."""
     decoded, _info = instance.transcribe(audio, language="en", beam_size=5, vad_filter=True,
-                                         condition_on_previous_text=condition)
+                                         condition_on_previous_text=condition,
+                                         **({} if prompt_reset is None else {"prompt_reset_on_temperature": prompt_reset}))
     return [(seg.start + offset, seg.end + offset, seg.text) for seg in decoded]
 
 
@@ -590,6 +592,15 @@ def _run_real(workdir: Path, args: argparse.Namespace) -> int:
                 t.strip() for _s, _e, t in decoded if t.strip())}}, "seconds": round(time.monotonic() - started, 1)}
             print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}", flush=True)
             continue
+        if getattr(args, "prompt_reset", None) is not None:
+            started = time.monotonic()
+            decoded = _segments(instance, audio, condition=True, prompt_reset=args.prompt_reset)
+            key = f"{name} sequential prompt-reset-{args.prompt_reset:g}"
+            per_model[key] = {"clips": {clip_id: {"reference": reference, "hypothesis": " ".join(
+                t.strip() for _s, _e, t in decoded if t.strip())}}, "seconds": round(time.monotonic() - started, 1)}
+            print(f"{key}: normalised {_pct(score_model(per_model[key]['clips'], normalise=True)['wer'])}, fillers ignored "
+                  f"{_pct(score_model(per_model[key]['clips'], normalise=True, ignore_fillers=True)['wer'])}", flush=True)
+            continue
         if args.batched_default_vad:
             started = time.monotonic()
             batched = _batched_segments(instance, audio, product_vad=False, batch_size=args.batch_size,
@@ -649,6 +660,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --real --batched-default-vad: the batched decode with timestamps switched off")
     parser.add_argument("--no-conditioning", action="store_true",
                         help="with --real: only the sequential decode, with previous-text conditioning off")
+    parser.add_argument("--prompt-reset", type=float, default=None,
+                        help="with --real: only the sequential decode, dropping previous text above this temperature")
     parser.add_argument("--second", action="store_true",
                         help="experiment: sequential and batched decodes, and the per-speech-unit choice between them")
     parser.add_argument("--coverage", action="store_true",
@@ -658,7 +671,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batched", action="store_true",
                         help="faster-whisper models only: the product's batched pipeline (other runtimes ignore it)")
     args = parser.parse_args(argv)
-    stem = ("speech-set-quotient-conditioning-off-2026-12-30" if args.real and args.no_conditioning else
+    stem = ("speech-set-quotient-prompt-reset-2026-12-30" if args.real and args.prompt_reset is not None else
+            "speech-set-quotient-conditioning-off-2026-12-30" if args.real and args.no_conditioning else
             "speech-set-quotient-batched-no-timestamps-2026-12-30" if args.real and args.batched_default_vad and args.no_timestamps else
             "speech-set-quotient-batched-default-vad-2026-12-30" if args.real and args.batched_default_vad else
             "speech-set-quotient-2026-12-30" if args.real else

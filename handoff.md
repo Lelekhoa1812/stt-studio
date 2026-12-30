@@ -38,9 +38,9 @@ _Written: 2026-12-30. Focus for next session: general continuation (agent-doable
 
 | Gate | Result | Run on |
 |---|---|---|
-| Backend `pytest -q backend/tests` | 978 passed, 24 skipped (opt-in real-audio tests) | 2026-12-30, ADR 0077 addenda |
+| Backend `pytest -q backend/tests` | 979 passed, 24 skipped (opt-in real-audio tests) | 2026-12-30, export notes |
 | Playwright, `--workers=4` | 308 passed | `1873f0e` |
-| Evaluation unit tests | 86 OK | 2026-12-30, this commit |
+| Evaluation unit tests | 87 OK | 2026-12-30, this commit |
 | GitHub CI (backend tests on Linux, frontend build and browser tests) | success; had failed on every push from 2026-12-29 until this fix | 2026-12-30, [run](https://github.com/Lelekhoa1812/stt-studio/actions/runs/52736422935) |
 | pyflakes (command in `docs/TODO.md`) | 0 findings | `606603c` |
 | `tsc` app and test configs; `vite build` (temp out dir) | pass | `606603c` |
@@ -79,7 +79,7 @@ All were chosen by the user unless marked.
 
 ## 5. Next Steps
 
-1. `takeover.md` N7 to N10.
+1. `takeover.md` N7 to N9.
 2. Then ask about the items that need the user.
 
 Definition of done: every item in `takeover.md` is done with evidence or dropped by the user, gates pass on the final commit, and the user confirms.

@@ -26,9 +26,6 @@ The goal is **active and not complete**.
 - Dependency lock leaves dev tools and `httpx` unpinned (ADR 0068).
 - Token panel has no Settings page; `docs/TODO.md` item 12.
 
-### N10. From the 2026-12-30 architecture audit (read from code, not reproduced)
-- Exports carry no note when the recording was damaged.
-
 ## 2. Needs the user
 
 | ID | Item | What is needed | Done when |
