@@ -137,3 +137,7 @@ This corrects the previous addendum. Turbo's extra errors with conditioning off 
 clean-output metric, conditioning off is better for both models on this one recording (small by 1.1 points, turbo by 0.7). The
 synthetic result (ADR 0074) was mixed for turbo, so this is not yet a default change. It needs a second labelled recording, or a
 user decision. Sequential with conditioning on remains the default. Batched and second decode stay behind it on every run.
+
+## Decision recorded by the user (2026-12-30): keep conditioning on
+The user chose to keep previous-text conditioning on as the default until a second labelled recording confirms the
+fillers-ignored result. Nothing in the product changed.
