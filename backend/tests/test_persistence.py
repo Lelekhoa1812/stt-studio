@@ -264,9 +264,9 @@ def test_restart_recovery_runs_once_per_startup_and_never_during_a_run(monkeypat
     calls = []
     real_mark_interrupted = JobStore.mark_interrupted
 
-    def counting_mark_interrupted(self):
+    def counting_mark_interrupted(self, keep=()):
         calls.append(self.data_dir)
-        return real_mark_interrupted(self)
+        return real_mark_interrupted(self, keep)
 
     monkeypatch.setattr(JobStore, "mark_interrupted", counting_mark_interrupted)
     mock_audio_tools(monkeypatch, duration=3.0)

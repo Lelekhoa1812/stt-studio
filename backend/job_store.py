@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from backend.text_search import first_match, fold, search_document
 
@@ -327,14 +327,24 @@ class JobStore:
             conn.execute("PRAGMA incremental_vacuum").fetchall()
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
 
-    def mark_interrupted(self) -> int:
-        """Fail every job that was queued or running when the previous server process stopped.
+    def queued_with_recording(self) -> list[Job]:
+        """Jobs that were still waiting when the server stopped and whose recording was kept, oldest first."""
+        with self._db() as conn:
+            rows = conn.execute("SELECT * FROM jobs WHERE status = 'queued' AND audio_file IS NOT NULL "
+                                "ORDER BY created_at").fetchall()
+        return [_job_from_row(row) for row in rows]
 
-        Segments already stored for the job stay in the row. The audio is not resumed.
+    def mark_interrupted(self, keep: Iterable[str] = ()) -> int:
+        """Fail every job that was queued or running when the previous server process stopped, except those in `keep`,
+        which the caller runs again.
+
+        Segments already stored for the job stay in the row.
         """
+        kept = list(keep)
+        skip = f" AND id NOT IN ({', '.join('?' * len(kept))})" if kept else ""
         with self._db() as conn, conn:
-            cursor = conn.execute("UPDATE jobs SET status = 'failed', error = ? WHERE status IN ('queued', 'running')",
-                                  (INTERRUPTED_MESSAGE,))
+            cursor = conn.execute(f"UPDATE jobs SET status = 'failed', error = ? WHERE status IN ('queued', 'running'){skip}",
+                                  (INTERRUPTED_MESSAGE, *kept))
             if cursor.rowcount:  # their partial text was not indexed while they ran
                 self._fill_search_text(conn, "WHERE error = ?", (INTERRUPTED_MESSAGE,))
             return cursor.rowcount

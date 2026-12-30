@@ -85,6 +85,8 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         job = deps.job_type(id=str(uuid.uuid4()), **options, filename=filename, keep_audio=keep_audio, tags=tags or [], folder=folder)
         _use_mark_unsure(job, mark_unsure)
         _use_batched(job, batched)
+        if job.control.batched:
+            job.info = {"batched": True}  # read back if the job is run after a restart
         try:
             with api.state.jobs_lock:
                 if live_caption_running(api):

@@ -179,11 +179,14 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         owner, lock = instance_lock.claim(api.state.store.data_dir)
         expiry = None
         if owner:
-            api.state.store.mark_interrupted()
+            waiting = [job for job in api.state.store.queued_with_recording() if api.state.audio.locate(job.audio_file)]
+            api.state.store.mark_interrupted(keep=[job.id for job in waiting])
             _sweep_stale_temp_files()
             if api.state.store.list_jobs(limit=1, offset=0)[1]:  # an empty history may be a replaced database, so nothing is swept
                 api.state.audio.sweep(api.state.store.audio_files())
             expiry = asyncio.create_task(retention_loop(api, find_job_in(api)))
+            for job in waiting:
+                resume_job(job)
         yield
         if expiry is not None:
             expiry.cancel()
@@ -320,10 +323,42 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         uploads[job.id] = path
         if job.keep_audio:
             keep_unstarted(job.id, path)  # while it waits, too: a crash must not cost the recording
+        submit_job(job, path)
+
+    def submit_job(job: Job, path: Path) -> None:
         if getattr(api.state.models, "needs_download", lambda *_: False)(job.model, job.runtime):
             api.state.downloader.submit(queue_when_downloaded, job, path)  # jobs with a model on disk go ahead
         else:
             api.state.executor.submit(run_job, job, path)
+
+    def resume_job(job: Job) -> None:
+        """Queue a job again that was still waiting when the server stopped. Its recording is already kept, so it is
+        not an upload that may be deleted."""
+        job.keep_audio = True
+        job.control.mark_unsure = job.mark_unsure
+        job.control.batched = bool((job.info or {}).get("batched"))
+        job.segments = []
+        with api.state.jobs_lock:
+            api.state.jobs[job.id] = job
+        submit_job(job, api.state.audio.locate(job.audio_file))
+
+    def discard_upload(job: Job, path: Path) -> None:
+        """Delete the temporary upload once the job is done with it. A recording the person asked to keep and that
+        could not be kept stays on disk under another name, out of reach of the temp-file sweep."""
+        if job.audio_file and path == api.state.audio.locate(job.audio_file):
+            return  # this is the kept recording itself
+        if job.keep_audio and not job.audio_file and path.is_file():
+            left = path.with_name(unkept_name(job, path))
+            try:
+                path.rename(left)
+                logger.warning("The recording of job %s could not be kept; the upload is at %s", job.id, left)
+            except OSError:
+                logger.exception("Could not set aside the upload of job %s; it is at %s", job.id, path)
+            return
+        path.unlink(missing_ok=True)
+
+    def unkept_name(job: Job, path: Path) -> str:
+        return f"stt-unkept-{job.id}{path.suffix}"
 
     def queue_when_downloaded(job: Job, path: Path) -> None:
         try:
@@ -351,7 +386,10 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 job = api.state.jobs.get(job_id)
                 if job is not None and job.keep_audio and not job.audio_file:
                     keep_unstarted(job_id, path)
-                path.unlink(missing_ok=True)
+                if job is not None:
+                    discard_upload(job, path)
+                else:
+                    path.unlink(missing_ok=True)
             # The job's thread will not get to clean up, so remove the audio it had decoded.
             with _LIVE_UPLOADS_LOCK:
                 decoded = [item for item in _LIVE_UPLOADS if Path(item).name.startswith("stt-pcm-")]
@@ -400,8 +438,9 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 "info.diarization. Speaker numbering is per job, so do not split a file when diarizing.",
                 "Jobs, batches and transcripts persist in the local data directory until they are deleted, and ids "
                 "stay valid across restarts. Audio is deleted after transcription unless the request sets "
-                "keep_audio=true, which stores the file in the data directory until the job is deleted, even if the job fails. A damaged recording is transcribed as far as it can be read, and info.audio_damaged says so. A job still queued or running at a restart is "
-                "marked failed with 'Interrupted by a server restart'.",
+                "keep_audio=true, which stores the file in the data directory until the job is deleted, even if the job fails. A damaged recording is transcribed as far as it can be read, and info.audio_damaged says so. A job still waiting at a restart is run again "
+                "when its recording was kept; a running job, or one without a kept recording, is marked failed with "
+                "'Interrupted by a server restart'.",
                 "POST /api/jobs/{id}/ai (summary, action_items, summary_cited, action_items_cited or speaker_names) sends transcript text to NVIDIA NIM, never audio, "
                 "and only when called. It needs NVIDIA_NIM_API_KEY_1 to _9 in .env or the environment; see capabilities.ai.",
             ],
@@ -478,12 +517,13 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
 
     def run_job(job: Job, path: Path):
         outcome: tuple[str, str | None, float | None] = ("failed", "Transcription did not finish", None)
-        cancelled_in_queue = False
+        cancelled_in_queue = deferred = False
         try:
             with api.state.jobs_lock:
                 if job.cancel_requested:
                     cancelled_in_queue = True  # cancel_queued already saved the cancelled state
                 elif api.state.stopping:
+                    deferred = job.keep_audio  # with its recording kept, the next start runs it
                     raise JobCancelled()
                 else:
                     api.state.store.save_job(replace(job, status="running"))
@@ -508,7 +548,9 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                     task=job.task, runtime=job.runtime, control=job.control)
                 # Returned rows are the transcript of record. Earlier checkpoints already saved segments.
                 if job.keep_audio and not job.audio_file:
-                    info = {**info, "audio": {"kept": False, "reason": "The recording could not be saved; check disk space."}}
+                    info = {**info, "audio": {"kept": False, "reason": (
+                        "The recording could not be saved; check disk space. The upload is still in the system "
+                        f"temporary folder as {unkept_name(job, path)}; copy it somewhere safe soon.")}}
                 if job.runtime == "faster-whisper" and job.control.batched:
                     info = {**info, "batched": True}
                 warnings = transcript_checks.quality_warnings(
@@ -538,10 +580,13 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         finally:
             if job.keep_audio and not job.audio_file and not cancelled_in_queue and api.state.stopping:
                 keep_recording(job, path)  # stopped before its turn
-            path.unlink(missing_ok=True)
+            discard_upload(job, path)
             _untrack_upload(path)
             uploads.pop(job.id, None)
-            if not cancelled_in_queue:
+            if deferred and job.audio_file:
+                with api.state.jobs_lock:
+                    save_with_retry(job)  # still queued, and now naming its recording
+            elif not cancelled_in_queue:
                 finish(job, *outcome)
 
     def ensure_job_slot() -> None:

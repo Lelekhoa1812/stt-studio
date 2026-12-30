@@ -61,3 +61,5 @@ Addendum 2026-12-30 (second round, each reproduced first):
 - `GET /api/jobs/{id}?wait=` now waits on the event loop. Sixty waiters stalled an ordinary request for seven seconds.
 - A refused CLI batch is not sent again until `/api/health` shows room; the server can only refuse after receiving it.
 - A kept recording is moved outside the jobs lock, so a long copy does not stall the API.
+
+Later: ADR 0086 runs waiting jobs with kept audio again after a restart.

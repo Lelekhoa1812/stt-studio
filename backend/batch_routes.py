@@ -123,6 +123,8 @@ def register_batch_routes(api: FastAPI, deps: BatchDeps) -> None:
         for job in jobs:
             _use_mark_unsure(job, mark_unsure)
             _use_batched(job, batched)
+            if job.control.batched:
+                job.info = {"batched": True}  # read back if the job is run after a restart
         try:
             with api.state.jobs_lock:
                 refuse_if_no_room(len(jobs))
