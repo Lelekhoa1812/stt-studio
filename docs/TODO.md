@@ -52,6 +52,6 @@ Run every command from the repository root unless noted. Run the backend suite a
 - Frontend typecheck: `cd frontend && ./node_modules/.bin/tsc --noEmit -p .` and `./node_modules/.bin/tsc -p tsconfig.tests.json --noEmit`
 - Frontend build: `cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build`
 - Browser: `cd frontend && ./node_modules/.bin/playwright test -c playwright.config.ts --workers=4` (308 passed, 0 skipped on 2026-12-30; run alone; a dropped dev server on 4173 gives `ERR_CONNECTION_REFUSED`. The live-engine history test reads `data/api-token`, so it needs the engine on 8765 with that token; it fails, not skips, if the engine refuses the token)
-- Evaluation: `backend/.venv/bin/python -m unittest discover -s evaluation/tests` (81 OK)
+- Evaluation: `backend/.venv/bin/python -m unittest discover -s evaluation/tests` (86 OK)
 - Opt-in real-audio WER: `STT_STUDIO_REAL_WHISPER=1 backend/.venv/bin/python -m pytest -q backend/tests/test_real_wer.py` (add `STT_STUDIO_REAL_HOSTED=1` for the hosted pair, which uses the FreeRouter key)
 - Gateway contract: `/Users/liamle/Downloads/projects/free-router/docs/API_CONTRACTS.md`, section "Audio speech and transcription"

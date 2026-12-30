@@ -13,7 +13,7 @@ The goal is **active and not complete**.
 ## 1. Agent can do now (in this order)
 
 ### N7. Measurements never taken
-- Speed and memory per local model (noted as remaining in ADR 0071's work).
+- Speed and memory per local model: run `backend/.venv/bin/python -m evaluation.speed_memory` when the Mac is idle (it refuses when busy). Not measured on 2026-12-30: load average was 32 on 15 cores from other projects.
 - The default NIM model against the one it replaced (ADR 0070 has checks, no benchmark).
 
 ### N8. Accuracy: batched cause and sequential content loss
