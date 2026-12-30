@@ -1,16 +1,22 @@
 # Takeover: STT-Studio open work
 
-_Written: 2026-12-30. Read `handoff.md` first. Only open work is listed; finished items are in the ADRs and in git history._
+_Written: 2026-12-31. Read `handoff.md` first. Only open work is listed; finished items are in the ADRs and in git history._
 
 The goal is **active and not complete**.
 
 ## 0. Before you start
 
-1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`. After each push check CI with `gh run list -L 3`.
+1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`. After each push check CI with `gh run list -L 3` and `gh run watch`.
 2. Gate commands are in `docs/TODO.md`, run from the repo root. Expected figures are in `handoff.md` section 2.
 3. Rules: failing test first; one ADR per decision (next number **0083**); journal each loop stage; no attribution trailers; never force-push; ask before restarting an engine or changing what the live app serves.
 
 ## 1. Agent can do now (in this order)
+
+### First: restart the engines (ask the user first)
+Changes after 22:38 on 2026-12-30 are not live (list in `handoff.md` section 2).
+1. Check no job is active on both: `python3 scripts/stt_cli.py status` (`STT_STUDIO_URL`, `WHISPER_DATA_DIR` select the engine).
+2. 8765: `launchctl kickstart -k gui/$(id -u)/com.sttstudio.server`.
+3. 8766: kill its pid and relaunch detached (Python `Popen(start_new_session=True)`) with `WHISPER_DATA_DIR=/tmp/stt-studio-verify WHISPER_UI_DIR=frontend/dist`, `--timeout-graceful-shutdown 5`, log `/tmp/verify-8766.log`.
 
 ### N7. Measurements never taken
 - Speed and memory per local model: run `backend/.venv/bin/python -m evaluation.speed_memory` when the Mac is idle (it refuses when busy). Not measured on 2026-12-30: load average was 32 on 15 cores from other projects.
@@ -23,7 +29,7 @@ The goal is **active and not complete**.
 
 ### N9. Gaps in the goal's own requirements
 - The API audit is a route-to-docs drift test. (Architecture audit done 2026-12-30, ADR 0077 addenda; decoding research in ADR 0082.)
-- Dependency lock leaves dev tools and `httpx` unpinned (ADR 0068).
+- Dependency lock leaves dev tools and `httpx` unpinned (ADR 0068). The local venv has `httpx` 0.28.1 although `backend/requirements-dev.txt` asks for `>=0.29.0`.
 - Token panel has no Settings page; `docs/TODO.md` item 12.
 
 ## 2. Needs the user
@@ -35,7 +41,7 @@ The goal is **active and not complete**.
 | F1 | Live meeting join | A real Meet, Teams or Zoom call with consent | Manual check in `docs/TODO.md` |
 | F2 | Speaker recognition on real voices | Two or three real speakers. Synthetic pairs sometimes merge | Threshold and limits in an ADR |
 | F3 | Overlapping speech | F2's recordings (`backend/diarization.py`) | Number recorded |
-| F5 | Safari, Firefox, physical microphone, official `openai` client on `/v1`, client disconnect on `/v1` | Hardware and browsers; the last two may be testable by an agent | Each marked tested or dropped |
+| F5 | Safari, Firefox, physical microphone, official `openai` client on `/v1`, client disconnect during a running `/v1` request (a queued one is tested) | Hardware and browsers; the last two may be testable by an agent | Each marked tested or dropped |
 | Q3 | Conditioning default | A second recording with a human-checked reference | Decision in ADR 0076 |
 | Q2 | Realistic hint gain | A hint list written without seeing the answers | Number recorded |
 | New FreeRouter models | Any further integration | Confirm key and model first | ADR |

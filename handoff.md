@@ -1,8 +1,8 @@
-# Handoff: STT-Studio audit and refinement, session of 2026-12-29 to 2026-12-30
+# Handoff: STT-Studio audit and refinement, session of 2026-12-29 to 2026-12-31
 
-_Written: 2026-12-30. Focus for next session: general continuation (agent-doable gaps first, then items that need the user)._
+_Written: 2026-12-31. Focus for next session: general continuation (agent-doable gaps first, then items that need the user)._
 
-**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is **active and not complete**. The running app was rebuilt and restarted on 2026-12-30 at 21:44. Read `takeover.md` and start with N7.
+**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is **active and not complete**. The engines were last restarted 2026-12-30 at 22:38, so later changes are **not live**. Read `takeover.md` section 1.
 
 ## 1. Goal & Scope
 
@@ -17,7 +17,7 @@ _Written: 2026-12-30. Focus for next session: general continuation (agent-doable
 
 ## 2. Current State & Changes Made
 
-**Git:** `main`, equal to `origin/main`. Last code commit `1873f0e`; `606603c` after it is docs only. The commit that adds this file is on top.
+**Git:** `main`, equal to `origin/main`. Last code commit `86b03ce`; later commits are docs only.
 
 **Done, each pushed** (details in the ADR named):
 
@@ -28,7 +28,11 @@ _Written: 2026-12-30. Focus for next session: general continuation (agent-doable
 | AI modes | Chat-level audit on synthetic transcripts; dead default model replaced | ADR 0070 |
 | Accuracy, synthetic | Ten-clip speech set, vocabulary hint, long recordings | ADR 0071 to 0075 |
 | Accuracy, real 20-minute recording | Sequential beats batched; warning on the batched option; fillers-ignored score | ADR 0076 |
-| Job queue | Submissions queue instead of 429; cap default 10 | ADR 0077, `927035f` |
+| Job queue | Submissions queue instead of 429; cap default 10. A later audit reproduced six defects, all fixed; long polls no longer occupy worker threads | ADR 0077 and addenda, `78c5a2e`, `ee49f82` |
+| Hosted cuts | Pieces end in a quiet stretch so a word is not split | ADR 0081, `4b7b1a8` |
+| Damaged recordings | Word and Markdown exports say so | `86b03ce` |
+| Research | Long-form decoding sources; prompt reset changes nothing (small 11.5%, turbo 8.3%) | ADR 0082 |
+| Speed and memory | Harness written, never completed a run (machine busy) | `441600c` |
 | Speaker labels on MLX | Refusal kept | ADR 0078 |
 | Hosted language | ElevenLabs has a choice; Fish does not | ADR 0079, `1873f0e` |
 | Hosted cost line | Not added | ADR 0080 |
@@ -38,19 +42,19 @@ _Written: 2026-12-30. Focus for next session: general continuation (agent-doable
 
 | Gate | Result | Run on |
 |---|---|---|
-| Backend `pytest -q backend/tests` | 979 passed, 24 skipped (opt-in real-audio tests) | 2026-12-30, export notes |
-| Playwright, `--workers=4` | 308 passed | `1873f0e` |
-| Evaluation unit tests | 87 OK | 2026-12-30, this commit |
-| GitHub CI (backend tests on Linux, frontend build and browser tests) | success; had failed on every push from 2026-12-29 until this fix | 2026-12-30, [run](https://github.com/Lelekhoa1812/stt-studio/actions/runs/52736422935) |
-| pyflakes (command in `docs/TODO.md`) | 0 findings | `606603c` |
-| `tsc` app and test configs; `vite build` (temp out dir) | pass | `606603c` |
+| Backend `pytest -q backend/tests` | 979 passed, 24 skipped (opt-in real-audio tests) | `86b03ce` |
+| Evaluation unit tests | 87 OK | 2026-12-30 |
+| GitHub CI (Linux backend tests, frontend build, typecheck, Playwright) | success | `86b03ce`; check the newest run with `gh run list -L 3` |
+| pyflakes (command in `docs/TODO.md`, plus `evaluation/*.py`) | 0 findings | `28101b9` |
+| Playwright locally, `--workers=4` | 308 passed; no `frontend/src` change since | `1873f0e` |
 
-**Services on this Mac (engines restarted 2026-12-30, 22:38, with the user's go-ahead):**
+**Services on this Mac:**
 
-- `127.0.0.1:8765`: login service `com.sttstudio.server` on the real `data/`.
-- `127.0.0.1:8766`: verification engine, `WHISPER_DATA_DIR=/tmp/stt-studio-verify`, log `/tmp/verify-8766.log`.
-- `127.0.0.1:3301`: FreeRouter gateway (Node), from `/Users/liamle/Downloads/projects/free-router` (not restarted).
-- `frontend/dist` rebuilt at the same time. A web batch of two files waited behind a running job on 8766 and finished, with no page or API errors.
+- `127.0.0.1:8765`: login service `com.sttstudio.server` on the real `data/`. Started 2026-12-30 22:38.
+- `127.0.0.1:8766`: verification engine, `WHISPER_DATA_DIR=/tmp/stt-studio-verify`, log `/tmp/verify-8766.log`. Started 22:38.
+- `127.0.0.1:3301`: FreeRouter gateway (Node), from `/Users/liamle/Downloads/projects/free-router`. Listening; not restarted.
+- Not live on 8765 or 8766: ADR 0081 cuts, long-poll, CLI full-queue wait, kept-recording lock fix, export damage notes. `frontend/dist` is current.
+- `/api/health` now needs the API token; check jobs with `python3 scripts/stt_cli.py status`.
 
 ## 3. Key Decisions & Rationale
 
@@ -65,7 +69,11 @@ All were chosen by the user unless marked.
 
 ## 4. Failed Attempts & Gotchas
 
-- **Correction to earlier chat reports:** they said everything not needing the user was done. That is not so. See the open N items in `takeover.md`.
+- **Correction to earlier chat reports:** they said everything not needing the user was done, and reported gates from local runs while GitHub CI was failing. Check CI after every push.
+- New `/v1` tests must not depend on downloaded models; reproduce CI with `WHISPER_MODEL_CACHE=/tmp/empty-models`.
+- Cutting hosted audio at voice-detector pauses failed on fluent synthetic speech; the quietest-window cut replaced it (ADR 0081).
+- A speed run under load gave implausible times; the harness now refuses above load cores/3.
+- Prompt reset 0 does not change accuracy (ADR 0082). Do not retest.
 - Batched deletions: batch size 1 and default VAD give identical output. `without_timestamps` explains only part. Do not retest these.
 - Conditioning off looked worse for turbo until fillers were excluded. Judge accuracy with `score_model(..., ignore_fillers=True)`.
 - A timing-based coverage re-decode cannot see the drop: the lost words sit inside a normally timed segment.
@@ -86,7 +94,7 @@ Definition of done: every item in `takeover.md` is done with evidence or dropped
 
 ## 6. Relevant Files & Skills
 
-- Inspect first: `takeover.md`, `docs/TODO.md`, `docs/adr/0076-*.md`, `docs/adr/0077-*.md`, `backend/app.py` (`start_job`).
+- Inspect first: `takeover.md`, `docs/TODO.md`, `docs/adr/0076-*.md`, `docs/adr/0077-*.md`, `docs/adr/0082-*.md`, `backend/app.py` (`start_job`).
 - Accuracy harness: `evaluation/speech_set.py`, `evaluation/wer.py`. Private outputs and diagnostic scripts: `.local/speech-set/private/`.
 - Journals: `.goal-loop/quality-2026-12-30-budget14.jsonl` (budget spent) and `-budget15.jsonl` (stopped for a user decision). A new loop needs a new journal.
 - Older close-out: `handoff-2026-12-24.md`. Earlier versions of this file are in git history.
