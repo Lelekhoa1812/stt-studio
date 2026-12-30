@@ -192,20 +192,26 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
         return {"jobs": summaries, "total": total, "limit": limit, "offset": offset}
 
     @api.get("/api/jobs/{job_id}")
-    def get_job(job_id: str, wait: float = Query(0, ge=0, le=60)):
+    async def get_job(job_id: str, wait: float = Query(0, ge=0, le=60)):
         """Return the job. With ?wait=N, hold the request until the job finishes or N seconds pass."""
-        deadline = time.monotonic() + wait
-        while True:
+
+        def read() -> dict:
             with api.state.jobs_lock:
                 job = deps.find_job(job_id)
                 if job is None:
                     raise HTTPException(404, "Job not found")
                 snapshot = job.as_dict()
                 snapshot["ai_running"] = sorted(mode for flight_id, mode in api.state.ai_in_flight if flight_id == job_id)
+            return snapshot
+
+        # The wait happens on the event loop. Sleeping in a worker thread let enough waiters stall every other request.
+        deadline = time.monotonic() + wait
+        while True:
+            snapshot = await asyncio.to_thread(read)
             remaining = deadline - time.monotonic()
             if snapshot["status"] in deps.terminal_statuses or remaining <= 0:
                 return snapshot
-            time.sleep(min(0.25, remaining))
+            await asyncio.sleep(min(0.25, remaining))
 
     @api.delete("/api/jobs/{job_id}")
     def delete_job(job_id: str):

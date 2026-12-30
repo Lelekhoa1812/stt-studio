@@ -592,7 +592,18 @@ def submit_batch(items: list[WorkItem], args, deadline: float) -> dict:
             # 429 means the queue is full or a live caption is running. Wait instead of failing.
             if exc.status != 429 or time.monotonic() >= deadline:
                 raise
-            time.sleep(3)
+            _wait_for_room(len(items), deadline)
+
+
+def _wait_for_room(new_jobs: int, deadline: float) -> None:
+    """Wait until the queue can take `new_jobs`. The server only refuses after receiving the whole body, so asking
+    first saves sending a large batch again and again."""
+    cap = get_json("/api/capabilities")["limits"]["max_active_jobs"]
+    while True:
+        time.sleep(3)
+        active = get_json("/api/health")["active_jobs"]
+        if active == 0 or active + new_jobs <= cap or time.monotonic() >= deadline:
+            return
 
 
 def wait_for_batch(batch_id: str, total: int, deadline: float, quiet: bool,

@@ -5,6 +5,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import uvicorn
 
@@ -189,3 +190,77 @@ def test_startup_sweep_leaves_the_queued_upload_of_another_running_server(monkey
         os.utime(path, (then, then))
     engine._sweep_stale_temp_files()
     assert waiting.exists() and not forgotten.exists()
+
+
+def test_many_long_polls_do_not_stall_other_requests(monkeypatch):
+    mock_audio_tools(monkeypatch)
+    monkeypatch.setenv("WHISPER_UI_DIR", "")
+    model = GatedModel()
+    api = create_app(ModelManager(lambda *_: model))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(api, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    auth = {"Authorization": f"Bearer {api_token.load_or_create(job_store._data_dir())}"}
+    try:
+        deadline = time.monotonic() + 5
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        job_id = httpx.post(f"{base}/api/jobs", files={"file": ("a.wav", b"sound")}, headers=auth).json()["id"]
+        assert model.started.wait(5)
+        waiters = [threading.Thread(target=lambda: httpx.get(f"{base}/api/jobs/{job_id}?wait=8", headers=auth, timeout=30),
+                                    daemon=True) for _ in range(60)]  # more than the server's 40 worker threads
+        for waiter in waiters:
+            waiter.start()
+        time.sleep(1)
+        began = time.monotonic()
+        assert httpx.get(f"{base}/api/jobs", headers=auth, timeout=30).status_code == 200
+        assert time.monotonic() - began < 3
+    finally:
+        model.release.set()
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+@pytest.mark.parametrize("delete_meanwhile", [False, True])
+def test_keeping_a_large_recording_does_not_hold_up_the_rest_of_the_api(monkeypatch, delete_meanwhile):
+    mock_audio_tools(monkeypatch)
+    model = GatedModel()
+    with _client(monkeypatch, model) as client:
+        assert client.post("/api/jobs", files={"file": ("a.wav", b"sound")}).status_code == 202
+        assert model.started.wait(5)
+        audio = client.app.state.audio
+        real_keep, moving, finish = audio.keep, threading.Event(), threading.Event()
+
+        def slow_keep(job_id, source):
+            moving.set()
+            assert finish.wait(10)
+            return real_keep(job_id, source)
+
+        monkeypatch.setattr(audio, "keep", slow_keep)
+        submitted = threading.Thread(target=client.post, args=("/api/jobs",),
+                                     kwargs={"files": {"file": ("b.wav", b"sound")}, "data": {"keep_audio": "true"}})
+        submitted.start()
+        try:
+            assert moving.wait(5)
+            listed = []
+            reader = threading.Thread(target=lambda: listed.append(client.get("/api/jobs").json()["jobs"]), daemon=True)
+            reader.start()
+            reader.join(3)
+            assert listed, "the job list waited for the recording to be moved"
+            waiting = next(job["id"] for job in listed[0] if job["filename"] == "b.wav")
+            if delete_meanwhile:
+                assert client.post(f"/api/jobs/{waiting}/cancel").status_code == 200
+                assert client.delete(f"/api/jobs/{waiting}").status_code in (200, 204)
+        finally:
+            finish.set()
+            submitted.join(10)
+        if delete_meanwhile:
+            assert not list(audio.root.glob(f"{waiting}*"))
+        else:
+            assert client.app.state.store.load_job(waiting).audio_file
+            assert list(audio.root.glob(f"{waiting}*"))
+        model.release.set()

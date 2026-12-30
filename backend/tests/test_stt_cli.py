@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import uvicorn
@@ -752,3 +753,27 @@ def test_files_finished_in_a_group_are_written_when_the_server_stops(server, tmp
     assert cli.main(["transcribe", *files, "--model", "tiny", "--output-dir", str(out)]) == 1
     assert sorted(path.name for path in out.iterdir()) == ["a.txt", "b.txt"]
     assert "c.wav" in capsys.readouterr().err
+
+
+def test_a_refused_batch_is_not_uploaded_again_until_the_queue_has_room(monkeypatch, tmp_path):
+    cli = _load_cli()
+    uploads, health = [], [{"active_jobs": 10}, {"active_jobs": 10}, {"active_jobs": 9}, {"active_jobs": 8}]
+
+    def call(method, path, **kwargs):
+        uploads.append(path)
+        if len(uploads) == 1:
+            raise cli.CliError("At most 10 transcription job(s) may be active", status=429)
+        return b'{"id": "batch"}'
+
+    def get_json(path, params=None):
+        if path == "/api/health":
+            return health.pop(0) if len(health) > 1 else health[0]
+        return {"limits": {"max_active_jobs": 10}}
+
+    monkeypatch.setattr(cli, "call", call)
+    monkeypatch.setattr(cli, "get_json", get_json)
+    monkeypatch.setattr(cli, "_model_fields", lambda args: {})
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    items = [SimpleNamespace(path=tmp_path / "a.wav", upload_name="a.wav")] * 2
+    assert cli.submit_batch(items, None, cli.time.monotonic() + 60) == {"id": "batch"}
+    assert len(uploads) == 2 and health == [{"active_jobs": 8}]

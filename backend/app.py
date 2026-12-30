@@ -464,9 +464,17 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         """Keep the recording of a job that has not had its turn yet."""
         with api.state.jobs_lock:
             job = find_job(job_id)
-            if job is not None and path.is_file():  # it may have been deleted since
-                keep_recording(job, path)
-                save_with_retry(job)
+        if job is None or not path.is_file():  # it may have been deleted since
+            return
+        # Moved outside the lock: onto another disk this is a long copy, and every request and save needs the lock.
+        keep_recording(job, path)
+        with api.state.jobs_lock:
+            current = find_job(job_id)
+            if current is None:  # deleted while the file was moving
+                api.state.audio.delete(job.audio_file)
+                return
+            current.audio_file = job.audio_file
+            save_with_retry(current)
 
     def run_job(job: Job, path: Path):
         outcome: tuple[str, str | None, float | None] = ("failed", "Transcription did not finish", None)

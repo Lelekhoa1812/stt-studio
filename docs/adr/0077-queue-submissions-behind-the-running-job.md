@@ -56,3 +56,8 @@ Addendum 2026-12-30 (architecture audit, each reproduced and then covered by a t
 - `/v1` `verbose_json` carries the same warnings as a saved job, including a damaged recording; MCP `get_transcript`
   reports damage too.
 - The startup sweep leaves another running server's temporary files for up to a day, not an hour.
+
+Addendum 2026-12-30 (second round, each reproduced first):
+- `GET /api/jobs/{id}?wait=` now waits on the event loop. Sixty waiters stalled an ordinary request for seven seconds.
+- A refused CLI batch is not sent again until `/api/health` shows room; the server can only refuse after receiving it.
+- A kept recording is moved outside the jobs lock, so a long copy does not stall the API.

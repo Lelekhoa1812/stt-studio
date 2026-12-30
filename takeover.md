@@ -27,9 +27,6 @@ The goal is **active and not complete**.
 - Token panel has no Settings page; `docs/TODO.md` item 12.
 
 ### N10. From the 2026-12-30 architecture audit (read from code, not reproduced)
-- The CLI re-uploads a whole batch every 3 s while refused, because the server refuses only after receiving the body.
-- The jobs lock is held while a kept recording is moved; on another disk that is a long copy.
-- `GET /api/jobs/{id}?wait=` sleeps in a server thread; many waiters could use up the thread pool.
 - Exports carry no note when the recording was damaged.
 
 ## 2. Needs the user
