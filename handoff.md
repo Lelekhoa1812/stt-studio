@@ -2,7 +2,7 @@
 
 _Written: 2026-12-30. Focus for next session: general continuation (agent-doable gaps first, then items that need the user)._
 
-**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is **active and not complete**. The running app is older than the code. Read `takeover.md` and start with N4 (ask the user first) and N5.
+**Start here:** the goal ("continuously audit and refine STT-Studio to excellent quality, zero measurable gaps") is **active and not complete**. The running app was rebuilt and restarted on 2026-12-30 at 21:44. Read `takeover.md` and start with N7.
 
 ## 1. Goal & Scope
 
@@ -44,12 +44,12 @@ _Written: 2026-12-30. Focus for next session: general continuation (agent-doable
 | pyflakes (command in `docs/TODO.md`) | 0 findings | `606603c` |
 | `tsc` app and test configs; `vite build` (temp out dir) | pass | `606603c` |
 
-**Services on this Mac (checked 2026-12-30, about 21:30):**
+**Services on this Mac (restarted 2026-12-30, 21:44, with the user's go-ahead):**
 
-- `127.0.0.1:8765`: login service on the real `data/`. Process started 2026-12-29 22:56, so it runs **older backend code** (no queue, no ElevenLabs language).
-- `127.0.0.1:8766`: verification engine, started 2026-12-29 22:59, also older. Token file `/tmp/stt-studio-verify/api-token` (not checked).
-- `127.0.0.1:3301`: FreeRouter gateway (Node), from `/Users/liamle/Downloads/projects/free-router`.
-- `frontend/dist` was built 2026-12-29 22:13. It **lacks the batched warning** the user chose. It was not rebuilt, because 8765 serves it.
+- `127.0.0.1:8765`: login service `com.sttstudio.server` on the real `data/`.
+- `127.0.0.1:8766`: verification engine, `WHISPER_DATA_DIR=/tmp/stt-studio-verify`, log `/tmp/verify-8766.log`.
+- `127.0.0.1:3301`: FreeRouter gateway (Node), from `/Users/liamle/Downloads/projects/free-router` (not restarted).
+- `frontend/dist` rebuilt at the same time. A web batch of two files waited behind a running job on 8766 and finished, with no page or API errors.
 
 ## 3. Key Decisions & Rationale
 
@@ -64,7 +64,7 @@ All were chosen by the user unless marked.
 
 ## 4. Failed Attempts & Gotchas
 
-- **Correction to earlier chat reports:** they said everything not needing the user was done. That is not so. See `takeover.md` N1 to N9.
+- **Correction to earlier chat reports:** they said everything not needing the user was done. That is not so. See the open N items in `takeover.md`.
 - Batched deletions: batch size 1 and default VAD give identical output. `without_timestamps` explains only part. Do not retest these.
 - Conditioning off looked worse for turbo until fillers were excluded. Judge accuracy with `score_model(..., ignore_fillers=True)`.
 - A timing-based coverage re-decode cannot see the drop: the lost words sit inside a normally timed segment.
@@ -78,9 +78,8 @@ All were chosen by the user unless marked.
 
 ## 5. Next Steps
 
-1. `takeover.md` N4: ask the user, then rebuild `frontend/dist` and restart the engines.
-2. N5: check the queue with web batches.
-3. Then N7 to N9, then ask about the items that need the user.
+1. `takeover.md` N7 to N9.
+2. Then ask about the items that need the user.
 
 Definition of done: every item in `takeover.md` is done with evidence or dropped by the user, gates pass on the final commit, and the user confirms.
 

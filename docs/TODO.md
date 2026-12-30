@@ -40,7 +40,7 @@ owns the next step. An item moves to Done only when the evidence named in its li
 | 6 | Continuous-refine-loop | `budget14` is spent and `budget15` stopped for a user decision | Open a new journal with the user's approval |
 | 7 | Hosted timestamps | The gateway returns text only, so rows are one per 100-second piece | Open until the gateway adds segments, which the contract does not promise |
 | 10 | Resource limits at startup (S5, second half) | Decided by the user: no new limit; the existing disk check before decoding stays. Closed unless the user reopens it | None |
-| 11 | Engine tokens and age | 8765 uses `data/api-token`; 8766 used `/tmp/stt-studio-verify/api-token`. Both engines and `frontend/dist` predate the 2026-12-30 changes | See `takeover.md` N4 |
+| 11 | Engine tokens and age | 8765 uses `data/api-token`; 8766 used `/tmp/stt-studio-verify/api-token`. Both engines restarted and `frontend/dist` rebuilt on 2026-12-30 at 21:44 | None |
 | 12 | Token limits (S1 follow-up) | A local process as the same user can read `api-token`; rotation is manual; the token panel sits in the "Vocabulary and models" column | Agent or user: decide if a Settings page is wanted |
 
 ## Verification gates (last run)

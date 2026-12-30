@@ -12,15 +12,6 @@ The goal is **active and not complete**.
 
 ## 1. Agent can do now (in this order)
 
-### N4. Live app is older than the code (needs the user's go-ahead)
-- `frontend/dist` (2026-12-29 22:13) lacks the batched warning. Engines on 8765 and 8766 started 2026-12-29 and lack the queue and ElevenLabs language.
-- Start: confirm no job is running, then `cd frontend && npm run build`, `launchctl kickstart -k gui/$UID/com.sttstudio.server`, restart 8766 by hand.
-- Done: the served page shows the warning; a second submission to 8765 returns 202. Check `~/Library/Logs/stt-studio/server.log` for the FFmpeg and package-lock lines.
-
-### N5. Queue behaviour not checked end to end
-- Unverified: web batch upload while another job runs. (The watch folder's queued-timeout case is fixed and tested; ADR 0077 addendum.)
-- Start: one test each. Done: behaviour recorded, defects fixed.
-
 ### N7. Measurements never taken
 - Speed and memory per local model (noted as remaining in ADR 0071's work).
 - The default NIM model against the one it replaced (ADR 0070 has checks, no benchmark).
