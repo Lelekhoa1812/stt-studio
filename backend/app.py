@@ -38,7 +38,7 @@ from backend.request_checks import (LIVE_CAPTION_BUSY, MAX_INITIAL_PROMPT_CHARS,
                                     _check_initial_prompt, _accept_controls, _require_diarization, _run_diarization,
                                     _spoken_language, _validate_model_settings, live_caption_running)
 from backend.uploads import (_store_upload, _LIVE_UPLOADS, _LIVE_UPLOADS_LOCK, _track_upload, _untrack_upload,
-                             _sweep_stale_temp_files)
+                             _sweep_stale_temp_files, unkept_name)
 from backend.middleware import LocalAndBoundedUploadMiddleware
 from backend.transcription_routes import TranscriptionDeps, register_transcription_routes  # noqa: F401
 from backend.model_routes import ModelDeps, register_model_routes  # noqa: F401
@@ -358,7 +358,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         if job.audio_file and path == api.state.audio.locate(job.audio_file):
             return  # this is the kept recording itself
         if job.keep_audio and not job.audio_file and path.is_file():
-            left = path.with_name(unkept_name(job, path))
+            left = path.with_name(unkept_name(job.id, path.suffix))
             try:
                 path.rename(left)
                 logger.warning("The recording of job %s could not be kept; the upload is at %s", job.id, left)
@@ -366,9 +366,6 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 logger.exception("Could not set aside the upload of job %s; it is at %s", job.id, path)
             return
         path.unlink(missing_ok=True)
-
-    def unkept_name(job: Job, path: Path) -> str:
-        return f"stt-unkept-{job.id}{path.suffix}"
 
     def queue_when_downloaded(job: Job, path: Path) -> None:
         try:
@@ -560,7 +557,7 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
                 if job.keep_audio and not job.audio_file:
                     info = {**info, "audio": {"kept": False, "reason": (
                         "The recording could not be saved; check disk space. The upload is still in the system "
-                        f"temporary folder as {unkept_name(job, path)}; copy it somewhere safe soon.")}}
+                        f"temporary folder as {unkept_name(job.id, path.suffix)}; copy it somewhere safe soon.")}}
                 if job.runtime == "faster-whisper" and job.control.batched:
                     info = {**info, "batched": True}
                 warnings = transcript_checks.quality_warnings(

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import glob
+import logging
 import os
 import re
 import shutil
@@ -14,6 +16,8 @@ from pathlib import Path
 from fastapi import HTTPException, UploadFile
 
 from backend.live_config import live
+
+logger = logging.getLogger(__name__)
 
 
 # Text files that tell ffmpeg to open other files. Decoding one could read any recording on this Mac.
@@ -169,6 +173,22 @@ def _owner_is_gone(path: Path) -> bool:
     except OSError:
         return False
     return False
+
+
+def unkept_name(job_id: str, suffix: str) -> str:
+    """The temporary-folder name of an upload that could not be kept (ADR 0087). The startup sweep does not match it."""
+    return f"stt-unkept-{job_id}{suffix}"
+
+
+def delete_unkept(*job_ids: str) -> None:
+    """Remove the set-aside uploads of deleted jobs, so deleting a job deletes its recording."""
+    root = Path(tempfile.gettempdir())
+    for job_id in job_ids:
+        for path in root.glob(unkept_name(glob.escape(job_id), ".*")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not delete %s", path, exc_info=True)
 
 
 def _sweep_stale_temp_files(max_age_seconds: float = 3600) -> None:

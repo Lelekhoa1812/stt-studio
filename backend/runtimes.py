@@ -64,6 +64,11 @@ class _TimelineControl:
         # A part-relative end would make progress fall back to 0 when the next part starts.
         self._control.report(shifted, self._total_duration)
 
+    def finish_part(self) -> None:
+        # A hosted adapter sends one part in smaller pieces and saves the partial transcript after each.
+        if self._control is not None:
+            self._control.finish_part()
+
     @property
     def cancelled(self) -> bool:
         return self._control is not None and self._control.cancelled

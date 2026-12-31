@@ -282,3 +282,20 @@ def test_cancelling_after_a_piece_keeps_that_piece_and_marks_its_part_finished()
     assert len(gateway.calls) == 1
     assert [row["text"] for row in reported] == ["one."]
     assert parts == [True]
+
+
+def test_a_hosted_adapter_works_on_one_part_of_a_long_recording():
+    import numpy as np
+
+    from backend.cloud_speech import MODELS, FreeRouterSpeechAdapter
+    from backend.job_store import JobControl
+    from backend.runtimes import _TimelineControl
+
+    control, saved = JobControl(), []
+    control.on_part = lambda: saved.append("part")
+    adapter = FreeRouterSpeechAdapter(post=lambda *a: {"text": "hello there"}, key=lambda: "k")
+    rows, _meta = adapter.transcribe(adapter.load(MODELS[0], "int8"), np.zeros(32000, dtype=np.float32), language=None,
+                                     beam_size=5, vad_filter=True, initial_prompt=None,
+                                     control=_TimelineControl(control, 100.0, 200.0))
+    assert [row["text"] for row in rows] == ["hello there"]
+    assert saved == ["part"]

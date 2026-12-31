@@ -5,6 +5,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+import pytest
+
 from backend import app as app_module
 from backend.audio_store import AudioStore
 from test_api import mock_audio_tools
@@ -90,3 +92,28 @@ def test_an_upload_that_could_not_be_kept_is_left_on_disk(monkeypatch, data_dir,
     left = Path(tmp_path) / f"stt-unkept-{job_id}.wav"
     assert left.read_bytes() == b"precious"
     assert job["info"]["audio"]["kept"] is False and left.name in job["info"]["audio"]["reason"]
+
+
+@pytest.mark.parametrize("delete", [
+    lambda client, job_id, batch_id: client.delete(f"/api/jobs/{job_id}"),
+    lambda client, job_id, batch_id: client.post("/api/jobs/delete", json={"ids": [job_id]}),
+    lambda client, job_id, batch_id: client.delete(f"/api/batches/{batch_id}"),
+], ids=["one job", "several jobs", "batch"])
+def test_deleting_a_job_also_deletes_the_copy_that_could_not_be_kept(monkeypatch, data_dir, tmp_path, delete):
+    mock_audio_tools(monkeypatch)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    def full(self, job_id, source):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(AudioStore, "keep", full)
+    with _client() as client:
+        batch = client.post("/api/batches", files=[("files", ("talk.wav", io.BytesIO(b"precious"), "audio/wav"))],
+                            data={"model": "tiny", "keep_audio": "true"}).json()
+        job_id = batch["job_ids"][0] if "job_ids" in batch else batch["jobs"][0]["id"]
+        _finish(client, job_id)
+        left = Path(tmp_path) / f"stt-unkept-{job_id}.wav"
+        assert left.exists()
+        response = delete(client, job_id, batch["id"])
+        assert response.status_code == 200, response.text
+    assert not left.exists()

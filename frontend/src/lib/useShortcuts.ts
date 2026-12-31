@@ -8,10 +8,12 @@ import type { TranscriptSearch } from '@/lib/useTranscriptSearch'
 type Context = {
   docs: Documents; search: TranscriptSearch; selection: ReturnType<typeof useActiveSegment>; player: ReturnType<typeof usePlayer>; control: RunControl
   onHelp: () => void
+  /** Set while the app is hidden, so keys cannot act on what nobody can see. */
+  disabled: boolean
 }
 
 /** The app's keyboard shortcuts. */
-export function useShortcuts({ docs, search, selection, player, control, onHelp }: Context) {
+export function useShortcuts({ docs, search, selection, player, control, onHelp, disabled }: Context) {
   const { panelSegments, transcript, historyOpen } = docs
   const { query, setQuery, searchRef, filtered } = search
   const { activeSegmentId, setActiveSegmentId } = selection
@@ -25,6 +27,7 @@ export function useShortcuts({ docs, search, selection, player, control, onHelp 
     setActiveSegmentId(filtered[next].id); player.seek(filtered[next].start)
   }
   const handleKey = (e: globalThis.KeyboardEvent) => {
+    if (disabled) return
     const target = e.target as HTMLElement
     const command = e.metaKey || e.ctrlKey
     // Cmd/Ctrl+F jumps to the transcript search from anywhere in the app, except dialogs.

@@ -20,6 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from backend import exporters
 from backend.downloads import download_response
 from backend.request_checks import LIVE_CAPTION_BUSY, _use_batched, _use_mark_unsure, live_caption_running
+from backend.uploads import delete_unkept
 
 MAX_OFFSET = 2**53  # larger values do not fit a database integer
 
@@ -227,6 +228,7 @@ def register_transcription_routes(api: FastAPI, deps: TranscriptionDeps) -> None
             kept = api.state.store.delete_job(job_id)
             api.state.jobs.pop(job_id, None)
         api.state.audio.delete(kept)
+        delete_unkept(job_id)
         api.state.store.reclaim()
         return {"id": job_id, "deleted": True}
 

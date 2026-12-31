@@ -22,6 +22,7 @@ import { VocabularyPanel } from '@/components/VocabularyPanel'
 import { WorkspaceDialogs } from '@/components/WorkspaceDialogs'
 import { api } from '@/lib/api'
 import { useApiLocked } from '@/lib/authGate'
+import { DialogsHeld } from '@/components/Modal'
 import { audioPath, prettyError, type Job } from '@/lib/jobs'
 import { modelChoice } from '@/lib/modelChoice'
 import { PROJECT_FILE_EXTENSION } from '@/lib/projectFile'
@@ -74,7 +75,7 @@ export default function App() {
     resetView: () => { search.setQuery(''); selection.setActiveSegmentId(null) },
   })
   const [helpOpen, setHelpOpen] = useState(false), [rerunOpen, setRerunOpen] = useState(false), [reloadKey, setReloadKey] = useState(0)
-  useShortcuts({ docs, search, selection, player, control, onHelp: () => setHelpOpen(true) })
+  useShortcuts({ docs, search, selection, player, control, onHelp: () => setHelpOpen(true), disabled: apiLocked })
   useShowTranscript(running && !historyOpen, historyOpen ? viewed?.id : undefined)
   const { follow, followed } = useFollowJob(docs, messages, () => void engine.refresh())
   const historyRef = useRef(history)
@@ -126,6 +127,7 @@ export default function App() {
 
   return <>
   {apiLocked && <TokenGate onConnected={onTokenConnected}/>}
+  <DialogsHeld.Provider value={apiLocked}>
   <div className="app-shell" hidden={apiLocked}>
     <Sidebar historyOpen={historyOpen} onView={history.showView} health={health} onReconnect={refresh}/>
     <main className="main-area">
@@ -197,5 +199,6 @@ export default function App() {
       onClose={()=>setRerunOpen(false)} onStarted={id=>void rerunStarted(id)}/>
     <ShortcutsDialog open={helpOpen} onClose={()=>setHelpOpen(false)}/>
   </div>
+  </DialogsHeld.Provider>
 </>
 }

@@ -24,6 +24,7 @@ from starlette.background import BackgroundTask
 
 from backend import exporters, folders, vocabulary
 from backend.audio_store import MEDIA_TYPES, STORED_NAME
+from backend.uploads import delete_unkept
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +200,7 @@ def register_history_routes(api: FastAPI, find_job: Callable[[str], Any],
                 api.state.jobs.pop(job_id, None)
                 deleted.append(job_id)
         api.state.audio.delete(*recordings)
+        delete_unkept(*deleted)
         api.state.store.reclaim()
         return {"deleted": deleted, "skipped": skipped}
 

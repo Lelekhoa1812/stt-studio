@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type KeyboardEvent } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, type KeyboardEvent } from 'react'
 import { X } from 'lucide-react'
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
@@ -21,6 +21,10 @@ function keepFocusNear(opener: HTMLElement, home: Element | null) {
   settle()
 }
 
+// True while the app is hidden behind the token prompt. A dialog shown then would be invisible and still block the prompt,
+// so every dialog stays closed until the app is back.
+export const DialogsHeld = createContext(false)
+
 export function Modal({open,title,onClose,children,wide=false}:{open:boolean;title:string;onClose:()=>void;children:React.ReactNode;wide?:boolean}) {
   const ref = useRef<HTMLDialogElement>(null)
   const opener = useRef<{ button: HTMLElement; home: Element | null } | null>(null)
@@ -28,20 +32,21 @@ export function Modal({open,title,onClose,children,wide=false}:{open:boolean;tit
   const id = useId()
   const titleId = `${id}-title`
   const bodyId = `${id}-body`
+  const show = !useContext(DialogsHeld) && open
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return
-    if (open && !dialog.open) {
+    if (show && !dialog.open) {
       const button = document.activeElement
       opener.current = button instanceof HTMLElement && button !== document.body ? { button, home: button.closest('section, dialog') } : null
       dialog.showModal()
       requestAnimationFrame(() => dialog.querySelector<HTMLElement>('[data-autofocus]')?.focus())
-    } else if (!open && dialog.open) {
+    } else if (!show && dialog.open) {
       dialog.close()
       if (opener.current) keepFocusNear(opener.current.button, opener.current.home)
       opener.current = null
     }
-  }, [open])
+  }, [show])
   // Native dialogs do not keep Tab inside themselves, so cycle focus between the first and last control.
   const trapTab = (e: KeyboardEvent<HTMLDialogElement>) => {
     const dialog = ref.current

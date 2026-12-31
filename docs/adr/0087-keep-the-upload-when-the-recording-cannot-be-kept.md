@@ -24,3 +24,8 @@ The file stays until someone removes it or macOS clears its temporary folder, so
 ## Evidence
 
 `backend/tests/test_restart_resume.py::test_an_upload_that_could_not_be_kept_is_left_on_disk`.
+
+## Addendum (2026-12-31)
+
+Deleting the job (one, several, or its batch) also deletes the set-aside upload, so that delete means the same for every
+recording. Chosen by the user. Evidence: `test_deleting_a_job_also_deletes_the_copy_that_could_not_be_kept`.
