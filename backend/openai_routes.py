@@ -261,6 +261,9 @@ def register_openai_routes(api: FastAPI, deps: OpenAIDeps) -> None:
                     bool((catalog_model or {}).get("capabilities", {}).get("approximateTimes")))
                 if job.control.audio_damaged:
                     warnings = [*warnings, {"code": "audio_damaged", "message": audio_timeline.DAMAGED_MESSAGE}]
+                if job.control.silence_fallback:
+                    warnings = [*warnings, {"code": "silence_fallback",
+                                            "message": audio_timeline.SILENCE_FALLBACK_MESSAGE}]
                 if warnings:
                     info = {**info, "warnings": warnings}
                 outcome["result"] = rows, info

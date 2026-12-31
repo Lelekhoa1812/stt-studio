@@ -4,10 +4,18 @@ export const QUICK_REQUEST_MS = 30_000
 // Browser tests set this to a few hundred milliseconds instead of waiting 30 seconds.
 const quickMs = () => Number((window as unknown as { __quickRequestMs?: number }).__quickRequestMs) || QUICK_REQUEST_MS
 
+/** A signal that aborts after `ms`, also in browsers older than AbortSignal.timeout (Safari 16, Firefox 100). */
+export function deadline(ms: number): AbortSignal {
+  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms)
+  const controller = new AbortController()
+  window.setTimeout(() => controller.abort(new DOMException('The request timed out', 'TimeoutError')), ms)
+  return controller.signal
+}
+
 export function withQuickTimeout(init?: RequestInit): RequestInit | undefined {
   const method = (init?.method ?? 'GET').toUpperCase()
   if (init?.signal || !['GET', 'PUT', 'DELETE'].includes(method)) return init
-  return { ...init, signal: AbortSignal.timeout(quickMs()) }
+  return { ...init, signal: deadline(quickMs()) }
 }
 
 export async function fetchQuick(path: string, init?: RequestInit): Promise<Response> {

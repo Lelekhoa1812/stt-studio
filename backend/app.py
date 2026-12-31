@@ -324,7 +324,16 @@ def create_app(manager: ModelManager | None = None) -> FastAPI:
         uploads[job.id] = path
         if job.keep_audio:
             keep_unstarted(job.id, path)  # while it waits, too: a crash must not cost the recording
-        submit_job(job, path)
+        try:
+            submit_job(job, path)
+        except RuntimeError:  # the server began to stop after the upload was accepted
+            if job.keep_audio and job.audio_file:
+                return  # stays queued; the next start runs it
+            discard_upload(job, path)
+            _untrack_upload(path)
+            uploads.pop(job.id, None)
+            finish(job, "failed", INTERRUPTED_MESSAGE)
+            raise HTTPException(503, "The server is shutting down") from None
 
     def submit_job(job: Job, path: Path) -> None:
         if getattr(api.state.models, "needs_download", lambda *_: False)(job.model, job.runtime):

@@ -17,7 +17,7 @@ export function useAi(docs: Documents, { setError, flash }: ReturnType<typeof us
   const aiControllers = useRef(new Map<string, AbortController>())
   // The transcript each AI result was written from, this session only. A result loaded from History has no entry; its saved digest is used.
   const aiSourceRef = useRef(new Map<string, string>())
-  const reconnectStop = useRef(false)
+  const reconnectStop = useRef(new Set<string>())  // keys whose progress polling was cancelled
   useEffect(() => { setAiMode('off'); setAiError(null) }, [shownJob?.id])
   const aiRunningKey = JSON.stringify(Array.isArray(shownJob?.ai_running) ? shownJob.ai_running : [])
   useEffect(() => {
@@ -28,17 +28,17 @@ export function useAi(docs: Documents, { setError, flash }: ReturnType<typeof us
     if (!jobId || !mode || shownJob?.ai_results?.some(item => item.mode === mode)) return
     const key = `${jobId}:${mode}`
     if (aiControllers.current.has(key)) return
-    reconnectStop.current = false
+    reconnectStop.current.delete(key)
     setAiMode(mode)
     setAiBusy(list => list.includes(key) ? list : [...list, key])
     let stopped = false
     const poll = async () => {
-      while (!stopped && !reconnectStop.current) {
+      while (!stopped && !reconnectStop.current.has(key)) {
         await new Promise(resolve => window.setTimeout(resolve, 800))
-        if (stopped || reconnectStop.current) return
+        if (stopped || reconnectStop.current.has(key)) return
         try {
           const next = await api<typeof shownJob & { ai_running?: string[] }>(`/api/jobs/${encodeURIComponent(jobId)}`)
-          if (stopped || reconnectStop.current || !next) return
+          if (stopped || reconnectStop.current.has(key) || !next) return
           updateJob(jobId, prev => ({ ...prev, ...next }))
           const saved = next.ai_results?.some(item => item.mode === mode)
           const still = (next.ai_running ?? []).includes(mode)
@@ -109,7 +109,7 @@ export function useAi(docs: Documents, { setError, flash }: ReturnType<typeof us
     const key = aiKey(jobId, mode)
     const controller = aiControllers.current.get(key)
     if (!controller && !aiBusy.includes(key)) return
-    reconnectStop.current = true
+    reconnectStop.current.add(key)
     void api(`/api/jobs/${encodeURIComponent(jobId)}/ai/cancel`, sendJson('POST', { mode })).catch(() => undefined)
     if (controller) {
       aiControllers.current.delete(key)

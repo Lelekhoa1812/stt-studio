@@ -36,7 +36,7 @@ class SerialWorker:
             task, args = item
             try:
                 task(*args)
-            except Exception:
+            except BaseException:  # this is the only thread; if it ends, every later task waits for ever
                 logger.exception("A background task failed")
 
     def shutdown(self, wait: bool = True, timeout: float | None = None) -> bool:

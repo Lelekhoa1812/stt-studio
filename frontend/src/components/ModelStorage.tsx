@@ -3,6 +3,7 @@ import { Check, HardDrive, ListFilter, LoaderCircle, PackageMinus, Trash2, X } f
 import { Modal } from '@/components/Modal'
 import { readableError } from '@/lib/errors'
 import { fetchQuick } from '../requestTimeout'
+import { deadline } from '@/requestTimeout'
 
 // One row of GET /api/models/cache. sizeBytes is null when the model has no folder on disk.
 export type CacheEntry = { id: string; cached: boolean; sizeBytes: number | null }
@@ -10,6 +11,7 @@ type CatalogModel = { id: string; name?: string }
 type UnloadedModel = { model: string; compute_type: string; runtime: string }
 
 const NOTICE_MS = 6000
+const DELETE_MS = 10 * 60_000  // removing several gigabytes can outlast the quick-request deadline
 
 // Sizes read like the model list: 1.6 GB, 500.0 MB, 512 KB.
 export function fmtModelSize(bytes: number): string {
@@ -71,7 +73,7 @@ export function ModelStorage({ models, online, busy, onChanged }: { models: Cata
     if (!target) return
     setDeleting(true); setDeleteError('')
     try {
-      const result = await request<{ id: string; deleted: boolean; freedBytes: number }>(`/api/models/cache/${modelPath(target.id)}`, { method: 'DELETE' })
+      const result = await request<{ id: string; deleted: boolean; freedBytes: number }>(`/api/models/cache/${modelPath(target.id)}`, { method: 'DELETE', signal: deadline(DELETE_MS) })
       setTarget(null)
       setEntries(current => current.map(entry => entry.id === target.id ? { ...entry, cached: false } : entry))  // before the slower reload
       flash(`Freed ${fmtModelSize(result.freedBytes)}`)

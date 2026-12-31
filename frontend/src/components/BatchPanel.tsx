@@ -87,6 +87,7 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
     if (!batch || batch.done) return
     let cancelled = false, timer = 0, delay = POLL_MS
     const poll = async () => {
+      const before = shown.current
       try {
         // Transcripts can be megabytes, so they are read again only when another file has finished.
         const path = `/api/batches/${encodeURIComponent(batch.id)}`
@@ -102,7 +103,8 @@ export function BatchPanel({ visible, beforeRead, settings, online, disabled, sp
           } catch { /* the text shows on a later poll */ }
         }
         delay = POLL_MS
-        if (!cancelled) { setBatch(next); setError('') }
+        // Cancel or retry may have changed the batch while these reads were out; theirs is the newer state.
+        if (!cancelled && shown.current === before) { setBatch(next); setError('') }
       } catch (e) {
         if (cancelled) return
         if ((e as { status?: number }).status === 404) {
