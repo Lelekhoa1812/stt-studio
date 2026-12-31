@@ -37,11 +37,11 @@ Open items, their state and what each needs from the user are in `takeover.md` (
 
 Run every command from the repository root unless noted. Run the backend suite alone, not in a background chain.
 
-- Backend: `backend/.venv/bin/python -m pytest -q` (994 passed, 24 skipped on 2026-12-31; the skips are opt-in real-audio tests)
+- Backend: `backend/.venv/bin/python -m pytest -q` (997 passed, 24 skipped on 2026-12-31; the skips are opt-in real-audio tests)
 - Lint: `PYTHONPATH=/tmp/pyflakes-lib python3 -m pyflakes backend/*.py backend/tests/*.py scripts/*.py $(git ls-files 'evaluation/*.py')` (0 findings on 2026-12-30: shared fixtures are registered as pytest plugins in `backend/tests/conftest.py`)
 - Frontend typecheck: `cd frontend && ./node_modules/.bin/tsc --noEmit -p .` and `./node_modules/.bin/tsc -p tsconfig.tests.json --noEmit`
 - Frontend build: `cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build`
-- Browser: `cd frontend && ./node_modules/.bin/playwright test -c playwright.config.ts --workers=4` (310 passed, 0 skipped on 2026-12-31; run alone; a dropped dev server on 4173 gives `ERR_CONNECTION_REFUSED`. The live-engine history test reads `data/api-token`, so it needs the engine on 8765 with that token; it fails, not skips, if the engine refuses the token)
-- Evaluation: `backend/.venv/bin/python -m unittest discover -s evaluation/tests` (89 OK)
+- Browser: `cd frontend && ./node_modules/.bin/playwright test -c playwright.config.ts --workers=4` (313 passed, 0 skipped on 2026-12-31; run alone; a dropped dev server on 4173 gives `ERR_CONNECTION_REFUSED`. The live-engine history test reads `data/api-token`, so it needs the engine on 8765 with that token; it fails, not skips, if the engine refuses the token)
+- Evaluation: `backend/.venv/bin/python -m unittest discover -s evaluation/tests` (93 OK)
 - Opt-in real-audio WER: `STT_STUDIO_REAL_WHISPER=1 backend/.venv/bin/python -m pytest -q backend/tests/test_real_wer.py` (add `STT_STUDIO_REAL_HOSTED=1` for the hosted pair, which uses the FreeRouter key)
 - Gateway contract: `/Users/liamle/Downloads/projects/free-router/docs/API_CONTRACTS.md`, section "Audio speech and transcription"

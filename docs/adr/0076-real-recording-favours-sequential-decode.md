@@ -145,3 +145,6 @@ fillers-ignored result. Nothing in the product changed.
 Reproduce the conditioning-off runs with `python -m evaluation.speech_set --real --no-conditioning` (added 2026-12-30). The
 harness counts 471 errors for small with conditioning on, one fewer than the 472 in the table above; the percentage is the
 same.
+
+## Addendum (2026-12-31)
+The conditioning question and the voice detector test are settled in ADR 0090: conditioning stays on.
