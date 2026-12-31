@@ -262,7 +262,7 @@ def hosted_models() -> dict[str, dict[str, Any]]:
     return entries
 
 
-def hint_prompt(model: dict[str, Any]) -> str | None:
+def hint_prompt(model: dict[str, Any], terms: tuple[str, ...] = HINT_TERMS) -> str | None:
     """The prompt the product would send for this model: the saved terms, when the model accepts a prompt."""
     from backend.model_catalog import accepts_prompt
     from backend.request_checks import MAX_INITIAL_PROMPT_CHARS
@@ -271,7 +271,7 @@ def hint_prompt(model: dict[str, Any]) -> str | None:
     options = {"runtime": "faster-whisper"} | model
     if not accepts_prompt(options["model"], options["runtime"]):
         return None
-    return hint(Vocabulary(terms=list(HINT_TERMS)), None, MAX_INITIAL_PROMPT_CHARS)
+    return hint(Vocabulary(terms=list(terms)), None, MAX_INITIAL_PROMPT_CHARS)
 
 
 def decode_control(*, batched: bool) -> Any:
@@ -669,6 +669,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workdir", default=".local/speech-set")
     parser.add_argument("--from-json", default=None, help="re-render the report from a saved run; runs no model")
     parser.add_argument("--hint", action="store_true", help="send the product's vocabulary prompt (HINT_TERMS)")
+    parser.add_argument("--hint-file", default=None,
+                        help="a JSON array of terms to hint instead of HINT_TERMS, such as a list written without the answers")
     parser.add_argument("--long", action="store_true",
                         help="one recording of all clips, decoded sequentially and batched (faster-whisper models)")
     parser.add_argument("--reverse", action="store_true", help="with --long: play the clips last first")
@@ -715,6 +717,7 @@ def main(argv: list[str] | None = None) -> int:
             "speech-set-long-2026-12-30" if args.long else
             "speech-set-hosted-2026-12-31" if args.hosted else
             "speech-set-batched-2026-12-30" if args.batched else
+            "speech-set-hint-blind-2026-12-31" if args.hint_file else
             "speech-set-hint-2026-12-30" if args.hint else "speech-set-2026-12-30")
     # A real recording's text is private: its outputs stay in the git-ignored workdir, never in docs/reports.
     folder = Path(args.workdir) / "private" if args.real else Path("docs/reports")
@@ -752,7 +755,11 @@ def main(argv: list[str] | None = None) -> int:
         clips = {}
         started = time.monotonic()
         for clip in CLIPS:
-            prompt = hint_prompt(model) if args.hint else None
+            prompt = None
+            if args.hint_file:
+                prompt = hint_prompt(model, tuple(json.loads(Path(args.hint_file).read_text(encoding="utf-8"))))
+            elif args.hint:
+                prompt = hint_prompt(model)
             hypothesis = transcribe(model, wavs[clip["id"]], prompt, batched=args.batched)
             clips[clip["id"]] = {"reference": clip["text"], "hypothesis": hypothesis}
         per_model[name] = {"clips": clips, "seconds": round(time.monotonic() - started, 1)}

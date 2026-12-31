@@ -150,6 +150,11 @@ class HintTests(unittest.TestCase):
 
         self.assertIsNone(hint_prompt(MODELS["parakeet"]))
 
+    def test_a_supplied_word_list_is_hinted_in_place_of_the_built_in_one(self):
+        from evaluation.speech_set import MODELS, hint_prompt
+
+        self.assertEqual(hint_prompt(MODELS["small"], ("Kubernetes", "GST")), "Kubernetes, GST")
+
 
 class DecodeTests(unittest.TestCase):
     """The batched run asks the product for faster-whisper's batched pipeline; the default run does not."""

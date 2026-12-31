@@ -53,3 +53,20 @@ set generalises to other speakers.
   ADR 0072's conclusion that the set cannot rank the four Whisper and Parakeet models without it.
 - The unrelated format gaps ("wi fi"/"wifi", "240 milliseconds"/"240ms") are a normaliser limit. They are counted as errors and
   left as they are.
+
+## Addendum, 2026-12-31: a word list written without the answers
+
+A Haiku agent saw only the meeting topics, used no tools, and wrote the terms it would save
+(`docs/reports/hint-terms-blind-2026-12-31.json`). It had no names of people, which a real user would add.
+
+| Model | No hint | Blind list | List written from the answers |
+| --- | --- | --- | --- |
+| small | 6.3% | 5.5% | 2.1% |
+| large-v3 | 5.5% | 5.5% | 2.1% |
+| large-v3-turbo | 5.5% | 6.8% | 4.6% |
+| qwen | 10.1% | 10.1% | 5.9% |
+
+Word error rate, numbers normalised, ten synthetic clips (237 words), one run each. A list of guessed jargon gave no
+useful gain and made large-v3-turbo slightly worse (3 more errors). The gain in the upper bound therefore comes from
+listing the exact names that are spoken. Advice to users: save the names of your people, clients and products, not
+general technical terms.
