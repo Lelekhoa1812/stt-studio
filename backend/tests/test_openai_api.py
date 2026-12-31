@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import backend.app as app_module
+from backend import audio_timeline
 from backend.runtimes import FasterWhisperAdapter, _with_offset
 
 URL, TRANSLATE = "/v1/audio/transcriptions", "/v1/audio/translations"
@@ -262,3 +263,17 @@ def test_one_listed_model_can_be_retrieved_by_name_and_an_unlisted_one_cannot(cl
         assert client.get(f"/v1/models/{model['id']}").json() == model
     missing = client.get("/v1/models/org/not-here")
     assert missing.status_code == 404 and missing.json()["error"]["code"] == "model_not_found"
+
+
+def test_the_openai_answer_says_when_the_recording_was_cut_at_fixed_times(client):
+    manager: Manager = client.app.state.models
+    plain = manager.transcribe
+
+    def transcribe(path, **options):
+        options["control"].silence_fallback = True
+        return plain(path, **options)
+
+    manager.transcribe = transcribe
+    response = post(client, URL, response_format="verbose_json")
+    assert response.status_code == 200, response.text
+    assert {"code": "silence_fallback", "message": audio_timeline.SILENCE_FALLBACK_MESSAGE} in response.json()["warnings"]
