@@ -15,6 +15,7 @@ _Written: 2026-12-31. Replaces the earlier takeover of the same day. Finished wo
 |---|---|---|
 | N8 | Cause of batched deletions, and the last of the sequential content loss | Ruled out: prompt reset (ADR 0082), silent window skip (ADR 0088), voice detector and discarded window tails (ADR 0090). Batched timestamps explain about half the batched gap, but the app needs them |
 | Low | Audit leftovers, left as they are | `/api/restore` and import can use a lot of memory and transcript search holds the jobs lock (no new limits, user decision); `/api/live` does not stop on disconnect (clips are at most 60 s) |
+| Unproven | From the 2026-12-31 audit, read in code and not reproduced | After unlocking in place (unsaved work), panels that fetched while locked may stay empty until reload. `/v1/models/{id}` answers 404 with type `not_found_error`, which may differ from OpenAI. An idle engine accepts a batch above the job cap, which ADR 0077 intends |
 
 ## 2. Waiting on the user
 
