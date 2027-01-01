@@ -4,7 +4,7 @@ _Written: 2026-12-31. Replaces the earlier takeover of the same day. Finished wo
 
 ## 0. Before you start
 
-1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`. After each push check CI with `gh run list -L 3`.
+1. `git status` and `git log -3`: expect a clean `main` equal to `origin/main`. CI is paused (1 January 2027, to save Actions credit): the `CI` workflow is disabled, so a push runs no checks. Run the gates locally, including `ruff check backend scripts evaluation` (ruff 0.17.6). Re-enable it only when asked: `gh workflow enable ci.yml`.
 2. Gate commands are in `docs/TODO.md`, run from the repo root.
 3. Failing test first; one ADR per decision (next number **0091**); journal in `.goal-loop/`; no attribution trailers; never force-push.
 4. The user approved restarting 8765 and 8766 after fixes whenever no job is active.
